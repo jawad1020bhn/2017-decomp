@@ -76,8 +76,8 @@ MONEY_SITES = tuple((at, len(old)) for name, at, old, _ in mc.SITES if name not 
 INSTALLED = 'RESULT: installed. Changed: '
 CEILING_LABEL = 'price ceiling of the computer clubs'
 # the RESULT lines of MLTransfers.lua
-LABELS_T = (CEILING_LABEL, 'selling side', 'club personas', 'scouting', 'rivals', 'position need',
-            'mood of a deal', 'offers for your players')
+LABELS_T = (CEILING_LABEL, 'selling side', 'club personas', 'scouting', 'soft transfer-step fit', 'rivals',
+            'position need', 'mood of a deal', 'offers for your players')
 INSTALLED_T = INSTALLED + ', '.join(LABELS_T) + '.'
 OFF_T = ('RESULT: nothing written. CEILING, SELL_SIDE, PERSONA, NEED and INCOMING are off and RIVALS is '
          'empty: the computer clubs choose as in the game.')
@@ -163,6 +163,9 @@ def settings(source):
     p_count = number('PROJECT_COUNT') if projects else 5
     p_boost = number('PROJECT_CEILING_BOOST') if projects else 20
     p_rank_max = number('PROJECT_RANK_MAX') if projects else 15
+    move_fit = number('MOVE_FIT_MAX') if re.search(r'^local MOVE_FIT_MAX = ', source, re.M) else 0
+    if move_fit is None:                       # malformed settings still need a safe model for refusal tests
+        move_fit = 0
     t = mc.Tables(knots('VALUE'), knots('AGE'), position, number('SPREAD'), number('FAME'), knots('SALARY'),
                      knots('SALARY_AGE'), number('BUDGET_TRANSFER'), number('BUDGET_SALARY'), cup(),
                      numbers('LEAGUE'), numbers('LEAGUE_2'), number('PRIZE_TO_BUDGET'), number('PAY_GAP'),
@@ -172,7 +175,7 @@ def settings(source):
                      number('CEILING_STRETCH'), number('CEILING_NEED'), number('CEILING_LISTED'), number('CEILING_FREE'),
                      text('SELL_SIDE') == 'true', text('SCOUTING') == 'true', persona(), rivals, need, pressure,
                      sporting_projects=projects, project_count=p_count, project_boost=p_boost, project_rank_max=p_rank_max,
-                     deal_mood=mood)
+                     deal_mood=mood, move_fit=move_fit)
     # version 7: the offers for the user's players (a file of version 6 has no INCOMING)
     t.incoming = re.search(r'^local INCOMING = true$', source, re.M) is not None
     if t.incoming:
@@ -185,8 +188,8 @@ def installed_t(t):
     """The RESULT line of MLTransfers.lua for these settings."""
     # scouting is only reported with PERSONA on (the module logs it inside that part)
     parts = [label for on, label in zip((t.has_ceiling, t.sell, t.has_persona, t.scouting and t.has_persona,
-                                        bool(t.rivals), t.need, bool(getattr(t, 'mood', None)),
-                                        getattr(t, 'incoming', True)), LABELS_T) if on]
+                                        t.has_persona and t.move_fit > 0, bool(t.rivals), t.need,
+                                        bool(getattr(t, 'mood', None)), getattr(t, 'incoming', True)), LABELS_T) if on]
     return INSTALLED + ', '.join(parts) + '.' if parts else OFF_T
 
 
@@ -310,8 +313,8 @@ def inside(calls, allowed):
 
 
 def mood_image(t):
-    """The sixth piece of memory for these settings (DEAL_MOOD off: all zeros)."""
-    return mc.image_6(t) if getattr(t, 'mood', None) is not None else b'\0' * mc.CAVE_6_SIZE
+    """The sixth piece of memory for personas, including soft move-fit data when mood is off."""
+    return mc.image_6(t) if getattr(t, 'has_persona', True) else b'\0' * mc.CAVE_6_SIZE
 
 
 class Harness:
@@ -890,7 +893,7 @@ class Harness:
                     return (walk(tables, 1, most) if kind not in (1, 4) else []) or walk(tables, 0, most)
                 # the emulator keeps translated code together with the place it was told to stop at
                 mu.ctl_remove_cache(mc.AI_PICK, PICK_SEARCHED + 16)
-                if t is not None and t.mood is not None:    # the sixth piece of memory must be in place
+                if t is not None and t.has_persona:        # persona routines/data occupy the sixth piece
                     poke(g, mc.CAVE_6, mc.image_6(t))
 
                 if how == 'frame':
@@ -1378,8 +1381,7 @@ def main(exe=None):
         assert g.read(mc.CAVE_3, mc.CAVE_3_SIZE) == (mc.image_3(t) if t.need else b'\0' * mc.CAVE_3_SIZE), 'need'
         assert ((mc.CAVE_3, mc.CAVE_3_SIZE) in writes) == t.need
         assert g.read(mc.CAVE_5, mc.CAVE_5_SIZE) == (mc.image_5(t) if ceiling else b'\0' * mc.CAVE_5_SIZE), 'squad pressure'
-        assert g.read(mc.CAVE_6, mc.CAVE_6_SIZE) == (b'\0' * mc.CAVE_6_SIZE if not t.has_persona or t.mood is None
-                                                    else mc.image_6(t)), 'deal mood'
+        assert g.read(mc.CAVE_6, mc.CAVE_6_SIZE) == (mc.image_6(t) if t.has_persona else b'\0' * mc.CAVE_6_SIZE), 'deal mood / move fit'
         for name, at, old, _ in mc.SITES:
             assert g.read(at, len(old)) == (used[name][2] if name in used else old), name
         assert [l.split()[1] + (' ' + l.split()[2] if l.split()[3] == 'at' else '') for l in lines if l.startswith('written:')] == list(used)
@@ -1945,6 +1947,8 @@ def main(exe=None):
            ('CUP_NATIONAL is not a list of 6', setting(source, 'CUP_NATIONAL', '{ 3, 2, 1, 0.5, 0.2 }')),
            ('CUP_NATIONAL: entry 6 is not', setting(source, 'CUP_NATIONAL', '{ 3, 2, 1, 0.5, 0.2, 0 }')))
     bad_t = (('NEED is not true or false', setting(source, 'NEED', '1')),
+             ('MOVE_FIT_MAX is not a number from 0 to 50', setting(source, 'MOVE_FIT_MAX', '51')),
+             ('MOVE_FIT_MAX is not a number from 0 to 50', setting(source, 'MOVE_FIT_MAX', 'false')),
              ('NEED_GAP is not a number from 1 to 30', setting(source, 'NEED_GAP', '0')),
              ('NEED_GAP is not a number from 1 to 30', setting(source, 'NEED_GAP', '31')),
              ('NEED_BETTER is not a number from 1 to 20', setting(source, 'NEED_BETTER', 'false')),
