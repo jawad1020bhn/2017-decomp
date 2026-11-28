@@ -155,6 +155,11 @@ A player is "free" if his status (+0xb4, bits 0-3) is 1 or 2, else "listed" if h
     of +0x328) that are not the game's "no player" and not in a deal (+0xb4, bits 4
     and 5), as the game's own count of goalkeepers in ai_candidates (0x0365f920) does.
     The squad is walked only for a draw from `keeps` minus the drop to `keeps` minus 1.
+    Then MOVE_FIT_MAX (version 10): for a contracted, unlisted player the buyer's XI is
+    compared with the seller's XI. Beyond 4 + buyer prestige/2 rating points, the candidate
+    has up to MOVE_FIT_MAX percent chance of being passed over (5 points per excess rating
+    point); an undersized buyer or status-band request bypasses it, and age 30+ halves it.
+    Its draw is stable for player, buyer, position and window; no transfer history is stored.
  2. Scouting (not for "listed", not for a rating of KNOWN or more, not for a popularity
     of FAME_KNOWN or more: the 12 bits from bit 11 of +0xb4): refused if a draw from
     player and buyer is not below `knows`.
@@ -329,18 +334,20 @@ CLUB_TABLE, CLUB_TABLE_COUNT, CLUB_STRIDE = 0x481be0, 0x5fece0, 0x520
 CAVE_5 = INCOMING_CODE + INCOMING_CAVE_SIZE
 CAVE_5_SIZE = 0x110
 # a sixth piece, in the long run of zeros of .trace that MLSimToDate and MLMoney leave free
-# between their two blocks (0x03fc8900-0x03fc92ff, 0xa00 bytes): the numbers and the routine
-# of the deal mood (MOOD_SOURCE, steps 19 and 20 of the plan). It is written only when
-# DEAL_MOOD is on, and no site of the game is touched for it: the routine is called from the
-# ceiling routine, which is the module's own.
+# between their two blocks (0x03fc8900-0x03fc92ff, 0xa00 bytes): DEAL_MOOD data/routine plus,
+# whenever PERSONA is on, the soft transfer-step fit data/routine. The ceiling code calls the
+# mood routine; the existing pressure routine reaches the fit helper only when its byte flag
+# is set. No game-code site is added.
 CAVE_6 = 0x03fc8900
 CAVE_6_SIZE = 0xa00
 MOOD_WINDOW_AT = CAVE_6               # dword: percent, the most the mood of a deal moves `keeps` (0: off)
 STYLE_AT = CAVE_6 + 4                 # 4 bytes: percent added to `keeps` for the four styles of a seller
                                       # (0 sells, 3 hoards)
-MOOD_ON_AT = CAVE_6 + 8               # dword: 1 when the routine is there; 0 (the whole piece of
-                                      # memory zeroed) and the ceiling routine does not call it
+MOOD_ON_AT = CAVE_6 + 8               # dword: 1 when DEAL_MOOD routine is present and called
+MOVE_FIT_ON_AT = CAVE_5 + 0x15        # byte: enabled only when PERSONA reserves/writes the fit routine
+MOVE_FIT_MAX_AT = CAVE_6 + 0x0c       # maximum deterministic rejection chance for an implausible step down
 MOOD_CODE = CAVE_6 + 0x10             # the routine of MOOD_SOURCE
+MOVE_FIT_CODE = CAVE_6 + 0x100        # routine used by PRESSURE_SOURCE after the seller permits a move
 PRESSURE_DROP_AT = CAVE_5       # dword: `keeps` of a club is this much lower for a player of a group it has too many of (0: off)
 PRESSURE_LIMITS = CAVE_5 + 4    # 4 bytes, by group (GROUPS): the most players of the group a club has without that
 PRESSURE_GROUPS = CAVE_5 + 8    # 13 bytes, by registered position: its group (GROUP_OF)
@@ -1347,20 +1354,18 @@ done:
     pop ecx
     ret
 '''
-# SQUAD_PRESSURE of MLTransfers.lua, one routine.
+# SQUAD_PRESSURE and the soft transfer-step fit of MLTransfers.lua, one routine.
 #
-# PRESSURE_SOURCE. Called by CEILING_SOURCE in step 1 in the place of `cmp ecx, eax`, with
-# its frame: ecx is the draw (0 to 99), eax `keeps` of the selling club with what KEEP_BEST
-# adds, ebx the player. It returns with the carry flag set if the club keeps him. A draw of
-# `keeps` or more: he goes, as before. A draw below `keeps` minus the drop (the drop is 0
-# with the setting off): he is kept. Only for a draw between the two the squad is counted,
-# the way ai_candidates counts the goalkeepers of a selling club (0x0365f95a-0x0365fa3e:
-# the club record, its id pairs, "no player" skipped, a player in a deal, bits 4-5 of
-# +0xb4, not counted): the players whose registered position is of the group of his. More
-# than the limit of the group: he goes.
+# PRESSURE_SOURCE. Called by CEILING_SOURCE after the selling-side draw. It returns with
+# carry set when the seller keeps the player or the move fails the soft buyer/seller level
+# fit. A contracted, unlisted player moving to a much weaker club is less likely to pass;
+# the draw is stable for the player, clubs, position and window. An undersized buyer or a
+# status-band request bypasses the fit penalty, older players get half the penalty, and the
+# buyer persona's prestige widens the tolerated level gap. This deliberately uses only
+# current records; it remembers no transfer history.
 PRESSURE_SOURCE = f'''
     cmp ecx, eax
-    jae p9
+    jae p10
     sub eax, dword ptr [{PRESSURE_DROP_AT}]
     cmp ecx, eax
     jl p8
@@ -1413,9 +1418,61 @@ p4: pop eax
     pop esi
     cmp edx, eax
     cmc
+    jc p9
+p10: cmp byte ptr [{MOVE_FIT_ON_AT}], 0
+    je p11
+    jmp {MOVE_FIT_CODE}
+p11: clc
     ret
 p8: stc
 p9: ret
+'''
+
+# Soft step-fit decision for contracted, unlisted candidates. Same EBP frame as PRESSURE_SOURCE.
+MOVE_FIT_SOURCE = f'''
+    mov eax, dword ptr [{MOVE_FIT_MAX_AT}]
+    test eax, eax
+    jz mf_pass
+    cmp dword ptr [ebp - 0x48], 0
+    jne mf_pass
+    mov eax, dword ptr [ebp - 0x18]
+    and eax, 0x3fff
+    cmp eax, {POOL_CLUBS}
+    jae mf_need_done
+    mov ecx, dword ptr [ebp - 0x38]
+    mov ecx, dword ptr [ecx - 0xc]
+    mov eax, dword ptr [ecx + eax*4 + {POOL_COUNTS}]
+    cmp eax, dword ptr [{SQUAD_AT}]
+    jb mf_pass
+mf_need_done: mov edx, dword ptr [ebp - 0x58]
+    sub edx, dword ptr [ebp - 0x34]
+    mov eax, dword ptr [ebp - 0x64]
+    shr eax, 1
+    add eax, 4
+    sub edx, eax
+    jle mf_pass
+    imul edx, edx, 5
+    mov eax, dword ptr [{MOVE_FIT_MAX_AT}]
+    cmp edx, eax
+    cmova edx, eax
+    mov eax, dword ptr [ebx + 0x1c]
+    shr eax, 7
+    and eax, 0x3f
+    cmp eax, 30
+    jb mf_draw
+    shr edx, 1
+mf_draw: mov ecx, dword ptr [ebp - 0x2c]
+    xor ecx, dword ptr [ebp - 0x4c]
+    imul ecx, ecx, {HASH_C}
+    shr ecx, 24
+    imul ecx, ecx, 100
+    shr ecx, 8
+    cmp ecx, edx
+    jb mf_reject
+mf_pass: clc
+    ret
+mf_reject: stc
+    ret
 '''
 # The mood of a deal and the style of a club (steps 19, 20 and 21 of the plan).
 #
@@ -1528,17 +1585,22 @@ NEED_PLAN_BYTES = bytes.fromhex(
     'ff741f8b0f81e17fc0ffff09c1890fc1e8074088860901000088960a010000eb015a618b45b8c3')
 NEED_PICK_BYTES = bytes.fromhex('8b45188b1051538b4d100fb68109010000488b5d0c3b03750d0fb6810a01000039c2730289c25b59c3')
 PRESSURE_BYTES = bytes.fromhex(
-    '39c10f83a90000002b05406d7d0439c10f8c9a0000008b4304c1e81c83f80c0f878b00000056'
-    '570fb680486d7d04506a008b4dc88b49f8ff75c4e8d2bb04ff8bb828030000c1ef0983e77f8db0f80000008d'
-    '3cfe39fe73496804eb4f0289f1e8026d40fe84c075348b4dc88b49f8ff7604ff36e865ba04fff680b4000000'
-    '30751b8b4004c1e81c83f80c77100fb680486d7d043b4424047503ff042483c608ebb3585a0fb692446d7d04'
-    '5f5e39c2f5c3f9c3')
+    '39c10f83a90000002b05406d7d0439c10f8cab0000008b4304c1e81c83f80c0f879c00000056570fb680486d7d04506a'
+    '008b4dc88b49f8ff75c4e8d2bb04ff8bb828030000c1ef0983e77f8db0f80000008d3cfe39fe73496804eb4f0289f1e8'
+    '026d40fe84c075348b4dc88b49f8ff7604ff36e865ba04fff680b400000030751b8b4004c1e81c83f80c77100fb68048'
+    '6d7d043b4424047503ff042483c608ebb3585a0fb692446d7d045f5e39c2f57211803d556d7d04007405e9e91b7ffff8'
+    'c3f9c3')
 assert PRESSURE_CODE + len(PRESSURE_BYTES) <= CAVE_5 + CAVE_5_SIZE
 MOOD_BYTES = bytes.fromhex(
     '51535657837dd00074678b75d88b7dc469f69301000169ff2debd42731f78b75d469f66bcaeb8531f78b5dac69dbb179'
     '379e31df69ff6bcaeb85c1ef188b350089fc0385f6740c89fb0fafdec1eb0629f301d889fb83e3030fbe9b0489fc0301'
     'd885c0790231c083f8607605b8600000005f5e5b59c3')
-assert MOOD_CODE + len(MOOD_BYTES) <= CAVE_6 + CAVE_6_SIZE
+assert MOOD_CODE + len(MOOD_BYTES) <= MOVE_FIT_CODE
+MOVE_FIT_BYTES = bytes.fromhex(
+    'a10c89fc0385c07472837db800756c8b45e825ff3f00003d8d02000073158b4dc88b49f48b8481ac0700003b0558427d'
+    '0472488b55a82b55cc8b459cd1e883c00429c27e366bd205a10c89fc0339c20f47d08b431cc1e80783e03f83f81e7202'
+    'd1ea8b4dd4334db469c96bcaeb85c1e9186bc964c1e90839d17202f8c3f9c3')
+assert MOVE_FIT_CODE + len(MOVE_FIT_BYTES) <= CAVE_6 + CAVE_6_SIZE
 
 
 ROUTINES = ((FEE_CODE, FEE_SOURCE, 'FEE_BYTES'), (SALARY_CODE, SALARY_SOURCE, 'SALARY_BYTES'),
@@ -1756,7 +1818,8 @@ class Tables:
     channel)})], groups (10 lists of names, best clubs first), clubs [(club id, name)],
     spread (percent), strength (rating points per ranking point, rating at 0 points),
     winter (month or 0), squad (players); rivals: None, or [(club id, club id)]: the two
-    clubs of a pair do not buy each other's players who have a contract (RIVALS)."""
+    clubs of a pair do not buy each other's players who have a contract (RIVALS); move_fit:
+    the 0 to 50 percent cap for a deterministic current-level step-down penalty (MOVE_FIT_MAX)."""
 
     def __init__(self, value, age, position, spread, fame, salary, salary_age, budget_transfer, budget_salary,
                  cup=None, league=None, league_2=None, prize_share=None, pay_gap=None, bonus=None,
@@ -1765,7 +1828,7 @@ class Tables:
                  ceiling_rating=True, ceiling_stretch=0, ceiling_need=0, ceiling_listed=100, ceiling_free=100,
                  sell=False, scouting=False, persona=None, rivals=None, need=None, pressure=None,
                  sporting_projects=True, project_count=5, project_boost=20, project_rank_max=15,
-                 top_five_leagues=None, project_clubs=None, deal_mood=None):
+                 top_five_leagues=None, project_clubs=None, deal_mood=None, move_fit=20):
         # need: None, or (gap, better): NEED_GAP and NEED_BETTER of MLTransfers.lua with NEED on
         # pressure: None, or ((GK, DF, MF, FW), drop): SQUAD_PRESSURE of MLTransfers.lua; counts with PERSONA only
         # persona may also hold: keep (from, step, bigger), known, shift (KEEP_BEST, KNOWN_FROM, AGE_SHIFT) and
@@ -1899,7 +1962,8 @@ class Tables:
             self.mood = (clamp(int(deal_mood[0] + 0.5), 0, MAX_MOOD_WINDOW),
                          [clamp(int(round(x)), -MAX_STYLE, MAX_STYLE) for x in deal_mood[1]])
             assert len(self.mood[1]) == len(STYLES)
-        self.transfers = self.transfers or self.mood is not None
+        self.move_fit = clamp(int(move_fit + 0.5), 0, 50) if self.has_persona else 0
+        self.transfers = self.transfers or self.mood is not None or self.move_fit > 0
 
     def sites(self):
         """The places the module changes with these settings: (name, address, old, new)."""
@@ -1994,12 +2058,17 @@ def image_3(t):
 
 
 def image_6(t):
-    """The sixth piece of memory: the numbers and the routine of DEAL_MOOD."""
-    assert t.mood is not None
-    window, styles = t.mood
-    d = struct.pack('<I', window) + bytes(x & 0xff for x in styles) + struct.pack('<I', 1)
-    assert CAVE_6 + len(d) <= MOOD_CODE
-    d = d.ljust(MOOD_CODE - CAVE_6, b'\0') + MOOD_BYTES
+    """The sixth piece of memory: deal mood plus the soft transfer-step fit data/code."""
+    if not getattr(t, 'has_persona', True):
+        return b'\0' * CAVE_6_SIZE
+    window, styles = t.mood if t.mood is not None else (0, [0] * len(STYLES))
+    fit = clamp(round(getattr(t, 'move_fit', 20)), 0, 50) if getattr(t, 'has_persona', True) else 0
+    mood_on = int(t.mood is not None)
+    d = struct.pack('<I', window) + bytes(x & 0xff for x in styles) + struct.pack('<II', mood_on, fit)
+    if mood_on:
+        assert CAVE_6 + len(d) <= MOOD_CODE
+        d = d.ljust(MOOD_CODE - CAVE_6, b'\0') + MOOD_BYTES
+    d = d.ljust(MOVE_FIT_CODE - CAVE_6, b'\0') + MOVE_FIT_BYTES
     assert len(d) <= CAVE_6_SIZE
     return d.ljust(CAVE_6_SIZE, b'\0')
 
@@ -2202,7 +2271,8 @@ def age_shift(t, club):
 
 def image_5(t):
     """The fifth piece of memory: the numbers and the routine of SQUAD_PRESSURE."""
-    d = struct.pack('<I', t.pressure_drop) + bytes(t.pressure_limits) + bytes(GROUP_OF)
+    d = (struct.pack('<I', t.pressure_drop) + bytes(t.pressure_limits) + bytes(GROUP_OF)
+         + bytes([t.move_fit if t.has_persona else 0]))
     assert CAVE_5 + len(d) <= PRESSURE_CODE and len(t.pressure_limits) == len(GROUPS) and len(GROUP_OF) == len(POSITIONS)
     d = d.ljust(PRESSURE_CODE - CAVE_5, b'\0') + PRESSURE_BYTES
     assert len(d) <= CAVE_5_SIZE
@@ -2220,6 +2290,20 @@ def pressed_keeps(t, keeps, position, groups):
         if groups[group] > t.pressure_limits[group]:
             return keeps - t.pressure_drop
     return keeps
+
+
+def move_fit_penalty(t, seller_xi, buyer_xi, age, prestige, need=False):
+    """Maximum chance (0-50) to pass on a non-urgent step down to a weaker buyer."""
+    if not t.move_fit or need:
+        return 0
+    gap = seller_xi - buyer_xi - 4 - prestige // 2
+    penalty = min(max(gap, 0) * 5, t.move_fit)
+    return penalty // 2 if age >= 30 else penalty
+
+
+def move_fit_accept(t, seller_xi, buyer_xi, age, prestige, need, draw_key):
+    """Stable, pair/window-specific move-fit decision used by accepts() and PRESSURE_SOURCE."""
+    return draw(draw_key, HASH_C) >= move_fit_penalty(t, seller_xi, buyer_xi, age, prestige, need)
 
 
 def mood(t, seller, buyer, player, date):
@@ -2277,6 +2361,7 @@ def accepts(t, level, player, buyer=None, search=None, from_pick=True):
     numbers = [gene(t, mine, i, buyer['id']) for i in range(GENES)]
     g = dict(zip(GENE_NAMES, numbers))
     own = eleven(t, buyer['points'], buyer['level'])
+    need = bool(search['band']) or (buyer['count'] is not None and buyer['count'] < t.squad)
     # 1. the selling club: the rule by which ai_pick_candidate lets a player with a contract go
     #    (a player it would refuse must not take one of the three places), then what the club keeps
     seller = player.get('club')
@@ -2305,6 +2390,10 @@ def accepts(t, level, player, buyer=None, search=None, from_pick=True):
         if d < keeps:                                   # SQUAD_PRESSURE: the other end
             if d < pressed_keeps(t, keeps, player['position'], seller.get('groups')):
                 return False
+        # A young player is less likely to step down far from the seller's level; need and
+        # the buyer persona's prestige make that move more plausible. This is not history.
+        if not move_fit_accept(t, his, own, player['age'], g['prestige'], need, both ^ turn):
+            return False
     # 2. scouting: a club knows a part of the players; a listed player, a good one and a famous one are
     #    known to all
     if (where != 1 and player['rating'] < t.known and player['popularity'] < t.known_fame
@@ -2315,7 +2404,6 @@ def accepts(t, level, player, buyer=None, search=None, from_pick=True):
         return False
     # 4. where the club looks. A slot that asks for a band looks everywhere; a club with a
     #    small squad is in need too: it always buys, in winter as well, at any age
-    need = bool(search['band']) or (buyer['count'] is not None and buyer['count'] < t.squad)
     if not search['band'] and mine[THEN_1] != NO_CHANNELS:
         d = draw(turn, HASH_C)
         first = (0 if d < g['free'] else 1 if d < g['free'] + g['listed']
@@ -3464,6 +3552,7 @@ def build():
     out['INCOMING_BYTES'] = bytes(ks.asm(INCOMING_SOURCE, INCOMING_CODE)[0])
     out['PRESSURE_BYTES'] = bytes(ks.asm(PRESSURE_SOURCE, PRESSURE_CODE)[0])
     out['MOOD_BYTES'] = bytes(ks.asm(MOOD_SOURCE, MOOD_CODE)[0])
+    out['MOVE_FIT_BYTES'] = bytes(ks.asm(MOVE_FIT_SOURCE, MOVE_FIT_CODE)[0])
     return out
 
 
@@ -3530,6 +3619,8 @@ def lua_block_transfers(exe):
              'local PRESSURE_ROUTINE = { 0x%02x, %s }\n\n' % (PRESSURE_CODE - CAVE_5, quoted(PRESSURE_BYTES.hex(), 50)))
     need += ('-- DEAL_MOOD: its routine (offset in the sixth piece of memory, machine code)\n'
              'local MOOD_ROUTINE = { 0x%02x, %s }\n\n' % (MOOD_CODE - CAVE_6, quoted(MOOD_BYTES.hex(), 50)))
+    need += ('-- MOVE_FIT: the soft transfer-step fit helper in the sixth piece of memory\n'
+             'local MOVE_FIT_ROUTINE = { 0x%03x, %s }\n\n' % (MOVE_FIT_CODE - CAVE_6, quoted(MOVE_FIT_BYTES.hex(), 50)))
     out = ('local ROUTINE = { 0x%02x, %s }\n\n-- The place that is changed: name, address, bytes there now, bytes to write.\n'
            'local SITE = { "%s", 0x%08x, "%s", "%s" }\n\n' % (
                CEILING_CODE - CAVE_2, quoted(CEILING_BYTES.hex(), 60), name, at, old.hex(), new.hex()))

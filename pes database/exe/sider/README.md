@@ -32,7 +32,7 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLCheck](MLCheck.lua) | Read-only check of the AI rating window and transfer-fee code. Six matches confirm those locations, not the whole executable. | [Build checks and live observations](#result-in-the-game-14-november-2026); `test_module.py` |
 | [MLMoney](MLMoney.lua) | Player values, salaries, contract years, budgets, income and prizes. With sufficient funds, tap **F6** in a focused ML game to move 4M of transfer funds into 1M of salary room; **F7** reverses it. Reopen Finance to refresh. | [Formulas, settings and verification](#mlmoney-values-wages-and-budgets); `money_cave.py`, `money_keys.py`, `test_money.py` |
 | [MLYear](MLYear.lua) | A **new** career starts in 2026/27 by default. An existing career keeps its year. | [Year and contract boundaries](#mlyearlua-version-1-a-new-career-starts-in-202627); `test_year.py` |
-| [MLTransfers](MLTransfers.lua) | AI recruitment: price ceilings, personas, rivals, squad needs, offers, sporting projects and trimming. Requires the installed Money v7 valuation hook. To assess results, compare saves across a transfer window. | [Recruitment rules and observed windows](#mltransfers-ai-recruitment); `test_transfers.py`, `test_need.py`, `test_offer.py`, `test_projects.py`, `test_trim.py` |
+| [MLTransfers](MLTransfers.lua) | AI recruitment: price ceilings, personas, rivals, squad needs, offers, sporting projects, trimming and a soft transfer-step fit rule. Requires the installed Money v7 valuation hook. To assess results, compare saves across a transfer window. | [Recruitment rules and observed windows](#mltransfers-ai-recruitment); `test_move_fit.py`, `test_transfers.py`, `test_need.py`, `test_offer.py`, `test_projects.py`, `test_trim.py` |
 | [MLSimMatch](MLSimMatch.lua) | Skip Match and AI simulation: strength-based results, substitutions, ratings, scorers, extra time, penalties, cards, fatigue and injury. Not the played-match Team Spirit calculation. | [Simulation and tuning](#mlsimmatch-simulated-matches); `sim_cave.py`, `test_sim.py` |
 | [MLTeamSpirit](MLTeamSpirit.lua) | **v6:** updates form at **played match setup** when exactly one controller-slot-0 record matches either participant. An unrelated marked club no longer blocks it. If ownership is unclear, it keeps the previous value. Check the matchup, form and final 90–99 value in the log. | [Rules, examples and native reader](#mlteamspiritlua-version-6-team-spirit-follows-the-form-of-your-club); `test_spirit.py` |
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
@@ -507,9 +507,11 @@ real save, or that Sider's file callbacks arrive at a particular time.
 ## MLTransfers: AI recruitment
 
 Version 2 ran in the game: one transfer window played with it was read from two save
-files (see "What the second window showed" below). **Versions 3 to 9 have run in the
-emulator only.** It needs `MLMoney.lua` version 7 as before. The price ceiling of
-version 1 is still there and is described in the next section.
+files (see "What the second window showed" below). **Versions 3 to 10 have run in the
+emulator only.** Version 10 has a focused emulator check for its new routine, but has not
+been tested through a full transfer-planning run or a real game window. It needs
+`MLMoney.lua` version 7 as before. The price ceiling of version 1 is still there and is
+described in the next section.
 
 ### New in version 9: squad pressure
 
@@ -606,9 +608,10 @@ ceiling routine calls, 118 bytes in a sixth piece of memory):
 
 The amount is clamped to 0 to 96 and 0 to 96 percent, and it is added **before**
 `SQUAD_PRESSURE` and before the price ceiling, so all the other rules keep their meanings.
-A player without a club has no mood (there is no club to have one), and with
-`DEAL_MOOD = false` the sixth piece of memory is left as zeros: its first dword
-`MOOD_ON` is 0 and the ceiling routine does not call the routine at all.
+A player without a club has no mood (there is no club to have one). With
+`DEAL_MOOD = false`, `MOOD_ON` is 0 and the ceiling routine does not call the mood
+routine. In version 10, the sixth piece may still hold the soft transfer-step fit data
+and routine when `PERSONA` is on.
 
 | setting | as shipped; meaning |
 |---|---|
@@ -616,18 +619,52 @@ A player without a club has no mood (there is no club to have one), and with
 | `mood` (0 to 96) | 8: the most the mood of a deal moves `keeps`, in percent |
 | `style`: `seller`, `trader`, `builder`, `hoarder` (-96 to 96) | -12, -3, 5, 12: what each style adds to `keeps` |
 
-**Where it lives.** The routine sits at `0x03fc8910` (118 bytes) in the sixth piece of
+**Where it lives.** The mood routine sits at `0x03fc8910` (118 bytes) in the sixth piece of
 memory, `0x03fc8900`-`0x03fc92ff` (0xa00 bytes), in the run of zeros of `.trace` between
-`MLSimToDate.lua`'s `0x03fc8000`-`0x03fc88ff` and the next block; the dwords at
-`0x03fc8900` (`MOOD_ON`), `0x03fc8904` (window) and `0x03fc8908` (the four styles) are the
-numbers, and the write is checked before it happens as every other piece of memory is. No
-place of the game's code is changed for it.
+`MLSimToDate.lua`'s `0x03fc8000`-`0x03fc88ff` and the next block. Its data is at
+`0x03fc8900` (window), `0x03fc8904` (four styles), and `0x03fc8908` (`MOOD_ON`). The
+version-10 fit data/routine share that piece at `0x03fc890c` and `0x03fc8a00`. The writes
+are checked before they happen as every other piece of memory is. No place of the game's
+code is changed for either helper.
 
 **What the test shows** (`test_money.py`, `ok 6`): the routine alone, entered with a frame
 laid out as the ceiling routine's, gives the answer of `money_cave.mood` in 1,200 made-up
 cases (any window 0 to 96, any four styles, any two clubs, any player and date, keeps 0 to
 96, the clamps at 0 and 96, a player without a club and `MOOD_ON` 0). `ok 3` runs the
 choosing code with every optional part alone, this one included.
+
+### New in version 10: soft transfer-step fit
+
+`MOVE_FIT_MAX` adds a small, deterministic preference against a young, contracted,
+unlisted player moving from a stronger current club to a much weaker buyer. It uses the
+strength estimates already used by the module: the seller's first eleven and the buyer's
+first eleven. It does not remember any transfers and is **not** a cooldown or a former-club
+return rule.
+
+The rule is deliberately soft. Its tolerance is 4 rating points plus half the buyer
+persona's `prestige`. For each point the seller's eleven is beyond that tolerance, the
+rejection chance rises by 5 percentage points, capped by `MOVE_FIT_MAX` (20% as shipped).
+A buyer with a requested status band or a squad below `SQUAD_NEED` bypasses the penalty;
+players aged 30 or more get half. The decision uses the same player, buyer, position and
+window inputs on every check, so reloads do not reroll it. Existing rivalry, selling,
+scouting, persona, position and price rules still apply. Listed players, free agents, and
+the user's own buying decisions are not affected by this rule.
+
+| setting | as shipped; meaning |
+|---|---|
+| `MOVE_FIT_MAX` (0 to 50) | 20: maximum chance, in percent, of passing over a candidate for this step-down mismatch; 0: off. Needs `PERSONA`. |
+
+The flag is stored in one previously unused byte of the pressure data; its maximum and
+routine use the sixth memory piece. When `PERSONA` is off, the flag is zero and the
+sixth piece is not written, so the new routine is not entered. With `DEAL_MOOD = false`,
+`MOOD_ON` remains zero, but the fit data/routine is still written when personas are on.
+No new game-code site is hooked; the existing pressure routine routes eligible candidates
+to the new helper.
+
+**Check:** `python3 test_move_fit.py` reassembles both routines, compares their Lua-embedded
+bytes, exercises the helper and the pressure-to-helper branch on synthetic frames, and
+checks the packed setting. It does not show how many transfers change in a real window;
+version 10 has not been tested in PES or in a full emulator transfer-planning run.
 
 ### New in version 8: the whole rules for the club that makes an offer
 
@@ -1321,6 +1358,7 @@ not touched.
 | `INCOMING` | `true`; `false`: as in the game, and the fourth piece of memory and its place are not touched. Uses `RIVALS` with the four rules of the selling side: see "New in version 8" |
 | `SQUAD_PRESSURE` | `{ positions = { GK = 3, DF = 8, MF = 9, FW = 6 }, keeps_drop = 40 }`, version 9: see "New in version 9" |
 | `DEAL_MOOD` | `{ mood = 8, style = { seller = -12, trader = -3, builder = 5, hoarder = 12 } }`, version 9: see "New in version 9: the mood of a deal" |
+| `MOVE_FIT_MAX` | `20`, version 10: soft deterministic penalty for a contracted, unlisted step down; `0`: off. Needs `PERSONA`; see "New in version 10" |
 
 A faulty setting is named in `sider.log` and nothing is written, as before.
 
@@ -2401,9 +2439,11 @@ Read from the DLL's code and strings, not run:
   the two modules could not be installed together; version 4 moved it to an unused run of
   8,196 zeros in `.trace`, `[0x03fc7d9c, 0x03fc9da0)` (exclusive end; the first four
   zeros finish a padding NOP, and the next function starts at `0x03fc9da0`), where it
-  takes `0x03fc8000`-`0x03fc88ff`. `MLTransfers.lua` version 9 takes
-  `0x03fc8900`-`0x03fc92ff` (0xa00 bytes: `MOOD_ON`, the window, the four styles and the
-  routine of `DEAL_MOOD` at `0x03fc8910`). `MLMoney.lua` uses `0x03fc9300`–`0x03fc943f` for budget keys.
+  takes `0x03fc8000`-`0x03fc88ff`. `MLTransfers.lua` version 10 takes
+  `0x03fc8900`-`0x03fc92ff` (0xa00 bytes: deal-mood data/routine and, when
+  `PERSONA` is on, transfer-fit data at `0x03fc890c` and its routine at `0x03fc8a00`).
+  The mood routine remains at `0x03fc8910`; `MLMoney.lua` uses `0x03fc9300`–`0x03fc943f`
+  for budget keys.
   `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`

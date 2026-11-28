@@ -1,4 +1,4 @@
--- MLTransfers.lua, version 9: the transfers between the computer clubs in the PES 2017
+-- MLTransfers.lua, version 10: the transfers between the computer clubs in the PES 2017
 -- Master League (Sider Lua module). Made for PES2017.exe sha256 44b0caaa... and for
 -- MLMoney.lua version 7, whose player values it uses.
 --
@@ -31,6 +31,11 @@
 --     a career, and the club that sells has a leaning of its own (a seller, a trader, a
 --     builder or a hoarder, drawn from its id). The same two clubs and the same player are
 --     still answered the same way on the same day, so a reload changes nothing.
+--   * soft transfer-step fit (MOVE_FIT_MAX): an unlisted player with a contract is less
+--     likely to move from a stronger club to a much weaker one; buyer prestige, an
+--     undersized squad/status-band request and the player's age soften that preference.
+--     The draw is stable for the player, clubs, position and window; this is a fit rule,
+--     not transfer-history memory.
 --   * offers for your own players (INCOMING): the game picks the club that makes an offer
 --     for one of your players by a slot of the competition in hand. The module answers that
 --     look-up itself, with the club of the nearest slot among those that would really take
@@ -232,6 +237,15 @@ local SQUAD_PRESSURE = { positions = { GK = 3, DF = 8, MF = 9, FW = 6 }, keeps_d
 --     numbers below sit where the archetypes of those names are. -15 to 15 each.
 -- With mood = 0 and every style 0 the module answers as version 9 did. Needs PERSONA.
 local DEAL_MOOD = { mood = 8, style = { seller = -12, trader = -3, builder = 5, hoarder = 12 } }
+
+-- Soft transfer-step fit for contracted, unlisted players. If the buyer's first eleven is
+-- much weaker than the seller's, the player is less likely to accept the move. A higher
+-- buyer-persona prestige tolerates a wider gap; an undersized squad or status-band request
+-- bypasses it; players aged 30+ receive half the penalty. The tolerated gap is 4 + half
+-- prestige, then the rejection chance rises 5 percentage points per excess XI-rating point,
+-- capped here. This uses current club/player data only; it is not a recent-transfer cooldown.
+-- 0 to 50 percent; 0: off. Needs PERSONA. Default: at most 20 percent.
+local MOVE_FIT_MAX = 20
 
 -- Two clubs of one persona are not the same: each number of a persona (but not the
 -- order of the places; for the ages see AGE_SHIFT) is, for each club, up to this many
@@ -786,8 +800,9 @@ local PRESSURE_CAVE = 0x047d6d40
 local PRESSURE_CAVE_SIZE = 0x110
 -- a sixth piece, in the run of zeros of .trace that MLSimToDate.lua leaves free between its
 -- calendar block (0x03fc8000-0x03fc88ff) and the budget keys of MLMoney.lua
--- (0x03fc9300-0x03fc943f): the numbers and the routine of DEAL_MOOD, which the routine of the
--- first piece calls
+-- (0x03fc9300-0x03fc943f): DEAL_MOOD data/routine and, whenever PERSONA is on, the soft
+-- transfer-step fit data/routine. The ceiling code calls the first; squad pressure calls the
+-- second only when its separate enabled byte is set.
 local MOOD_CAVE = 0x03fc8900
 local MOOD_CAVE_SIZE = 0xa00
 -- the styles of DEAL_MOOD in the order of the memory, with the lowest and highest of each
@@ -892,18 +907,21 @@ local NEED_SITES = {
     { "need pick", 0x03660c83, "8b45188b10", "e898581701" },
 }
 
--- SQUAD_PRESSURE: its routine (offset in the fifth piece of memory, machine code)
-local PRESSURE_ROUTINE = { 0x18, "39c10f83a90000002b05406d7d0439c10f8c9a0000008b4304"
-      .. "c1e81c83f80c0f878b00000056570fb680486d7d04506a008b4dc88b49f8ff75c4e8d2bb04ff8bb828030000"
-      .. "c1ef0983e77f8db0f80000008d3cfe39fe73496804eb4f0289f1e8026d40fe84c075348b4dc88b49f8ff7604"
-      .. "ff36e865ba04fff680b400000030751b8b4004c1e81c83f80c77100fb680486d7d043b4424047503ff042483"
-      .. "c608ebb3585a0fb692446d7d045f5e39c2f5c3f9c3" }
+-- SQUAD_PRESSURE plus the soft transfer-step fit routines (machine code)
+local PRESSURE_ROUTINE = { 0x18, "39c10f83a90000002b05406d7d0439c10f8cab0000008b4304c1e81c83f80c0f879c00000056570fb680486d7d04506a"
+      .. "008b4dc88b49f8ff75c4e8d2bb04ff8bb828030000c1ef0983e77f8db0f80000008d3cfe39fe73496804eb4f0289f1e8"
+      .. "026d40fe84c075348b4dc88b49f8ff7604ff36e865ba04fff680b400000030751b8b4004c1e81c83f80c77100fb68048"
+      .. "6d7d043b4424047503ff042483c608ebb3585a0fb692446d7d045f5e39c2f57211803d556d7d04007405e9e91b7ffff8"
+      .. "c3f9c3" }
 
 -- DEAL_MOOD: its routine (offset in the sixth piece of memory, machine code)
 local MOOD_ROUTINE = { 0x10, "51535657837dd00074678b75d88b7dc469f69301000169ff2d"
       .. "ebd42731f78b75d469f66bcaeb8531f78b5dac69dbb179379e31df69ff6bcaeb85c1ef188b350089fc0385f6"
       .. "740c89fb0fafdec1eb0629f301d889fb83e3030fbe9b0489fc0301d885c0790231c083f8607605b860000000"
       .. "5f5e5b59c3" }
+local MOVE_FIT_ROUTINE = { 0x100, "a10c89fc0385c07472837db800756c8b45e825ff3f00003d8d02000073158b4dc88b49f48b8481ac0700003b0558427d"
+      .. "0472488b55a82b55cc8b459cd1e883c00429c27e366bd205a10c89fc0339c20f47d08b431cc1e80783e03f83f81e7202"
+      .. "d1ea8b4dd4334db469c96bcaeb85c1e9186bc964c1e90839d17202f8c3f9c3" }
 
 -- What MLMoney.lua must have put into its memory: name, address, bytes.
 local MONEY = {
@@ -1346,6 +1364,7 @@ local function settings_fault()
     if type(SELL_SIDE) ~= "boolean" then return "SELL_SIDE is not true or false" end
     if type(PERSONA) ~= "boolean" then return "PERSONA is not true or false" end
     if type(NEED) ~= "boolean" then return "NEED is not true or false" end
+    if not is_number(MOVE_FIT_MAX, 0, 50) then return "MOVE_FIT_MAX is not a number from 0 to 50" end
     if not is_number(NEED_GAP, 1, 30) then return "NEED_GAP is not a number from 1 to 30" end
     if not is_number(NEED_BETTER, 1, 20) then return "NEED_BETTER is not a number from 1 to 20" end
     return ceiling_fault() or persona_fault() or rivals_fault() or projects_fault()
@@ -1455,26 +1474,29 @@ local function pressure_image()
     for _, name in ipairs(PRESSURE_GROUPS) do
         out = out .. string.char(on and round(on.positions[name]) or 0)
     end
-    out = out .. unhex(GROUP_OF)
+    out = out .. unhex(GROUP_OF) .. string.char(PERSONA and round(MOVE_FIT_MAX) or 0)
     if #out > PRESSURE_ROUTINE[1] then return nil end
     out = out .. string.rep("\0", PRESSURE_ROUTINE[1] - #out) .. unhex(PRESSURE_ROUTINE[2])
     if #out > PRESSURE_CAVE_SIZE then return nil end
     return out .. string.rep("\0", PRESSURE_CAVE_SIZE - #out)
 end
 
--- what goes into the memory of DEAL_MOOD: the mood (0: off, and without PERSONA), the four
--- styles, the routine. nil: the module file is damaged
+-- what goes into the memory of DEAL_MOOD and the soft transfer-step fit. The latter
+-- shares this reserved piece and is written whenever PERSONA is on, even if DEAL_MOOD is off.
 local function mood_image()
     local on = PERSONA and DEAL_MOOD
-    if not on then return string.rep("\0", MOOD_CAVE_SIZE) end   -- no window, no routine: MOOD_ON stays 0
-    local out = u32(round(on.mood))
+    local out = u32(on and round(on.mood) or 0)
     for _, st in ipairs(MOOD_STYLES) do
-        local v = round(on.style[st[1]])
+        local v = on and round(on.style[st[1]]) or 0
         out = out .. string.char(v >= 0 and v or 256 + v)
     end
-    out = out .. u32(1)                 -- MOOD_ON: the ceiling routine calls the routine below
-    if #out > MOOD_ROUTINE[1] then return nil end
-    out = out .. string.rep("\0", MOOD_ROUTINE[1] - #out) .. unhex(MOOD_ROUTINE[2])
+    out = out .. u32(on and 1 or 0) .. u32(PERSONA and round(MOVE_FIT_MAX) or 0)
+    if on then
+        if #out > MOOD_ROUTINE[1] then return nil end
+        out = out .. string.rep("\0", MOOD_ROUTINE[1] - #out) .. unhex(MOOD_ROUTINE[2])
+    end
+    if #out > MOVE_FIT_ROUTINE[1] then return nil end
+    out = out .. string.rep("\0", MOVE_FIT_ROUTINE[1] - #out) .. unhex(MOVE_FIT_ROUTINE[2])
     if #out > MOOD_CAVE_SIZE then return nil end
     return out .. string.rep("\0", MOOD_CAVE_SIZE - #out)
 end
@@ -1573,7 +1595,7 @@ local function report_persona()
 end
 
 function m.init(ctx)
-    log("MLTransfers 9: the transfers of the computer clubs from the settings in MLTransfers.lua")
+    log("MLTransfers 10: the transfers of the computer clubs from the settings in MLTransfers.lua")
 
     local fault = settings_fault()
     if fault then
@@ -1733,6 +1755,12 @@ function m.init(ctx)
         report_persona()
         changed[#changed + 1] = "club personas"
         if SCOUTING then changed[#changed + 1] = "scouting" end
+    end
+    if PERSONA and round(MOVE_FIT_MAX) > 0 then
+        log(string.format("soft transfer-step fit: a contracted, unlisted player moving to a club more than 4 points plus "
+            .. "half the buyer's prestige below his current club's eleven can be passed over by a stable draw, up to %d%%; "
+            .. "undersized squads and status-band searches bypass it, and age 30+ halves it", round(MOVE_FIT_MAX)))
+        changed[#changed + 1] = "soft transfer-step fit"
     end
     if #RIVALS > 0 then
         log(string.format("rivals: %d pairs of clubs do not buy each other's players who have a contract", #RIVALS))
