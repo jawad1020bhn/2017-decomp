@@ -34,7 +34,7 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLYear](MLYear.lua) | A **new** career starts in 2026/27 by default. An existing career keeps its year. | [Year and contract boundaries](#mlyearlua-version-1-a-new-career-starts-in-202627); `test_year.py` |
 | [MLTransfers](MLTransfers.lua) | AI recruitment: price ceilings, personas, rivals, squad needs, offers, sporting projects, trimming and a soft transfer-step fit rule. Requires the installed Money v7 valuation hook. To assess results, compare saves across a transfer window. | [Recruitment rules and observed windows](#mltransfers-ai-recruitment); `test_move_fit.py`, `test_transfers.py`, `test_need.py`, `test_offer.py`, `test_projects.py`, `test_trim.py` |
 | [MLSimMatch](MLSimMatch.lua) | Skip Match and AI simulation: strength-based results, substitutions, ratings, scorers, extra time, penalties, cards, fatigue and injury. Not the played-match Team Spirit calculation. | [Simulation and tuning](#mlsimmatch-simulated-matches); `sim_cave.py`, `test_sim.py` |
-| [MatchRatings](MatchRatings.lua) | **v2:** after every **played** match, in all modes (not only Master League), the rating float at match-player `+0x1034` gets the player's goals, assists, shots on target, completed through balls, tackles won, interceptions, clearances, saves and dribbles beaten added and yellow/red cards and fouls deducted, on top of the game's own rating. Simulated matches keep MLSimMatch's ratings. Play a match and compare the ratings screen or the ML staff report with `GOAL_BONUS` at 0. | `ratings_cave.py`, `test_ratings.py` |
+| [MatchRatings](MatchRatings.lua) | **v3:** after every **played** match, in all modes (not only Master League), the rating float at match-player `+0x1034` gets the player's goals, assists, shots on target, completed through balls, tackles won, interceptions, clearances, saves and dribbles beaten added and yellow/red cards, fouls and - for goalkeepers - goals conceded (in-frame shots faced minus saves) deducted, on top of the game's own rating. Simulated matches keep MLSimMatch's ratings. Play a match and compare the ratings screen or the ML staff report with `GOAL_BONUS` at 0. | `ratings_cave.py`, `test_ratings.py` |
 | [SeasonAwards](SeasonAwards.lua) | The season player-of-the-year awards (World, UEFA, CONMEBOL, AFC) gain the user club's whole squad as candidates: each added player is scored exactly like the game's nominees (mean of the per-match rating field over the same match window, `MIN_MATCHES` appearances at least), the merged list is re-sorted with the game's own sorter and vanilla stages, promotes and announces the top three. `AWARDS = 0` leaves every award decision untouched. Check `RESULT: installed` in `sider.log`, then a season's award news. | `awards_cave.py`, `test_awards.py` |
 | [MLTeamSpirit](MLTeamSpirit.lua) | **v6:** updates form at **played match setup** when exactly one controller-slot-0 record matches either participant. An unrelated marked club no longer blocks it. If ownership is unclear, it keeps the previous value. Check the matchup, form and final 90–99 value in the log. | [Rules, examples and native reader](#mlteamspiritlua-version-6-team-spirit-follows-the-form-of-your-club); `test_spirit.py` |
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
@@ -2445,10 +2445,12 @@ Read from the DLL's code and strings, not run:
   `0x03fc8900`-`0x03fc92ff` (0xa00 bytes: deal-mood data/routine and, when
   `PERSONA` is on, transfer-fit data at `0x03fc890c` and its routine at `0x03fc8a00`).
   The mood routine remains at `0x03fc8910`; `MLMoney.lua` uses `0x03fc9300`–`0x03fc943f`
-  for budget keys. `MatchRatings.lua` takes `0x03fc9500`–`0x03fc9773` (628 bytes, config
-  and cave code) in the same `.trace` run, 192 bytes clear of those keys and well before
-  the function at `0x03fc9da0`; it rewrites the `call fcn_03064aa1` at `0x03056f33` and
-  `0x03057015` (the 8-byte patterns start at `0x03056f30` and `0x03057012`).
+  for budget keys. `MatchRatings.lua` takes `0x03fc9460`–`0x03fc9710` (689 bytes, config
+  and cave code; v3 moved it here from `0x03fc9500`, which the conceded term would have
+  pushed into SeasonAwards' cave) in the same `.trace` run, 32 bytes clear of those keys
+  and 111 bytes before `SeasonAwards.lua`; it rewrites the `call fcn_03064aa1` at
+  `0x03056f33` and `0x03057015` (the 8-byte patterns start at `0x03056f30` and
+  `0x03057012`).
   `SeasonAwards.lua` takes `0x03fc9780`–`0x03fc9b6c` (1,005 bytes, config and cave code)
   in the same run, 12 bytes after MatchRatings' cave and ending before `0x03fc9da0`; it
   rewrites the five bytes at `0x03669c92`, the `55 89 E5 83 EC` prologue of the award
