@@ -34,6 +34,7 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLYear](MLYear.lua) | A **new** career starts in 2026/27 by default. An existing career keeps its year. | [Year and contract boundaries](#mlyearlua-version-1-a-new-career-starts-in-202627); `test_year.py` |
 | [MLTransfers](MLTransfers.lua) | AI recruitment: price ceilings, personas, rivals, squad needs, offers, sporting projects, trimming and a soft transfer-step fit rule. Requires the installed Money v7 valuation hook. To assess results, compare saves across a transfer window. | [Recruitment rules and observed windows](#mltransfers-ai-recruitment); `test_move_fit.py`, `test_transfers.py`, `test_need.py`, `test_offer.py`, `test_projects.py`, `test_trim.py` |
 | [MLSimMatch](MLSimMatch.lua) | Skip Match and AI simulation: strength-based results, substitutions, ratings, scorers, extra time, penalties, cards, fatigue and injury. Not the played-match Team Spirit calculation. | [Simulation and tuning](#mlsimmatch-simulated-matches); `sim_cave.py`, `test_sim.py` |
+| [MatchRatings](MatchRatings.lua) | **v1:** after every **played** match, in all modes (not only Master League), the rating float at match-player `+0x1034` gets the player's goals and assists added and yellow/red cards deducted, on top of the game's own rating. Simulated matches keep MLSimMatch's ratings. Play a match and compare the ratings screen or the ML staff report with `GOAL_BONUS` at 0. | `ratings_cave.py`, `test_ratings.py` |
 | [MLTeamSpirit](MLTeamSpirit.lua) | **v6:** updates form at **played match setup** when exactly one controller-slot-0 record matches either participant. An unrelated marked club no longer blocks it. If ownership is unclear, it keeps the previous value. Check the matchup, form and final 90–99 value in the log. | [Rules, examples and native reader](#mlteamspiritlua-version-6-team-spirit-follows-the-form-of-your-club); `test_spirit.py` |
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
 | [MLGrowth](MLGrowth.lua) | **v8:** the tracked squad's exp and training follow an age curve x potential x playtime; every other player gets a hash-driven season on the attributes his position is rated by, with personal ceilings and five decline families. Nothing is stored, so a reload changes nothing. Check a season transition, not just startup OVR. | [Growth mechanics, §12](../MASTER_LEAGUE.md#122-the-growth-system); `growth_cave.py`, `test_growth.py`, `growth_twin.py` |
@@ -2443,7 +2444,10 @@ Read from the DLL's code and strings, not run:
   `0x03fc8900`-`0x03fc92ff` (0xa00 bytes: deal-mood data/routine and, when
   `PERSONA` is on, transfer-fit data at `0x03fc890c` and its routine at `0x03fc8a00`).
   The mood routine remains at `0x03fc8910`; `MLMoney.lua` uses `0x03fc9300`–`0x03fc943f`
-  for budget keys.
+  for budget keys. `MatchRatings.lua` takes `0x03fc9500`–`0x03fc966b` (364 bytes, config
+  and cave code) in the same `.trace` run, 192 bytes clear of those keys and well before
+  the function at `0x03fc9da0`; it rewrites the `call fcn_03064aa1` at `0x03056f33` and
+  `0x03057015` (the 8-byte patterns start at `0x03056f30` and `0x03057012`).
   `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`
