@@ -1,18 +1,25 @@
--- MatchRatings.lua, version 1: better player ratings after every played match
+-- MatchRatings.lua, version 2: better player ratings after every played match
 -- (Sider Lua module, all game modes - not only Master League).
 -- Made for PES2017.exe sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f.
 --
 -- What it changes, in the running game only (no file is touched):
 --   After a played match the game's own rating float at match-player +0x1034 is
---   adjusted by the player's goals, assists, yellow cards and red cards before
---   any consumer sees it:
+--   adjusted by the player's match stats before any consumer sees it:
 --
 --       new = clamp(old + goals * GOAL_BONUS + assists * ASSIST_BONUS
---                        - yellows * YELLOW_PENALTY - reds * RED_PENALTY,
+--                        + shots_on_target * SHOT_BONUS
+--                        + completed_through_balls * THROUGH_BONUS
+--                        + tackles_won * TACKLE_BONUS
+--                        + interceptions * INTERCEPT_BONUS
+--                        + clearances * CLEAR_BONUS
+--                        + saves * SAVE_BONUS
+--                        + dribbles_beaten * DRIBBLE_BONUS
+--                        - yellows * YELLOW_PENALTY - reds * RED_PENALTY
+--                        - fouls * FOUL_PENALTY,
 --                   RATING_MIN, RATING_MAX)
 --
 --   The vanilla rating stays the base: fcn_03063366 still computes it from the
---   match contributions, the module only adds the stat delta on top. All four
+--   match contributions, the module only adds the stat delta on top. All the
 --   weights, the clamp and the master switch are settings at the top of this file.
 --
 -- How it is done (addresses all from the decompiled source, see ratings_cave.py):
@@ -33,13 +40,36 @@
 --     the function twice. Then, for team 0/1 x slot 0..31 of the match player
 --     objects (player = match_state + 0x3804 + team * 0x28e30 + slot * 0x12b0,
 --     match_state = [this + 0xa240] + 0x317fc), skipping the non-players
---     (+0xfec == -1), it reads the four stat counts with the game's own getter
+--     (+0xfec == -1), it reads the stat counts with the game's own getter
 --     fcn_02f7daa0(stat, kind 5) and writes the clamped result back.
---   * Stat ids on the match player object (player + 8 + id * 0x24):
---         0x00 goals, 0x04 assists (goal event fcn_03060c98, summary bytes
---         +8/+9 in fcn_03704b6f, stats screen columns 0 and 3),
---         0x2d yellow cards, 0x2e red cards (booking handlers fcn_0306457f and
---         fcn_030624bb, 2-bit and 1-bit summary fields in fcn_03704b6f).
+--   * Stat ids on the match player object (player + 8 + id * 0x24). Each id is
+--     confirmed twice: by the {name, handler} table at 0x01f25c38 where every
+--     handler pushes its id (CardYellow pushes 0x2d, GKSave pushes 0x6f, ...),
+--     and by the fcn_02f7db4f(id, period, 1) increments in the match event
+--     handlers:
+--         0x00 goals        fcn_03060c98 (goal event), summary byte +8,
+--                           stats screen column 0
+--         0x04 assists      the same goal event, summary byte +9, column 3
+--         0x09 on target    StatsPlayerShootSuccess: shot handler fcn_0306147b
+--                           (flag +0x4b) and the goal handler
+--         0x12 throughs     StatsPlayerPassThrouhSuccess: pass handler
+--                           fcn_03061c18 counts 0x11 always, 0x12 on target
+--         0x26 tackles      StatsPlayerTackleSuccess: fcn_0305ecb3 counts the
+--                           total 0x25 always, 0x26 on success
+--         0x3e cuts         StatsPlayerCutPass (passes cut = interceptions):
+--                           fcn_03061f76, next to the attempt counter 0x3d
+--         0x2a clearances   StatsPlayerClear: fcn_0305ec53
+--         0x6f saves        StatsPlayerGKSave: the goalkeeper branch of the
+--                           shot handler (0x6d faced, 0x6f saved)
+--         0x36 dribbles     StatsPlayerDribbleSuccess: fcn_0305eb0b counts
+--                           the total 0x35 and 0x36 on success
+--         0x2d yellow       booking handlers fcn_0306457f/fcn_030624bb,
+--                           2-bit summary field in fcn_03704b6f
+--         0x2e red          the same handlers, 1-bit summary field
+--         0x2b fouls        StatsPlayerFoul: fcn_030624bb, before the cards
+--     The stats screen fcn_032153c6 reads the same ids back for its columns,
+--     which is the second confirmation. Cross completions (0x16) were left
+--     out: the name table has the stat, but no handler ever increments it.
 --   * Consumers of +0x1034 are unchanged: after_matches_2 (fcn_036101d9 ->
 --     fcn_03705515 -> fcn_03704b6f) stores round(+0x1034 * 10) clamped to 100
 --     into the per-player summary bits 7..13, and the ML staff report
@@ -74,9 +104,25 @@ local RATINGS = true
 local GOAL_BONUS = 0.6
 local ASSIST_BONUS = 0.4
 
+-- Rating points added per shot on target, per completed through ball
+-- (the module's chance-creation count) and per tackle won (0.0 to 3.0 each).
+local SHOT_BONUS = 0.2
+local THROUGH_BONUS = 0.15
+local TACKLE_BONUS = 0.15
+
+-- Rating points added per interception (passes cut), per clearance, per save
+-- and per dribble beaten (0.0 to 3.0 each).
+local INTERCEPT_BONUS = 0.1
+local CLEAR_BONUS = 0.05
+local SAVE_BONUS = 0.1
+local DRIBBLE_BONUS = 0.05
+
 -- Rating points subtracted per yellow and per red card (0.0 to 3.0 / 0.0 to 5.0).
 local YELLOW_PENALTY = 0.3
 local RED_PENALTY = 1.0
+
+-- Rating points subtracted per foul committed (0.0 to 3.0).
+local FOUL_PENALTY = 0.1
 
 -- Clamp of the adjusted rating; the game's own scale is 0.0 to 10.0 and the
 -- summary writer clamps round(rating * 10) to 100 anyway (0.0 <= MIN < MAX <= 10.0).
@@ -86,8 +132,8 @@ local RATING_MAX = 10.0
 -- ======================= end of settings =========================
 
 local CAVE = 0x03fc9500            -- .trace run of zeros, after MLMoney.lua's keys
-local DATA_SIZE = 0x40
-local CODE_OFF = 0x40
+local DATA_SIZE = 0x50
+local CODE_OFF = 0x50
 
 -- push edi; mov ecx, esi; call fcn_03064aa1  ->  the same push/mov, call the cave.
 -- The address is where the 8-byte pattern starts; the call is at address + 3 and
@@ -100,15 +146,24 @@ local SITES = {
 -- The cave code, generated by ratings_cave.py (test_ratings.py checks that it
 -- matches ratings_cave.assemble() byte for byte).
 local CODE_HEX =
-    "8f050095fc03890d0495fc03e850b509ff609ca10495fc038b8040a2000085c00f84fe00" ..
-    "000005fc170300a30895fc0331db89d869c0308e020003050895fc03a30c95fc0331f689" ..
-    "f069c0b012000003050c95fc03050438000080b8ec0f0000ff0f84a9000000a31095fc03" ..
-    "0f57d26a056a0089c1e8e644fbfef30f2ac8f30f590d1495fc03f30f58d16a056a048b0d" ..
-    "1095fc03e8c744fbfef30f2ac8f30f590d1895fc03f30f58d16a056a2d8b0d1095fc03e8" ..
-    "a844fbfef30f2ac8f30f590d1c95fc03f30f5cd16a056a2e8b0d1095fc03e88944fbfef3" ..
-    "0f2ac8f30f590d2095fc03f30f5cd1a11095fc03f30f108034100000f30f58c2f30f5f05" ..
-    "2495fc03f30f5d052895fc03f30f1180341000004683fe200f8c2dffffff4383fb020f8c" ..
-    "0effffff9d61ff250095fc03"
+    "8f050095fc03890d0495fc03e840b509ff609ca10495fc038b8040a2000085c0" ..
+    "0f84f601000005fc170300a30895fc0331db89d869c0308e020003050895fc03" ..
+    "a30c95fc0331f689f069c0b012000003050c95fc03050438000080b8ec0f0000" ..
+    "ff0f84a1010000a31095fc030f57d26a056a0089c1e8d644fbfef30f2ac8f30f" ..
+    "590d1495fc03f30f58d16a056a048b0d1095fc03e8b744fbfef30f2ac8f30f59" ..
+    "0d1895fc03f30f58d16a056a098b0d1095fc03e89844fbfef30f2ac8f30f590d" ..
+    "1c95fc03f30f58d16a056a128b0d1095fc03e87944fbfef30f2ac8f30f590d20" ..
+    "95fc03f30f58d16a056a268b0d1095fc03e85a44fbfef30f2ac8f30f590d2495" ..
+    "fc03f30f58d16a056a3e8b0d1095fc03e83b44fbfef30f2ac8f30f590d2895fc" ..
+    "03f30f58d16a056a2a8b0d1095fc03e81c44fbfef30f2ac8f30f590d2c95fc03" ..
+    "f30f58d16a056a6f8b0d1095fc03e8fd43fbfef30f2ac8f30f590d3095fc03f3" ..
+    "0f58d16a056a368b0d1095fc03e8de43fbfef30f2ac8f30f590d3495fc03f30f" ..
+    "58d16a056a2d8b0d1095fc03e8bf43fbfef30f2ac8f30f590d3895fc03f30f5c" ..
+    "d16a056a2e8b0d1095fc03e8a043fbfef30f2ac8f30f590d3c95fc03f30f5cd1" ..
+    "6a056a2b8b0d1095fc03e88143fbfef30f2ac8f30f590d4095fc03f30f5cd1a1" ..
+    "1095fc03f30f108034100000f30f58c2f30f5f054495fc03f30f5d054895fc03" ..
+    "f30f1180341000004683fe200f8c35feffff4383fb020f8c16feffff9d61ff25" ..
+    "0095fc03"
 
 local function hex(data)
     local out = {}
@@ -179,8 +234,16 @@ local function settings_fault()
     end
     local fault = number("GOAL_BONUS", GOAL_BONUS, 0, 3)
         or number("ASSIST_BONUS", ASSIST_BONUS, 0, 3)
+        or number("SHOT_BONUS", SHOT_BONUS, 0, 3)
+        or number("THROUGH_BONUS", THROUGH_BONUS, 0, 3)
+        or number("TACKLE_BONUS", TACKLE_BONUS, 0, 3)
+        or number("INTERCEPT_BONUS", INTERCEPT_BONUS, 0, 3)
+        or number("CLEAR_BONUS", CLEAR_BONUS, 0, 3)
+        or number("SAVE_BONUS", SAVE_BONUS, 0, 3)
+        or number("DRIBBLE_BONUS", DRIBBLE_BONUS, 0, 3)
         or number("YELLOW_PENALTY", YELLOW_PENALTY, 0, 3)
         or number("RED_PENALTY", RED_PENALTY, 0, 5)
+        or number("FOUL_PENALTY", FOUL_PENALTY, 0, 3)
         or number("RATING_MIN", RATING_MIN, 0, 10)
         or number("RATING_MAX", RATING_MAX, 0, 10)
     if fault then
@@ -193,21 +256,31 @@ local function settings_fault()
 end
 
 local function build_image()
+    -- The config floats, in ratings_cave.SETTINGS order: the nine bonuses,
+    -- the two card penalties, the foul penalty and the clamp bounds.
     local parts = {
         f32_bytes(GOAL_BONUS),
         f32_bytes(ASSIST_BONUS),
+        f32_bytes(SHOT_BONUS),
+        f32_bytes(THROUGH_BONUS),
+        f32_bytes(TACKLE_BONUS),
+        f32_bytes(INTERCEPT_BONUS),
+        f32_bytes(CLEAR_BONUS),
+        f32_bytes(SAVE_BONUS),
+        f32_bytes(DRIBBLE_BONUS),
         f32_bytes(YELLOW_PENALTY),
         f32_bytes(RED_PENALTY),
+        f32_bytes(FOUL_PENALTY),
         f32_bytes(RATING_MIN),
         f32_bytes(RATING_MAX),
     }
-    for i = 1, 6 do
+    for i = 1, 14 do
         if not parts[i] then
             return nil
         end
     end
     local config = table.concat(parts)
-    -- 0x00..0x13: the five dwords the cave fills in at run time, then the six
+    -- 0x00..0x13: the five dwords the cave fills in at run time, then the
     -- config floats at 0x14, padded to DATA_SIZE; the code follows.
     local block = string.rep("\0", 0x14) .. config
     block = block .. string.rep("\0", DATA_SIZE - #block)
@@ -228,7 +301,7 @@ local function check_bytes(name, addr, expected)
 end
 
 function m.init(ctx)
-    log("MatchRatings 1: played-match ratings from goals, assists and cards (all modes)")
+    log("MatchRatings 2: played-match ratings from goals, assists, cards and match stats (all modes)")
 
     local fault = settings_fault()
     if fault then
@@ -314,8 +387,12 @@ function m.init(ctx)
 
     log(string.format(
         "RESULT: installed. Played-match ratings: goals %+.2f, assists %+.2f, "
+        .. "on target %+.2f, through %+.2f, tackle %+.2f, intercept %+.2f, "
+        .. "clear %+.2f, save %+.2f, dribble %+.2f, foul %+.2f, "
         .. "yellow %+.2f, red %+.2f, clamp %.1f-%.1f.",
-        GOAL_BONUS, ASSIST_BONUS, -YELLOW_PENALTY, -RED_PENALTY, RATING_MIN, RATING_MAX))
+        GOAL_BONUS, ASSIST_BONUS, SHOT_BONUS, THROUGH_BONUS, TACKLE_BONUS,
+        INTERCEPT_BONUS, CLEAR_BONUS, SAVE_BONUS, DRIBBLE_BONUS, -FOUL_PENALTY,
+        -YELLOW_PENALTY, -RED_PENALTY, RATING_MIN, RATING_MAX))
 end
 
 return m

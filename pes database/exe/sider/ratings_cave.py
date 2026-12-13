@@ -4,7 +4,7 @@
     python3 ratings_cave.py build      assemble the code again (needs: pip install keystone-engine)
                                        and compare it with the bytes kept in this file
 
-MatchRatings.lua (version 1) enhances the rating of every player after a PLAYED
+MatchRatings.lua (version 2) enhances the rating of every player after a PLAYED
 match in PES 2017 (sha256 44b0caaa...), in all game modes - exhibition, Master
 League, cups, online-locally played games - not only Master League. It does not
 touch simulated matches: those are MLSimMatch.lua's fcn_03708cc4 path.
@@ -42,24 +42,66 @@ How it works (see the header of MatchRatings.lua for the full write-up):
   The cave, for team 0/1 x slot 0..31 of the match player objects
   (player = match_state + 0x3804 + team * 0x28e30 + slot * 0x12b0, from
   fcn_02f7dee2/fcn_02f7c8fb; match_state = [this + 0xa240] + 0x317fc, from
-  fcn_030863e5), skips the non-players (+0xfec == -1), reads four stat counts
+  fcn_030863e5), skips the non-players (+0xfec == -1), reads the stat counts
   with the game's own getter fcn_02f7daa0(stat, kind 5) and writes
 
       +0x1034 = clamp(+0x1034 + goals * GOAL_BONUS + assists * ASSIST_BONUS
-                              - yellows * YELLOW_PENALTY - reds * RED_PENALTY,
+                              + shots_on_target * SHOT_BONUS
+                              + through_passes * THROUGH_BONUS
+                              + tackles_won * TACKLE_BONUS
+                              + interceptions * INTERCEPT_BONUS
+                              + clearances * CLEAR_BONUS
+                              + saves * SAVE_BONUS
+                              + dribbles * DRIBBLE_BONUS
+                              - yellows * YELLOW_PENALTY - reds * RED_PENALTY
+                              - fouls * FOUL_PENALTY,
                       RATING_MIN, RATING_MAX)
 
   Stat ids on the match player object (player + 8 + id * 0x24, nine period
-  dwords; kind 5 sums the match), all confirmed in the decompiled source:
+  dwords; kind 5 sums the match), each one confirmed twice - by the handler
+  table at 0x01f25c38 (.xtls: {name string, handler} pairs, where every
+  handler pushes its stat id into fcn_02e0206f, e.g. CardYellow pushes 0x2d,
+  GKSave pushes 0x6f, TackleSuccess pushes 0x26) and by the increment call
+  fcn_02f7db4f(id, period, 1) in the match event handlers of 030.c:
 
-      0x00  goals     fcn_03060c98 (goal event) does fcn_02f7db4f(0, ...) for
-                       the scorer; fcn_03704b6f stores stat 0 into the summary
-                       byte +8; the stats screen column 0 reads stat 0
-      0x04  assists   the same goal event does fcn_02f7db4f(4, ...) for the
-                       second player; summary byte +9; stats screen column 3
-      0x2d  yellow    fcn_0306457f/fcn_030624bb increment it; fcn_03704b6f
-                       stores it in the 2-bit summary field (bits 19..20)
-      0x2e  red       the same handlers; 1-bit summary field (bit 18)
+      0x00  goals       fcn_03060c98 (goal event) does fcn_02f7db4f(0, ...)
+                        for the scorer; fcn_03704b6f stores stat 0 into the
+                        summary byte +8; stats screen column 0
+      0x04  assists     the same goal event does fcn_02f7db4f(4, ...) for
+                        the second player; summary byte +9; column 3
+      0x09  on target   StatsPlayerShootSuccess: the shot handler
+                        fcn_0306147b increments it (flag +0x4b) and so does
+                        the goal handler (a goal is on target)
+      0x12  throughs    StatsPlayerPassThrouhSuccess: the pass handler
+                        fcn_03061c18 increments 0x11 always and 0x12 when
+                        the pass found its target (chance creation)
+      0x26  tackles     StatsPlayerTackleSuccess: the tackle handler
+                        fcn_0305ecb3 (dispatcher cases 0x1b/0x1c) increments
+                        the total 0x25 always and 0x26 on success
+      0x3e  cuts        StatsPlayerCutPass: the pressure/duel handler
+                        fcn_03061f76 increments it next to the unnamed
+                        attempt counter 0x3d (passes cut, i.e. interceptions)
+      0x2a  clearances  StatsPlayerClear: fcn_0305ec53 (case 0x1a)
+      0x6f  saves       StatsPlayerGKSave: the shot handler's goalkeeper
+                        branch (0x6d faced, 0x6e on frame, 0x6f saved,
+                        0x70 from inside the box)
+      0x36  dribbles    StatsPlayerDribbleSuccess: fcn_0305eb0b (case 0x19)
+                        increments the total 0x35 and 0x36 on success
+      0x2d  yellow      fcn_0306457f/fcn_030624bb increment it; fcn_03704b6f
+                        stores it in the 2-bit summary field (bits 19..20)
+      0x2e  red         the same handlers; 1-bit summary field (bit 18)
+      0x2b  fouls       StatsPlayerFoul: fcn_030624bb increments 0x2b before
+                        the card and offsides counts (0x2c)
+
+  The stats screen fcn_032153c6 reads the same ids back for its columns
+  (goals, assists, shots total/in-frame, pass and tackle percentages, GK
+  saves ...), which is the second independent confirmation.
+
+  What is deliberately NOT used: cross completions (StatsPlayerCenteringSuccess
+  0x16 exists in the name table but no handler in the decompiled sources ever
+  increments it), offsides, raw pass totals (a completion bonus would reward
+  sideways centre-back passing), and any minutes factor (the delta accumulates
+  from real match events, so it is already proportional to time played).
 
   What changes in the game: only the float at match-player +0x1034, between
   fcn_03064aa1 and the readers of the rating (after_matches_2's
@@ -71,14 +113,14 @@ Memory cave (verified zeroed in PES2017.exe, inside the unused run of zeros
 in .trace between the budget keys of MLMoney.lua, which end at 0x03fc943f,
 and the function that starts at 0x03fc9da0):
 
-  - CAVE  0x03fc9500 .. (data 0x40 bytes, then the code)
+  - CAVE  0x03fc9500 .. (data 0x50 bytes, then the code)
 """
 import struct
 import sys
 
 CAVE = 0x03FC9500
-DATA_SIZE = 0x40
-CODE_OFF = 0x40
+DATA_SIZE = 0x50
+CODE_OFF = 0x50
 
 # The two call sites inside fcn_03056e2d: push edi; mov ecx, esi; call fcn_03064aa1.
 # The addresses are where the 8-byte pattern starts; the call itself is at site + 3
@@ -89,11 +131,22 @@ SITE2_BYTES = bytes.fromhex("5789f1e887da0000")
 CALL_TARGET = 0x03064AA1          # the original callee of both sites
 GETTER = 0x02F7DAA0              # fcn_02f7daa0(stat, kind) with ecx = player
 
+# The settings, in the order their floats sit in the cave (CAVE + 0x14 upward).
+SETTINGS = (
+    "GOAL_BONUS", "ASSIST_BONUS", "SHOT_BONUS", "THROUGH_BONUS",
+    "TACKLE_BONUS", "INTERCEPT_BONUS", "CLEAR_BONUS", "SAVE_BONUS",
+    "DRIBBLE_BONUS", "YELLOW_PENALTY", "RED_PENALTY", "FOUL_PENALTY",
+    "RATING_MIN", "RATING_MAX",
+)
+DEFAULTS = (0.6, 0.4, 0.2, 0.15, 0.15, 0.1, 0.05, 0.1, 0.05,
+            0.3, 1.0, 0.1, 0.0, 10.0)
+
 # Data block, at CAVE + 0x00. The cave writes the first five dwords itself;
-# MatchRatings.lua writes the six config floats before the sites are patched.
+# MatchRatings.lua writes the config floats before the sites are patched.
 OFF_RET, OFF_THIS, OFF_MS, OFF_TB, OFF_PL = 0x00, 0x04, 0x08, 0x0C, 0x10
-OFF_GOAL, OFF_ASSIST, OFF_YELLOW, OFF_RED = 0x14, 0x18, 0x1C, 0x20
-OFF_MIN, OFF_MAX = 0x24, 0x28
+(OFF_GOAL, OFF_ASSIST, OFF_SHOT, OFF_THROUGH, OFF_TACKLE, OFF_INTERCEPT,
+ OFF_CLEAR, OFF_SAVE, OFF_DRIBBLE, OFF_YELLOW, OFF_RED, OFF_FOUL,
+ OFF_MIN, OFF_MAX) = (0x14 + 4 * i for i in range(len(SETTINGS)))
 
 # Offsets the code relies on (all verified against the exe).
 ANALYSIS_SESSION = 0xA240        # [this + 0xa240] is the session object
@@ -103,6 +156,13 @@ TEAM_STRIDE = 0x28E30
 SLOT_STRIDE = 0x12B0
 START_MINUTE = 0xFEC               # +0xfec: -1 = did not play
 RATING_OFF = 0x1034                # the rating float the cave adjusts
+
+# Stat ids read by the cave (see the table in the module docstring).
+STAT_GOAL, STAT_ASSIST = 0x00, 0x04
+STAT_SHOT, STAT_THROUGH = 0x09, 0x12
+STAT_TACKLE, STAT_INTERCEPT = 0x26, 0x3E
+STAT_CLEAR, STAT_SAVE, STAT_DRIBBLE = 0x2A, 0x6F, 0x36
+STAT_YELLOW, STAT_RED, STAT_FOUL = 0x2D, 0x2E, 0x2B
 
 ASM = r"""
     pop     dword ptr [C_RET]
@@ -147,6 +207,55 @@ slot:
     mulss   xmm1, dword ptr [C_ASSIST]
     addss   xmm2, xmm1
     push    5
+    push    9
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; shots on target
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_SHOT]
+    addss   xmm2, xmm1
+    push    5
+    push    0x12
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; completed through balls
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_THROUGH]
+    addss   xmm2, xmm1
+    push    5
+    push    0x26
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; tackles won
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_TACKLE]
+    addss   xmm2, xmm1
+    push    5
+    push    0x3e
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; passes cut (interceptions)
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_INTERCEPT]
+    addss   xmm2, xmm1
+    push    5
+    push    0x2a
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; clearances
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_CLEAR]
+    addss   xmm2, xmm1
+    push    5
+    push    0x6f
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; saves
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_SAVE]
+    addss   xmm2, xmm1
+    push    5
+    push    0x36
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; dribbles beaten
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_DRIBBLE]
+    addss   xmm2, xmm1
+    push    5
     push    0x2d
     mov     ecx, dword ptr [C_PL]
     call    0x02f7daa0                 ; yellow cards
@@ -159,6 +268,13 @@ slot:
     call    0x02f7daa0                 ; red cards
     cvtsi2ss xmm1, eax
     mulss   xmm1, dword ptr [C_RED]
+    subss   xmm2, xmm1
+    push    5
+    push    0x2b
+    mov     ecx, dword ptr [C_PL]
+    call    0x02f7daa0                 ; fouls committed
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, dword ptr [C_FOUL]
     subss   xmm2, xmm1
     mov     eax, dword ptr [C_PL]
     movss   xmm0, dword ptr [eax + 0x1034]
@@ -182,15 +298,7 @@ done:
 # The assembled code, filled in by `ratings_cave.py build` (do not edit by hand;
 # MatchRatings.lua ships the same bytes and test_ratings.py compares all three).
 CODE_HEX = (
-    "8f050095fc03890d0495fc03e850b509ff609ca10495fc038b8040a2000085c00f84fe00"
-    "000005fc170300a30895fc0331db89d869c0308e020003050895fc03a30c95fc0331f689"
-    "f069c0b012000003050c95fc03050438000080b8ec0f0000ff0f84a9000000a31095fc03"
-    "0f57d26a056a0089c1e8e644fbfef30f2ac8f30f590d1495fc03f30f58d16a056a048b0d"
-    "1095fc03e8c744fbfef30f2ac8f30f590d1895fc03f30f58d16a056a2d8b0d1095fc03e8"
-    "a844fbfef30f2ac8f30f590d1c95fc03f30f5cd16a056a2e8b0d1095fc03e88944fbfef3"
-    "0f2ac8f30f590d2095fc03f30f5cd1a11095fc03f30f108034100000f30f58c2f30f5f05"
-    "2495fc03f30f5d052895fc03f30f1180341000004683fe200f8c2dffffff4383fb020f8c"
-    "0effffff9d61ff250095fc03"
+    "8f050095fc03890d0495fc03e840b509ff609ca10495fc038b8040a2000085c00f84f601000005fc170300a30895fc0331db89d869c0308e020003050895fc03a30c95fc0331f689f069c0b012000003050c95fc03050438000080b8ec0f0000ff0f84a1010000a31095fc030f57d26a056a0089c1e8d644fbfef30f2ac8f30f590d1495fc03f30f58d16a056a048b0d1095fc03e8b744fbfef30f2ac8f30f590d1895fc03f30f58d16a056a098b0d1095fc03e89844fbfef30f2ac8f30f590d1c95fc03f30f58d16a056a128b0d1095fc03e87944fbfef30f2ac8f30f590d2095fc03f30f58d16a056a268b0d1095fc03e85a44fbfef30f2ac8f30f590d2495fc03f30f58d16a056a3e8b0d1095fc03e83b44fbfef30f2ac8f30f590d2895fc03f30f58d16a056a2a8b0d1095fc03e81c44fbfef30f2ac8f30f590d2c95fc03f30f58d16a056a6f8b0d1095fc03e8fd43fbfef30f2ac8f30f590d3095fc03f30f58d16a056a368b0d1095fc03e8de43fbfef30f2ac8f30f590d3495fc03f30f58d16a056a2d8b0d1095fc03e8bf43fbfef30f2ac8f30f590d3895fc03f30f5cd16a056a2e8b0d1095fc03e8a043fbfef30f2ac8f30f590d3c95fc03f30f5cd16a056a2b8b0d1095fc03e88143fbfef30f2ac8f30f590d4095fc03f30f5cd1a11095fc03f30f108034100000f30f58c2f30f5f054495fc03f30f5d054895fc03f30f1180341000004683fe200f8c35feffff4383fb020f8c16feffff9d61ff250095fc03"
 )
 
 
@@ -203,8 +311,16 @@ def _labels():
         "C_PL": CAVE + OFF_PL,
         "C_GOAL": CAVE + OFF_GOAL,
         "C_ASSIST": CAVE + OFF_ASSIST,
+        "C_SHOT": CAVE + OFF_SHOT,
+        "C_THROUGH": CAVE + OFF_THROUGH,
+        "C_TACKLE": CAVE + OFF_TACKLE,
+        "C_INTERCEPT": CAVE + OFF_INTERCEPT,
+        "C_CLEAR": CAVE + OFF_CLEAR,
+        "C_SAVE": CAVE + OFF_SAVE,
+        "C_DRIBBLE": CAVE + OFF_DRIBBLE,
         "C_YELLOW": CAVE + OFF_YELLOW,
         "C_RED": CAVE + OFF_RED,
+        "C_FOUL": CAVE + OFF_FOUL,
         "C_MIN": CAVE + OFF_MIN,
         "C_MAX": CAVE + OFF_MAX,
     }
@@ -234,15 +350,18 @@ def assemble():
     return bytes(code)
 
 
-def config_image(goal, assist, yellow, red, rmin, rmax):
-    """The 0x40-byte data block: five zero dwords the cave fills in, six floats."""
+def config_image(cfg=None):
+    """The 0x50-byte data block: five zero dwords the cave fills in, then the floats."""
+    cfg = DEFAULTS if cfg is None else tuple(cfg)
+    if len(cfg) != len(SETTINGS):
+        raise SystemExit("config needs %d values" % len(SETTINGS))
     block = bytearray(DATA_SIZE)
-    struct.pack_into("<6f", block, OFF_GOAL, goal, assist, yellow, red, rmin, rmax)
+    struct.pack_into("<%df" % len(cfg), block, OFF_GOAL, *cfg)
     return bytes(block)
 
 
-def build_image(goal, assist, yellow, red, rmin, rmax):
-    return config_image(goal, assist, yellow, red, rmin, rmax) + bytes.fromhex(CODE_HEX)
+def build_image(cfg=None):
+    return config_image(cfg) + bytes.fromhex(CODE_HEX)
 
 
 def patched_site(site, site_bytes):
@@ -251,12 +370,19 @@ def patched_site(site, site_bytes):
     return site_bytes[:3] + b"\xe8" + struct.pack("<i", rel)
 
 
-def reference_rating(rating, goals, assists, yellows, reds,
-                     goal=0.6, assist=0.4, yellow=0.3, red=1.0,
-                     rmin=0.0, rmax=10.0):
+def reference_rating(rating, goals=0, assists=0, yellows=0, reds=0,
+                     shots=0, through=0, tackle=0, intercept=0, clear=0,
+                     save=0, dribble=0, foul=0, cfg=None):
     """The arithmetic of the cave, in Python (the test compares against it)."""
-    delta = goals * goal + assists * assist - yellows * yellow - reds * red
-    return max(rmin, min(rmax, rating + delta))
+    w = dict(zip(SETTINGS, DEFAULTS if cfg is None else cfg))
+    delta = (goals * w["GOAL_BONUS"] + assists * w["ASSIST_BONUS"]
+             + shots * w["SHOT_BONUS"] + through * w["THROUGH_BONUS"]
+             + tackle * w["TACKLE_BONUS"] + intercept * w["INTERCEPT_BONUS"]
+             + clear * w["CLEAR_BONUS"] + save * w["SAVE_BONUS"]
+             + dribble * w["DRIBBLE_BONUS"]
+             - yellows * w["YELLOW_PENALTY"] - reds * w["RED_PENALTY"]
+             - foul * w["FOUL_PENALTY"])
+    return max(w["RATING_MIN"], min(w["RATING_MAX"], rating + delta))
 
 
 def main(argv):

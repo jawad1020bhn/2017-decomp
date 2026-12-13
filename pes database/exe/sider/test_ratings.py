@@ -8,17 +8,19 @@ Tests:
      CODE_HEX that MatchRatings.lua ships, and the cave ends inside the .trace
      run of zeros (after MLMoney.lua's keys, before the function at 0x03fc9da0).
   2. The module's init on the emulator: with default settings the written cave
-     is ratings_cave.build_image() byte for byte (the six config floats are the
-     settings), both call sites hold the computed rel32 to the cave, and the log
-     ends in RESULT: installed. WRITE = false, a tampered site and a non-empty
+     is ratings_cave.build_image() byte for byte (the fourteen config floats are
+     the settings), both call sites hold the computed rel32 to the cave, and the
+     log ends in RESULT: installed. WRITE = false, a tampered site and a non-empty
      cave each write nothing.
   3. The cave itself: the original fcn_03064aa1 is replaced by a stub that only
      counts, synthetic match player objects are laid out the way fcn_02f7dee2
      puts them, and after one run the float at +0x1034 of every played player
      equals ratings_cave.reference_rating() - goals, assists, yellow and red
-     cases, both clamps, a did-not-play player (+0xfec == -1), a zeroed slot and
-     a missing session left alone - with the stack balanced and the run back at
-     the caller's return address.
+     cases, cases for shots on target, through balls, tackles, interceptions,
+     clearances, saves, dribbles and fouls, both clamps, a did-not-play player
+     (+0xfec == -1), a zeroed slot and a missing session left alone - with the
+     stack balanced and the run back at the caller's return address. A second
+     run with one weight changed drives the delta from the config floats.
 """
 import os
 import re
@@ -65,7 +67,7 @@ def test_generator():
 
 
 def clean_bytes(g):
-    image_len = len(rc.build_image(0.6, 0.4, 0.3, 1.0, 0.0, 10.0))
+    image_len = len(rc.build_image())
     return [(SITE1, rc.SITE1_BYTES), (SITE2, rc.SITE2_BYTES),
             (rc.CAVE, b"\0" * image_len), (CALL_FCN, g.read(CALL_FCN, 16))]
 
@@ -84,14 +86,13 @@ def test_install():
     g = Game(exe)
     clean = clean_bytes(g)
     source = open(MODULE, encoding="utf-8").read()
-    image = rc.build_image(0.6, 0.4, 0.3, 1.0, 0.0, 10.0)
+    image = rc.build_image()
 
     # default settings: cave and both sites, log says installed
     lines, reads, writes = install(g, source)
     assert g.read(rc.CAVE, len(image)) == image, "cave image differs from ratings_cave"
-    config = struct.unpack("<6f", g.read(rc.CAVE + rc.OFF_GOAL, 24))
-    assert all(abs(a - b) < 1e-6 for a, b in zip(
-        config, (0.6, 0.4, 0.3, 1.0, 0.0, 10.0))), config
+    config = struct.unpack("<14f", g.read(rc.CAVE + rc.OFF_GOAL, 56))
+    assert all(abs(a - b) < 1e-6 for a, b in zip(config, rc.DEFAULTS)), config
     assert g.read(SITE1, 8) == rc.patched_site(SITE1, rc.SITE1_BYTES), "site 1"
     assert g.read(SITE2, 8) == rc.patched_site(SITE2, rc.SITE2_BYTES), "site 2"
     assert len(writes) == 3, writes
@@ -101,6 +102,11 @@ def test_install():
     # WRITE = false: checks only
     lines, reads, writes = install(g, set_setting(source, "WRITE", "false"))
     assert writes == [] and "WRITE = false" in lines[-1], lines
+    restore(g, clean)
+
+    # an out-of-range weight is refused
+    lines, reads, writes = install(g, set_setting(source, "FOUL_PENALTY", "9"))
+    assert writes == [] and "FOUL_PENALTY must be between" in lines[-1], lines
     restore(g, clean)
 
     # a tampered site (still starting with 57 89 f1 e8): already modified
@@ -152,37 +158,54 @@ def test_cave():
             g.write(player_addr(ms, team, slot) + 0xFEC, b"\xff")
 
     cases = []
-    # played, 2 goals + 1 assist + 1 yellow, rating 7.5
+    # played, 2 goals + 1 assist + 1 yellow + stats across the new criteria
     p = player_addr(ms, 0, 0)
     g.write(p + 0xFEC, b"\x00")
     set_stat(g, p, 0x00, 2)
     set_stat(g, p, 0x04, 1)
+    set_stat(g, p, 0x09, 3)                        # shots on target
+    set_stat(g, p, 0x12, 1)                        # completed through balls
+    set_stat(g, p, 0x2B, 2)                        # fouls committed
     set_stat(g, p, 0x2D, 1)
     g.write(p + 0x1034, struct.pack("<f", 7.5))
-    cases.append((p, rc.reference_rating(7.5, 2, 1, 1, 0)))
-    # played, no stats: unchanged
+    cases.append((p, rc.reference_rating(7.5, 2, 1, 1, 0,
+                                         shots=3, through=1, foul=2)))
+    # a defender/keeper mix: tackles, interceptions, clearances, saves, dribbles
     p = player_addr(ms, 1, 5)
     g.write(p + 0xFEC, b"\x2d")
+    set_stat(g, p, 0x26, 4)                        # tackles won
+    set_stat(g, p, 0x3E, 2)                        # passes cut
+    set_stat(g, p, 0x2A, 5)                        # clearances
+    set_stat(g, p, 0x6F, 3)                        # saves
+    set_stat(g, p, 0x36, 1)                        # dribble beaten
+    g.write(p + 0x1034, struct.pack("<f", 4.0))
+    cases.append((p, rc.reference_rating(4.0, tackle=4, intercept=2, clear=5,
+                                         save=3, dribble=1)))
+    # played, no stats: unchanged
+    p = player_addr(ms, 1, 6)
+    g.write(p + 0xFEC, b"\x2d")
     g.write(p + 0x1034, struct.pack("<f", 3.0))
-    cases.append((p, rc.reference_rating(3.0, 0, 0, 0, 0)))
+    cases.append((p, rc.reference_rating(3.0)))
     # did not play: stats and rating stay as they are
     p = player_addr(ms, 0, 1)
     set_stat(g, p, 0x00, 5)
     g.write(p + 0x1034, struct.pack("<f", 9.9))
     cases.append((p, 9.9))
-    # clamped at the top: 9.9 + 3 * 0.6 -> 10.0
+    # clamped at the top: 9.9 + 3 * 0.6 + 4 * 0.2 -> 10.0
     p = player_addr(ms, 1, 10)
     g.write(p + 0xFEC, b"\x5a")
     set_stat(g, p, 0x00, 3)
+    set_stat(g, p, 0x09, 4)
     g.write(p + 0x1034, struct.pack("<f", 9.9))
-    cases.append((p, rc.reference_rating(9.9, 3, 0, 0, 0)))
-    # clamped at the bottom: 0.2 - 0.3 - 1.0 -> 0.0
+    cases.append((p, rc.reference_rating(9.9, 3, 0, 0, 0, shots=4)))
+    # clamped at the bottom: 0.2 - 0.3 - 1.0 - 0.1 -> 0.0
     p = player_addr(ms, 0, 31)
     g.write(p + 0xFEC, b"\x10")
+    set_stat(g, p, 0x2B, 1)
     set_stat(g, p, 0x2D, 1)
     set_stat(g, p, 0x2E, 1)
     g.write(p + 0x1034, struct.pack("<f", 0.2))
-    cases.append((p, rc.reference_rating(0.2, 0, 0, 1, 1)))
+    cases.append((p, rc.reference_rating(0.2, 0, 0, 1, 1, foul=1)))
     # a zeroed slot: played (start minute 0), no stats, rating 0 -> still 0
     p = player_addr(ms, 1, 20)
     g.write(p + 0xFEC, b"\x00")
@@ -221,6 +244,23 @@ def test_cave():
     g.call(rc.CAVE + rc.CODE_OFF, args=(1,), ecx=this2)
     got = struct.unpack("<f", g.read(p + 0x1034, 4))[0]
     assert abs(got - 7.5) < 1e-6, got
+
+    # a changed weight drives the delta: SHOT_BONUS = 0.5 for a fresh player
+    restore(g, clean)
+    lines, reads, writes = install(g, set_setting(source, "SHOT_BONUS", "0.5"))
+    assert writes, "the changed setting must still install"
+    cfg = list(rc.DEFAULTS)
+    cfg[rc.SETTINGS.index("SHOT_BONUS")] = 0.5
+    p = player_addr(ms, 0, 7)
+    g.write(p + 0xFEC, b"\x00")
+    set_stat(g, p, 0x09, 4)
+    set_stat(g, p, 0x2B, 2)
+    g.write(p + 0x1034, struct.pack("<f", 6.0))
+    g.replace(CALL_FCN, lambda gm, arg: 0)
+    g.call(rc.CAVE + rc.CODE_OFF, args=(2,), ecx=this)
+    want = rc.reference_rating(6.0, shots=4, foul=2, cfg=cfg)
+    got = struct.unpack("<f", g.read(p + 0x1034, 4))[0]
+    assert abs(got - want) < 1e-5, (got, want)
 
     restore(g, clean)
     print("ok 3: the cave adjusts the played players only, clamped, vanilla first")
