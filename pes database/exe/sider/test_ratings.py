@@ -6,9 +6,10 @@ CPU emulator.
 Tests:
   1. The cave code: ratings_cave.py assemble() matches its own CODE_HEX and the
      CODE_HEX that MatchRatings.lua ships, and the cave ends inside the .trace
-     run of zeros (after MLMoney.lua's keys, before the function at 0x03fc9da0).
+     run of zeros (after MLMoney.lua's keys, before SeasonAwards.lua's cave at
+     0x03fc9780 and the function at 0x03fc9da0).
   2. The module's init on the emulator: with default settings the written cave
-     is ratings_cave.build_image() byte for byte (the fourteen config floats are
+     is ratings_cave.build_image() byte for byte (the fifteen config floats are
      the settings), both call sites hold the computed rel32 to the cave, and the
      log ends in RESULT: installed. WRITE = false, a tampered site and a non-empty
      cave each write nothing.
@@ -17,7 +18,8 @@ Tests:
      puts them, and after one run the float at +0x1034 of every played player
      equals ratings_cave.reference_rating() - goals, assists, yellow and red
      cases, cases for shots on target, through balls, tackles, interceptions,
-     clearances, saves, dribbles and fouls, both clamps, a did-not-play player
+     clearances, saves, dribbles, fouls and a goalkeeper's goals conceded
+     (in-frame faced minus saves), both clamps, a did-not-play player
      (+0xfec == -1), a zeroed slot and a missing session left alone - with the
      stack balanced and the run back at the caller's return address. A second
      run with one weight changed drives the delta from the config floats.
@@ -61,6 +63,7 @@ def test_generator():
     assert lua_code_hex(source) == rc.CODE_HEX, "MatchRatings.lua CODE_HEX != ratings_cave"
     assert rc.CAVE + rc.DATA_SIZE + len(rc.CODE_HEX) // 2 == rc.cave_end() < 0x03FC9DA0
     assert rc.cave_end() > 0x03FC943F, "cave must stay after MLMoney.lua's keys"
+    assert rc.cave_end() <= 0x03FC9780, "cave must stay clear of SeasonAwards.lua"
     for site, want in ((SITE1, rc.SITE1_BYTES), (SITE2, rc.SITE2_BYTES)):
         assert rc.patched_site(site, want)[3] == 0xE8
     print("ok 1: cave code matches the generator and the module, cave inside the zero run")
@@ -91,7 +94,7 @@ def test_install():
     # default settings: cave and both sites, log says installed
     lines, reads, writes = install(g, source)
     assert g.read(rc.CAVE, len(image)) == image, "cave image differs from ratings_cave"
-    config = struct.unpack("<14f", g.read(rc.CAVE + rc.OFF_GOAL, 56))
+    config = struct.unpack("<15f", g.read(rc.CAVE + rc.OFF_GOAL, 60))
     assert all(abs(a - b) < 1e-6 for a, b in zip(config, rc.DEFAULTS)), config
     assert g.read(SITE1, 8) == rc.patched_site(SITE1, rc.SITE1_BYTES), "site 1"
     assert g.read(SITE2, 8) == rc.patched_site(SITE2, rc.SITE2_BYTES), "site 2"
@@ -181,6 +184,13 @@ def test_cave():
     g.write(p + 0x1034, struct.pack("<f", 4.0))
     cases.append((p, rc.reference_rating(4.0, tackle=4, intercept=2, clear=5,
                                          save=3, dribble=1)))
+    # a goalkeeper: five on frame, three saved -> two goals conceded
+    p = player_addr(ms, 0, 9)
+    g.write(p + 0xFEC, b"\x10")
+    set_stat(g, p, 0x6E, 5)                        # in-frame shots faced
+    set_stat(g, p, 0x6F, 3)                        # saves
+    g.write(p + 0x1034, struct.pack("<f", 6.5))
+    cases.append((p, rc.reference_rating(6.5, save=3, inframe=5)))
     # played, no stats: unchanged
     p = player_addr(ms, 1, 6)
     g.write(p + 0xFEC, b"\x2d")
