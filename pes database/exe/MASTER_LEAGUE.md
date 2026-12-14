@@ -12,7 +12,7 @@ The section numbers used in code comments and older notes are unchanged. Jump to
 | 3–5 | [Day loop](#3-how-a-day-is-processed) · [Calendar](#4-the-year-plan-calendar) · [Fixtures](#5-fixtures-and-match-days) | Day loop vs Skip Match, event dates, match-day links, scores and league pairing algorithm |
 | 6 | [Money](#6-money-salary-fee-wage-bill) | Salary, transfer fee, popularity, wage bill, prize tables and yearly budget step |
 | 7–9 | [Negotiations](#7-negotiations-of-the-users-club) · [Scouts](#8-scouts) · [AI transfers](#9-transfers-of-the-computer-clubs) | User negotiations and contract years, scouts, AI squad plans, candidate filters, offers and deal completion |
-| 10–13 | [Strength](#10-team-strength) · [Roles](#11-team-roles) · [Growth and Team Spirit](#12-growth-team-spirit-youth-retirement) · [Save layout](#13-the-master-league-save-file) | Team strength and roles, Team Spirit (§12.1), growth (§12.2), save container and packed players (§13) |
+| 10–13 | [Strength](#10-team-strength) · [Roles](#11-team-roles) · [Growth and Team Spirit](#12-growth-team-spirit-youth-retirement) · [Save layout](#13-the-master-league-save-file) | Team strength and roles, Team Spirit (§12.1), growth (§12.2), contracts and willingness (§12.4), save container and packed players (§13) |
 | 14–15 | [Open questions](#14-not-found-not-read) · [Investigation commands](#15-how-to-go-on) | Unresolved meanings, candidate routines and how to follow a call |
 | A–G | [Day steps](#appendix-a-steps-of-a-day) · [Career classes](#appendix-b-classes-of-the-career-modes) · [January calendar](#appendix-c-the-year-for-a-league-with-a-january-season) · [Season kinds](#appendix-d-season-kind-by-league-id) · [Role table](#appendix-e-role-table) · [Event callers](#appendix-f-who-asks-for-each-event) · [20-team rounds](#appendix-g-rounds-of-a-league-of-20-teams) | Day steps, career classes, January calendar, season kinds, roles, event callers and a full 20-team schedule |
 
@@ -256,7 +256,7 @@ Master League (kind 12), in the order of the code:
    `fcn_0387585e(1)` when the test at `0x03671c55` says so (section 5).
 4. On events 3 and 6 (a window opens): `fcn_0382e072`.
 5. `fcn_03664a3d`; `negotiation_day_begin` (`fcn_0365c89a`) which on events 3 and 6
-   runs the negotiation step once for all records; `fcn_03661f6b`; `fcn_036e20d2`;
+   runs the negotiation step once for all records; `fcn_03661f6b`; `fcn_036e20d2` (12.4);
    `fcn_036dfd10`; `fcn_03656fa5` (449 lines, uses random numbers, rating, salary,
    team strength); `fcn_0364b81c` (event 11).
 6. On events 31 and 45: `fcn_03676016`.
@@ -276,7 +276,8 @@ Master League (kind 12), in the order of the code:
    random numbers). What the 13 numbers stand for: not read.
 5. `negotiation_day_end` (`fcn_0365cbbc`): on event 9 (a window day) the negotiation
    step runs (section 7). Then `fcn_036e2d84` (event 9) → `fcn_036e2557`.
-6. `fcn_0365df66`, `fcn_036e1568`, `fcn_036e067a`, `fcn_0364c065`, `fcn_0366f4bb`.
+6. `fcn_0365df66`, `fcn_036e1568`, `fcn_036e067a` (12.4), `fcn_0364c065`,
+   `fcn_0366f4bb`.
 7. `fcn_0366d620`, `fcn_03640686`, `scout_step` (`fcn_03652198`, section 8).
 8. On event 8 (second window closes): `fcn_0385e248` builds a list for team **4971**
    and `move_players` (`fcn_0389734b`) runs on it. Team 4971 is the empty slot
@@ -425,9 +426,9 @@ Event 9 is on every day of July, August and January.
 | 29.12. | 31 | asked by fcn_03676016 (not read) |
 | 29.12. | 11 | asked by fcn_0364b81c (not read) |
 | 30.12. | 28 | asked by fcn_0366f4bb and news functions (not read) |
-| 31.12. | 12 | half-year step of fcn_036e1665 (not read) |
+| 31.12. | 12 | half-year step of fcn_036e1665 (section 12.4) |
 | 31.12. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 31.12. | 22 | asked by fcn_0314910f only (not read) |
 | 1.1. | 25 | money step fcn_03640d19; asked by process::ProcessCmnFinanceReportCheck |
 | 1.1. | 6 | second transfer window opens |
@@ -455,9 +456,9 @@ Event 9 is on every day of July, August and January.
 | 28.6. | 11 | asked by fcn_0364b81c (not read) |
 | 28.6. | 31 | asked by fcn_03676016 (not read) |
 | 28.6. | 49 | money step fcn_03640d19 |
-| 30.6. | 14 | half-year step of fcn_036e1665 (not read) |
+| 30.6. | 14 | half-year step of fcn_036e1665 (section 12.4) |
 | 30.6. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 30.6. | 23 | last day of the season: season-end processing |
 
 For a league with a January season the two halves change places: the first window is
@@ -471,9 +472,9 @@ For a league with a January season the two halves change places: the first windo
 - **1 September and 1 February** (event 30), and the first day of the season
   (event 1): the computer clubs plan their squads and choose players (section 9.2).
   The deals close on window days.
-- **30 June and 31 December** (events 12 to 15, 24): half-year steps. Contract ends,
-  loan returns and the closing of the accounts are expected here; the functions are
-  located, not read.
+- **30 June and 31 December** (events 12 to 15, 24): half-year steps. The marking,
+  execution and renewal of contracts are read here (section 12.4); the closing of
+  the accounts (event 24) is located, not read.
 - **Six dates with a day after** (events 19, 20), dropped in May and June every
   fourth year: taken to be the national team days.
 - **Eight draw days** (events 32 to 39, asked by `process::ProcessCmnLotCheck`) and
@@ -1025,8 +1026,8 @@ Then a switch on the state (13 cases). For state 2, when the answer date is reac
    first figure is cut to **70 %**.
 5. Two scores from 0 to 100 are computed (`fcn_0389b3f8`, 352 lines, and
    `fcn_0389bd94`, 276 lines; both use rating, the squad and `fcn_0389a28a`); the
-   lower one counts. Below 100 it raises the first figure by
-   `(100 - score) / 100` of something (operands lost).
+   lower one counts; both scores read in section 12.4. Below 100 it raises the
+   first figure by `(100 - score) / 100` (the operand, read in section 12.4).
 6. Unless the player's status is 2: three draws of `rand(100)` against
    `fcn_03896290`, `fcn_03896c26` and `fcn_0389675b` (three functions of 169 lines
    each; not read) decide whether the three extra figures are asked.
@@ -1629,7 +1630,8 @@ part):
   `fcn_038b1433`). On success the salary is the larger of the `salary` formula and
   the record's figure. The rest is not read.
 - `fcn_036e2d84` → `fcn_036e2557` (320 lines; event 8; salary, `complete_transfer`)
-  and `fcn_036e067a` (232 lines; events 5, 13, 15): not read.
+  and `fcn_036e067a` (232 lines; events 5, 13, 15): read in part — section 12.4
+  (the renewal write, the offer states 1 and 5).
 - `move_players` (`fcn_0389734b`, 466 lines) is the only function found that writes
   the squad count of a team record together with the squad list. It has two callers:
   the day end (event 8, team 4971) and `fcn_0387585e`.
@@ -1919,7 +1921,8 @@ What the factor is applied to (one caller, `fcn_038b4368`) is not read. Roles al
 ## 12 Growth, team spirit, youth, retirement
 
 Level: the growth system **read and run in the emulator** (November 2026, section
-12.2); whether the game keeps a potential for a player **read** (below).
+12.2); whether the game keeps a potential for a player **read** (below);
+contracts and willingness **read** (section 12.4).
 
 **No potential was found.** The player record of the edit file has no such field
 (`output/edit_fields.tsv`); field `0x2e` of the mode's record is a status band. Age is
@@ -1940,7 +1943,7 @@ read far enough to see that they are not the growth arithmetic (nor is
 | team spirit | read: section 12.1 |
 | youth | strings `PlayerList::CreateObjectYouth` (`0x01f69540`), `ML/MLYouthMemberList` (`0x01f69560`); no class of its own in the type records; the rule that makes youth players is not found |
 | retirement, new players | string `RETIREMENT_PLAYER` (`0x01f21500`); on the first day of a season the Become a Legend branch of the day begin sets a mark on the user's player from age 37 (from 36 with a condition); the Master League rule is not found |
-| contracts | events 12 to 15 on 30 June and 31 December: `fcn_036e1665` (405 lines), `fcn_036e20d2`, `fcn_036e067a`, `fcn_036e1568`; string `PlayerList::CreateObjectUpdateContract`; years of a deal: `fcn_0388a1be` (96 lines, 9 callers) |
+| contracts | **read: section 12.4**; events 12 to 15 on 30 June and 31 December: `fcn_036e1665` (405 lines), `fcn_036e20d2`, `fcn_036e067a`, `fcn_036e1568`; string `PlayerList::CreateObjectUpdateContract`; years of a deal: `fcn_0388a1be` (96 lines, 9 callers) |
 | draws, titles, awards | draws, events 32 to 39: `process::ProcessCmnLotCheck` (`fcn_035e6c9a`), `fcn_036cdb49`; titles, events 41 to 44: `fcn_0362eb70`, `fcn_036696e1`, `process::SpecialTitle…`; award holders: `fcn_0318c209` (12 callers); the player-of-the-year decision itself is staged by `fcn_03669c92` and widened to the user squad by `sider/SeasonAwards.lua` |
 | news, staff reports | `process::InfoNews…`, `process::InfoStaffReportML`, `process::InfoEventML`; `fcn_038551f2(&kind, &value)` posts a news item, `fcn_031538bf(…)` a staff report |
 
@@ -2155,6 +2158,189 @@ the day step `0x02e8b198`-`0x02e8b9b8` (the hash chain, the season walk and its
 tables), and the `.text` page tail `0x0298c200`-`0x0298c2eb` (236 bytes of tables),
 all zero-checked first; see the memory map in `sider/README.md`.
 
+### 12.4 Contracts: renewal and willingness
+
+Level: **read** in the C of `fcn_036e1665`, `fcn_036e20d2`, `fcn_036e1568`,
+`fcn_036e0e1d`, `fcn_036e067a`, `fcn_036e2557`, `fcn_03664a3d`, `fcn_03663219`,
+`fcn_03662f63`, `fcn_036623d3`, `fcn_038ace2a`, `fcn_0389b3f8`, `fcn_0389bd94`,
+`fcn_0389c563` and `fcn_036e23e7`; not run. What sits behind `complete_transfer`
+(`fcn_0389840a` → `fcn_038913b5`) is not read, so the kinds 1, 7, 8, 9 and 16
+below are names only.
+
+**Two fields this section uses.**
+
+- **Bit 31 of `player + 0xb4`**: "leaves at the coming season end". Written only by
+  `fcn_036e0db7` (41 bytes: `in_ECX` = player; the bit takes the argument). It ends
+  deals at once (7.2 step 1), takes the player out of the pool of 9.5 and out of the
+  squad counts, and is consumed at the next season end below.
+- **The phase of a deal: `deal + 0x74`, low 5 bits.** Setter `fcn_03154619(&n)`;
+  values seen 0, 2, 3, 4, 7, 9, 10; related marks at `deal + 0x1cf`, `deal + 0x98`,
+  bit 22 of the same dword and bits 4-5 of the player's `+0xb4`. (`fcn_031545c9(&n)`
+  writes a different field: the state in dword 5.) Phase 7 is "agreed" and is what
+  `fcn_03649f1f` acts on.
+
+**Marking, day begin, events 12 (31 December) and 14 (30 June): `fcn_036e1665`
+(405 lines).** `fcn_036e20d2` calls it when one of the two events falls on the day
+(date test `fcn_038ae7ca`); it re-tests the date per player. The walk covers every
+player (stride `0xe0`, count at mode `+0x5fecdc`, the empty record at `+0xed3620`)
+and skips a player whose bit 31 is already set. Two paths:
+
+- **The age path.** Taken by the player whose id matches the pair at mode
+  `+0xe4a528` (section 2.2: the Become a Legend player; section 9.5 meets the same
+  pair in the pool test and leaves it not understood) and by entries with an id-high
+  of 0 behind the sentinel branch. Which date applies comes from bits 23-25 of
+  `+0xb8` — the season kind `fcn_0385506f` of the team at the signing
+  (`career_contracts`): **0 → event 12, anything else → event 14**, so each
+  player is tested on his own mid-season date. On that day: field `0x2b` (age) above
+  **35** (event 12) or above **36** (event 14) → `fcn_036e0db7` sets bit 31 and
+  a staff report follows (`fcn_031538bf`).
+- **Everyone else.** Status (`+0xb4` bits 0-3) **0, 1 or 2** and age above **25**
+  → the same date choice → then:
+  - **In a deal** (`fcn_03662383`, record via `fcn_03120721`) whose state (dword 5,
+    low 4 bits) is not 0, 7 or 8: the player is skipped. (A write of state 7,
+    `fcn_031545c9(&7)`, sits in the same branch behind a bit-31 test the outer gate
+    has already excluded; not read further.)
+  - **Otherwise** (no deal, or deal state 0, 7 or 8), **not on loan** (bit 28 of
+    `+0xb8` clear): age **below 45** leads to the draw; age 45 or more marks the
+    player directly (`fcn_036e0db7(1)` plus the report below).
+  - **The draw** (`code_r0x036e1d88`): field `0xd` read as a byte and clamped to at
+    least 70; chance = `(2 × age + 20 − max(field 0xd, 70)) × 2`,
+    raised to `× 10` when the context team's id matches the constant
+    `0x042a4000` in its high bits and `fcn_02c7d227` passes; when the id tests allow
+    (against the team fetched from key `0x21048b6`), `fcn_0389a28a` adjusts it and
+    `−(30 + rand)` is added. `rand(100)` below the chance →
+    `fcn_036e0db7(1)` — bit 31 set — and, when the same id tests pass, a
+    staff report, news kind `0x15` when the mode is Master League
+    (`fcn_038093f1() == 0xc`), and the day noted as `0x14`
+    (`fcn_0382cc64(&id, 0x14)`). The path to the draw is gated by pair-equality id
+    tests (`fcn_02c7d1f7`, `fcn_02c7d227`, section 2) and the word at mode
+    `+0xc2cbb2`; a club-copy branch needs a count above 22 (`0x2c00` in a shifted
+    field) and more than two countable players (`fcn_03117d0f`, not read) to reach
+    it too. On loan (bit 28 set): nothing here — loan returns are event 10.
+
+**Execution, day end, events 13 (30 June) and 15 (31 December): `fcn_036e1568`
+(246 bytes) → `fcn_036e0e1d(half)`.** The half argument selects the leagues:
+per player the season kind of the context team is `fcn_0385506f`, and the gate is
+`kind == 6` or `fcn_03855172(&kind) == half` where `fcn_03855172` returns `kind != 0`
+— so **event 13 processes season kinds 0 and 6, event 15 every kind but 0
+(kind 6 in both)**. Then, per player:
+
+- **status 3** with a field read by `fcn_038278b0` at least `0x14` (20): in no deal,
+  or the deal's state is not 9 or 10 → `complete_transfer(kind 16)`; deal state
+  9 or 10 → bit 30 of `+0xb4` is cleared and the player id is stored at the
+  context's `+0x5c` / `+0x60` (when empty).
+- **bit 31 set**: the player matching the id at mode `+0xe4a528` gets status bits 0-3
+  set to **4** (the status that ends deals in 7.2 step 1); every other marked player
+  goes through `complete_transfer` — **kind 9** when the context id equals the
+  pair at `0x24ffb54`, else **kind 8** — with a staff report and
+  `fcn_03618cc1(player, 1)` when an id test against the team of key `0x21048b6` passes
+  (or the player is on loan to it).
+
+**The renewal write, day end, events 13 and 15: `fcn_036e067a`.** Gated by
+`fcn_03889a55(&today)` and mode `+0xddcf04 == 0`. For a player whose **contract end
+`player + 0xb0` falls on today** (the first three bytes of the date, from
+`fcn_038ae451`) and whose club passes — not on loan: a 7-bit field around bits
+7-14 of `club + 0x314` is not all ones (the same dword `fcn_03649f1f` writes with
+`0x7f80`); on loan: the pair test `fcn_02c7d1f7` against the team of key
+`0x2104766` — with a deal record behind it (`fcn_03120721`):
+
+```
+player + 0xcc = deal + 0x7c                   -- the agreed salary
+player + 0xb0 += ((deal + 0x74) >> 9) & 0xf   -- the agreed years, added to the date
+fcn_036df404(deal)                            -- deal + 0x80 .. +0x8c move to
+                                               -- +0xdc .. +0xe8 and are cleared
+fcn_03662323(deal)                            -- state, years, figures and the date
+                                               -- at +0xd8 are reset
+```
+
+The date matching with the club test failing → `complete_transfer(kind 7)` with
+the key `0x24ffae8`. What happens to a contract that ends with no deal behind it:
+not read. On **event 5's** day the same walk clears status bits 4-5 when both are
+set, and — when the context team differs from the id at `0x24ffae8` — sets
+bits 6-10 of `+0xb4` to `fcn_0364c9f7(today) + 1` (the years-at-club counter) and
+sends news kind `0x51` with that value for the player matching `+0xe4a528` (or an
+entry with an id-high of 0). The walk also drops stale deal records with
+`fcn_03652562`.
+
+**The same write, earlier: phase 7 in `fcn_03649f1f`.** The day-end step of 7.4
+walks the deal records and, when `deal + 0x74` low 5 bits is 7, writes the same two
+fields (`+0xcc` from `deal + 0x7c`, `+0xb0` extended by bits 9-12) and clears bits
+4-5 of `+0xb4` when they read `0x20`. Which of the two sites runs first, and how a
+second application is avoided, is not read.
+
+**Where the agreed terms come from.**
+
+- On the first day of the season (event 1) `fcn_03664a3d` → `fcn_03663219`: for
+  every player whose contract ends within 366 days (`fcn_03135cea(&end, &today)`) and
+  who is in a deal whose phase is not 1, 2, 5, 7, 8, 10 or 11, `fcn_03662f63(deal,
+  …)` runs:
+  - `years = fcn_0388a1be(…)` → `deal + 0x74` bits 9-12;
+  - `deal + 0x7c = money_clamp(fcn_038ace2a(player))`, where
+    `fcn_038ace2a = salary formula × (1 + (60 − value) / 200)` for a value
+    (`+0xb4` bits 23-29, section 9.8) below 60;
+  - the phase becomes 2, or 3 with bit 22 set; a player with bit 31 sends the deal
+    to phase 9 and stops; deal state 9 or 10 gives phase 10;
+  - **the candidacy test** `fcn_036623d3`: not bit 31, deal state not 9 or 10, and
+    — when the club's count at `club + 0x328` bits 9-15 is above 16 — a
+    value of at least 20 on event-3 days and at least 30 otherwise; a squad of 16 or
+    fewer passes without the value test. Failure parks the deal in phase 4 (only when
+    bit 31 is clear);
+  - `+0xb4` bits 4-5 become `0x20`, `deal + 0x1cf` is set, and the terms archived at
+    `+0xdc …` are restored into `+0x80 …`.
+- `user_deal_step` (9.8) sets **phase 7** at its deadline (four places); the
+  negotiation dialog `fcn_03898af6` sets phases too (values not read).
+
+**Willingness: `fcn_0389b3f8` and `fcn_0389bd94`** (`names.tsv` `willingness_a` /
+`willingness_b`; scores 0 to 100). Both take `(&club, &player, &out, &flag)`, leave
+the score in the return register (the C shows void; the callers read it), and exit
+early without one for the empty player `0x2521164` / `0x2521168`, the empty club
+`0x2521194`, status 6, and `fcn_038583ac`. Both end with the same two tails:
+
+1. in one of the 3 × 16 result lists at `mode + 0xd0f154` (section 8) → the
+   score becomes `max(160 − field 0xd, score + 20)`;
+2. in a deal record whose `+0x1cd` is not 0 → field `0xd` is read
+   (`fcn_03853b42`; the value is dropped in the C).
+
+`fcn_0389b3f8` sums: the fit `fcn_0389a28a × 100` (below 101 → −50,
+above 249 → +35, else a draw), age below 24 → +20, mark 29 of `+0xb8`
+→ +30, status 1 → +15 or a draw of −10 / −5 / +20 / +50,
+`fcn_038b1433(club)` 2 → +30 or +40 by age (36), 1 → −10, else age
+below 21 → −20, 21 to 23 → −10, older → a draw,
+`fcn_0388cf3d` → +20, band `fcn_0385400e` 6 → −5, 7 and above
+→ −15, team role `+0xc4` 1 or `0x13` → −20, `0x12`
+→ −50, the user's own club → +15; a config test at `0x2521194` adds
+the fit branch.
+
+`fcn_0389bd94` starts from **50** and adds: two `fcn_0389a28a` fits (target club and
+current club) with a draw difference scaled by `/10` and doubled below 131 (status 1
+fixes the first draw at 150), the two wage tests `fcn_038897ed(player + 0xbc,
+club + 0x310)` for target and current club (+10 / −5), the club byte at
+`fcn_031b1c34(club) + 0xe` against `fcn_0388a05a(player)` —
+`(difference × 10) < −19` costs a draw of 13, status 1 → +20 or
+`50 − value` for a value below 51 (value = `+0xb4` bits 23-29), a loan under the
+key `0x216a716` → `(deal + 0x18) / 2 − 10`, the target club being that key
+→ the low 2 bits of mode `+0xbf` give +20 (3) or +5 (2), and the same team-role
+penalties.
+
+**Use.** `negotiation_step` takes the lower of the two scores (7.2 step 5). The
+wrappers `fcn_0389c7cb`, `fcn_0389d135` and `fcn_0389d9d2` call them from
+`user_deal_step`, from case 3 of the negotiation step (`fcn_03658371`) and from the
+AI deal steps (`fcn_0389e053`, `fcn_0389e1e5`, `fcn_0389ec18`, `fcn_038a2b31`,
+`fcn_03155e08`, `fcn_0389e2da`, `fcn_03291daa`).
+
+**A separate chance: `fcn_036e23e7`.** It returns true when `fcn_0389c563(&club)`
+is above 99, else when `rand(100)` is not above it. `fcn_0389c563` = fit
+`fcn_0389a28a(user club, target)` + a draw (+50 up to 100, +30 up to 200, else 0) +
+`fcn_038b1433(user club)` (kind 2 → −30 below age 36, −50 from it;
+kind 1 → +10). `fcn_036e2557` (320 lines; event 8 through `fcn_036e2d84`,
+window days; the offer records at mode `+0xd0e660`) uses it in case 1: the date
+(`fcn_03889a55`) and window (`fcn_03889282 < 0x20`) gates, age below 37
+(`fcn_03120473()`) and the chance true → state 4, with the figure from
+`fcn_038ac66e` and the years from `fcn_0388a1be` in the record; otherwise state 2.
+Case 5 closes with `complete_transfer(kind 1)` and writes the figure from the
+record's `+4` into `+0xcc` of a record fetched with `fcn_03822663` (which record:
+not read).
+
 ## 13 The Master League save file
 
 Level: the table **read**; the content **seen in two saves of one career** (see below).
@@ -2231,17 +2417,19 @@ career only where the mode reads the database again; where that happens is not f
   whether a budget limits a club; the years of the contract (`fcn_0388a1be`); the
   two tests `fcn_0388bce3` and `fcn_0388f107`; what tells mark 29 from mark 30;
   where a slot gets "loan" and the state 9; how often the choosing step is repeated
-  on its days; the rest of `user_deal_step`, `fcn_036e2557`, `fcn_036e067a`
-  (section 9).
-- Growth, youth, retirement, new players, contracts (section 12); of team spirit the
-  Master League bonuses and the six places of the match AI (12.1).
+  on its days; the rest of `user_deal_step` and of `fcn_036e2557` (sections 9 and
+  12.4).
+- Growth, youth, retirement, new players (section 12); of team spirit the Master
+  League bonuses and the six places of the match AI (12.1); of contracts (12.4) the
+  kinds of `complete_transfer`, the cases of `fcn_036e2557` after 1 and 5, and the
+  meaning of the id at `+0xe4a528` in Master League.
 - What the screens call each amount of the account (sections 6.4, 6.7); the grade of
   28 June and the two sums taken off the yearly transfer money (6.7); `fcn_03649f1f`
   (event 24); where the screens multiply amounts by 100.
 - What moves `x` during a career (section 6.5); the meaning of field `0x2e`, of the fee
   formula's `kind`, of the 13 deal states and of `day_state`.
-- The other twelve cases of the negotiation step, and the lost fraction arithmetic in
-  the one that was read.
+- The other twelve cases of the negotiation step (in the one that was read, the
+  willingness fraction raises the figure — section 12.4).
 - Season end (`fcn_035feb08` and the event-23 block).
 - Calls through tables of function pointers are not resolved in `calls.tsv.xz`.
   `output/classes.tsv.xz` (9,814 tables of 6,932 classes) gives the class and
@@ -2554,9 +2742,9 @@ usually the destructor.
 | 23.6. | 20 | the day after event 19 |
 | 28.6. | 11 | asked by fcn_0364b81c (not read) |
 | 28.6. | 31 | asked by fcn_03676016 (not read) |
-| 30.6. | 14 | half-year step of fcn_036e1665 (not read) |
+| 30.6. | 14 | half-year step of fcn_036e1665 (section 12.4) |
 | 30.6. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 30.6. | 22 | asked by fcn_0314910f only (not read) |
 | 1.7. | 25 | money step fcn_03640d19; asked by process::ProcessCmnFinanceReportCheck |
 | 1.7. | 6 | second transfer window opens |
@@ -2587,9 +2775,9 @@ usually the destructor.
 | 29.12. | 31 | asked by fcn_03676016 (not read) |
 | 29.12. | 11 | asked by fcn_0364b81c (not read) |
 | 30.12. | 28 | asked by fcn_0366f4bb and news functions (not read) |
-| 31.12. | 12 | half-year step of fcn_036e1665 (not read) |
+| 31.12. | 12 | half-year step of fcn_036e1665 (section 12.4) |
 | 31.12. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 31.12. | 23 | last day of the season: season-end processing |
 
 ## Appendix D: season kind by league id
