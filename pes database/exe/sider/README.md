@@ -39,7 +39,7 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLTeamSpirit](MLTeamSpirit.lua) | **v6:** updates form at **played match setup** when exactly one controller-slot-0 record matches either participant. An unrelated marked club no longer blocks it. If ownership is unclear, it keeps the previous value. Check the matchup, form and final 90–99 value in the log. | [Rules, examples and native reader](#mlteamspiritlua-version-6-team-spirit-follows-the-form-of-your-club); `test_spirit.py` |
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
 | [MLGrowth](MLGrowth.lua) | **v8:** the tracked squad's exp and training follow an age curve x potential x playtime; every other player gets a hash-driven season on the attributes his position is rated by, with personal ceilings and five decline families. Nothing is stored, so a reload changes nothing. Check a season transition, not just startup OVR. | [Growth mechanics, §12](../MASTER_LEAGUE.md#122-the-growth-system); `growth_cave.py`, `test_growth.py`, `growth_twin.py` |
-| [MLRanking](MLRanking.lua) | The hidden club pecking order (place, points, level - what the AI, negotiation boldness and money formulas read) moves with real results: every played match adds `result x 50 + goal difference x 10` points to both ranked clubs, weighted by the opponent's place, divided by `SCALE` (50000 puts a champion season about +19 and a mid-table season about +5 on top of the game's own event credits). Base points are never written and vanilla still sorts the table and rewrites the places; `SCALE = 0` switches the movement off. Check `RESULT: installed` in `sider.log`, then the table after 28 Jun / 29 Dec. | [The club ranking, §16](../MASTER_LEAGUE.md#16-the-club-ranking); `ranking_cave.py`, `test_ranking.py` |
+| [MLRanking](MLRanking.lua) | The hidden club pecking order (place, points, level - what the AI, negotiation boldness and money formulas read) moves with real results: every played match adds `result x 50 + goal difference x 10` points to both ranked clubs, weighted by the opponent's place, divided by `SCALE` (50000 puts a champion season about +19 and a mid-table season about +5 on top of the game's own event credits). With `FORM` on (the default) each fixture's credit halves for every year past the last two seasons, read from the fixture's own date against the game's day-begin call, so old seasons count less without a single stored counter. Base points are never written, vanilla still sorts the table and rewrites the places, and right after that sort the cave re-runs the game's own level-band pass, so the levels follow the new places in the same run; `SCALE = 0` switches the movement off. Check `RESULT: installed` in `sider.log`, then the table after 28 Jun / 29 Dec. | [The club ranking, §16](../MASTER_LEAGUE.md#16-the-club-ranking); `ranking_cave.py`, `test_ranking.py` |
 
 ## Developer workflow
 
@@ -2456,11 +2456,15 @@ Read from the DLL's code and strings, not run:
   in the same run, 12 bytes after MatchRatings' cave and ending before `0x03fc9da0`; it
   rewrites the five bytes at `0x03669c92`, the `55 89 E5 83 EC` prologue of the award
   stager `fcn_03669c92` (the `1C` at `0x03669c97` stays, the cave replays it).
-  `MLRanking.lua` takes `0x03fc9b70`–`0x03fc9d85` (534 bytes: the `SCALE` dword and the
-  cave code) in the same run, one byte after SeasonAwards' cave and ending 26 bytes
-  before the function at `0x03fc9da0`; it rewrites the five bytes at `0x03675fb3`, the
-  `e8 rel32` call from `fcn_03675b95` to the ranking sorter `fcn_03673ef9`, into a call
-  to the cave (the cave ends by calling that same sorter, so vanilla sorts either way).
+  `MLRanking.lua` version 2 takes `0x02597400`–`0x0259769d` (669 bytes: the 12-byte
+  config -- `SCALE`, `FORM` and the packed today dword -- plus 657 bytes of cave code)
+  in the tail of `.code`, 4.1 MB of zeros from `0x025973d8` that no other module uses
+  (`.trace` and `.xcode` are fully claimed); it rewrites the five bytes at `0x03675fb3`,
+  the `e8 rel32` call from `fcn_03675b95` to the ranking sorter `fcn_03673ef9`, into a
+  call to the cave (the cave credits the fixtures, runs that same sorter, then re-bands
+  the levels with `fcn_036720d7`, so vanilla sorts and levels either way). Version 1's
+  cave at `0x03fc9b70`–`0x03fc9d85` in `.trace` is free again: `0x03fc9b70`–`0x03fc9da0`
+  (560 bytes, after SeasonAwards' cave, before the function at `0x03fc9da0`).
   `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`

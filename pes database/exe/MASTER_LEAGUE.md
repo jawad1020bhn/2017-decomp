@@ -2545,13 +2545,19 @@ Day begin (`fcn_0360a350`) asks event 31 (section 4.3, "asked by `fcn_03676016`"
 
 `sider/MLRanking.lua` adds a movement on top of this: the five bytes at
 `0x03675fb3` (the `call fcn_03673ef9` at the end of `fcn_03675b95`, so only
-event 31 is hooked) become a call to a cave in the `.trace` run at
-`0x03fc9b70`. The cave credits every played fixture for both ranked clubs
+event 31 is hooked) become a call to a cave in the tail of `.code` at
+`0x02597400`. The cave credits every played fixture for both ranked clubs
 (`result x 50 + goal difference x 10`, goal difference clamped to +/-3,
 weighted by the opponent's place, divided by `SCALE`), writes `+0x0a` only -
 the base at `+0x08` is never touched - and then runs that same vanilla sort,
-so the places are still rewritten by the game. The number stays a function of
-the results so far, so a reload changes nothing. Read and design notes in
+so the places are still rewritten by the game. With `FORM` on (the default)
+the cave reads today from the game's own day-begin call and halves each
+fixture's credit for every year past the last two seasons, so old seasons
+count less while the number stays a function of the fixtures - a reload
+changes nothing, and a fixture with no date counts full weight. Right after
+the sort the cave calls `fcn_036720d7` itself, so the levels follow the new
+places in the same run: the AI's transfers, negotiations and money read the
+cave's table, not last season's. Read and design notes in
 `sider/ranking_cave.py`, tests in `sider/test_ranking.py`.
 
 ### Not read
