@@ -92,8 +92,10 @@ negotiations, scouts and club accounts, and kind 13 reads one player id at
 | `0xddce6d` | byte | when set, most Master League steps of the day are skipped (meaning ?) |
 | `0xddcf02` | u16 | **seed of the mode's random numbers** |
 | `0xddcf04` | u32 | when not 0, the transfer and report steps are skipped (meaning ?) |
-| `0xdddef0` … `0xddf74c` | | club accounts; `0xddf74c` low 24 bits = a money figure set each day from `fcn_03878855` |
+| `0xdddef0` … `0xddf74c` | | club accounts; `0xddf74c` low 24 bits = a money figure set each day from `fcn_03878855`. Also `fcn_031538bf`'s base: the news records sit at its `+0x6c640`, see section 17 |
 | `0xe4a528` | id | the Become a Legend player |
+| `0xe4a530` | 200 × `0x24` | **news records**: kind u32 at `+0`, `0xff` = free; one poster writes them (`fcn_031538bf`), one builder per screen reads them (section 17) |
+| `0xe4c150` | u32 | the place the ranking news compares against, stored by the event-31 armer `fcn_03676016` (section 17) |
 | `0xed3620` | | empty player record |
 
 A date is four bytes: year (u16), month, day. `today` (`fcn_038ae451`) builds it from
@@ -2566,6 +2568,68 @@ cave's table, not last season's. Read and design notes in
 return; the word `+0x4e` of a competition; `fcn_03674a22`, `fcn_03672359`,
 `fcn_03674460`; the second figure of `fcn_036720d7` and `fcn_03822723`; the values of
 the whole table `0x2101890`.
+
+## 17 The news
+
+Every item of news is a **record**, not text: two hundred slots of `0x24` bytes at
+`0xe4a530` in the mode data, kind u32 at `+0`, `0xff` = the slot is free (so a fresh
+table is filled `0xff`, not zeroed — a zeroed kind can never be posted into). One
+function writes records: `fcn_031538bf` (stdcall, eight stack arguments, `ecx` =
+`0xdddef0`, the table at its `+0x6c640`;30 callers across the game). One builder per
+screen reads them: the builder scans for its kind, formats a text id with the
+record's arguments (`fcn_033a3637(&buf, text_id, args)`) and posts the line to that
+screen's feed. **The kind is the routing** — a record is seen only by the builders
+that look for its kind, and each of those builders runs in exactly one screen
+process.
+
+### The ranking item (kind `0x44`)
+
+Vanilla arms it in `fcn_03676016` (the day-begin step that asks events 31 and 45):
+on event 31's day (`fcn_038558cc` against the day counter at `0xc2cbb0`, mode kind
+≠ `0xb`) it posts kind `0x44` with eight fixed arguments — the id pair read from
+`0x24fee94`, the kind, two zero locals, and the constants `0x262b1b8`, `0x21017c4`,
+`0x24feed4`, `0x24feec4` — then stores the club's place at `0xe4c150` and rebuilds
+the ranking. Two builders read `0x44`, and only two:
+
+| builder | screen |
+|---|---|
+| `fcn_03685f6c` — only caller `fcn_0368e696`, the builder chain of **InfoNewsGeneral** | the daily news feed: compares the place now with `0xe4c150`, texts `0x11401c4`–`0x11401cb` (improved / worse / first / unchanged) with the two places as arguments |
+| `fcn_036d0796` — callers `fcn_03682f42` (**InfoStaffReportML**) and `fcn_036d9140` (**InfoStaffReportBL**) | the staff-report side of the same item |
+
+So a `0x44` record posted with the vanilla arguments lands on exactly the screens
+vanilla puts it on — the general news feed and the staff report — because it *is*
+vanilla's record, written by vanilla's poster, read by vanilla's builders.
+
+Other kinds found so far, each with its reader: `0x38` → `fcn_0367bc76` (staff
+report; the report-day armer `fcn_0363beba` posts it), `0x45` → `fcn_036866a1` /
+`fcn_03686a42` (InfoNewsGeneral) and `fcn_03682f42` (InfoStaffReportML),
+`0x31` → `fcn_03627a64`, `0x2b` → `fcn_03696e16`, `0x2c` → `fcn_0369f8bc`,
+`0x3c` → `fcn_03606928`. **InfoNewsAfterMatch** (`fcn_036c221d`) runs its seven
+sub-builders from match state directly, with no table scan. The transfer-rumor
+queue (`0xd5f9f4`, stride `0x1c`, cap 100) is a different system: its entries are
+armed by the offer pipeline, so tuning it would touch negotiation behaviour, not
+just a screen — it was studied and left alone.
+
+### Implemented
+
+`sider/MLNews.lua` posts the ranking trigger when it is news. Its cave sits in the
+`.code` tail at `0x02597700` (0x63 bytes after MLRanking's cave), installed by
+rewriting the five bytes at `0x03676021` — `fcn_03676016`'s own first call,
+`call fcn_0381c0e5` — into a call to the cave; the cave runs its checks, then
+replays that same call and returns into `fcn_03676016`, so the day-begin step runs
+either way. Every run it checks, in order: `ENABLE`; a mode object; Master League
+(`fcn_038093f1` = `0xc`); the first of the month (`fcn_038ae451`, day byte);
+**not** event 31's day (`fcn_038558cc` — that day vanilla arms `0x44` itself, and
+two records would be two items); a set reference at `0xe4c150`; a gap of at least
+`THRESHOLD` (default 3) between the place now (`fcn_0381e2eb`, key `0x21017c6` →
+`fcn_03138333` over `0xcc84cc`) and that reference; and no `0x44` record already
+pending (`fcn_0313844f` over the table). Only then does it call `fcn_031538bf` with
+the vanilla arguments — the record is byte for byte the record the event-31 armer
+writes, asserted in `sider/test_news.py` against the constants read back from the
+executable. Nothing is stored anywhere: the gap, the day and the pending check are
+recomputed from the mode object each run, so the same save arms the same news, and
+once the game drops the record the next qualifying first-of-month arms again.
+`ENABLE = false` writes nothing. Design and addresses: `sider/news_cave.py`.
 
 ## Appendix A: steps of a day
 
