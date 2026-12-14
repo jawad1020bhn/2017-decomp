@@ -84,7 +84,7 @@ negotiations, scouts and club accounts, and kind 13 reads one player id at
 | `0xbfd52c` | 365 × `0x214` | **calendar**: one record per day of the year (section 4) |
 | `0xc2cbb0` | u16 | today, as day number of the year, 0 to 364 |
 | `0xc2cbb2` | u16 | the year (the first one comes from the set-up, section 2.5) |
-| `0xcc84cc` | | club ranking: rows of `0x10` bytes, count at `+0x28a0`; `fcn_03138333(club)` returns the number stored for the club (taken to be its place) |
+| `0xcc84cc` | | club ranking: rows of `0x10` bytes, count at `+0x28a0`; `fcn_03138333(club)` returns the number stored for the club (taken to be its place) — the table, its build and its update: section 16 |
 | `0xccb80c` | 851 × `0x118` | squad plan of each club (section 9); count at `0xd06434` |
 | `0xd06438` | 70 × `0x1dc` | **deal records** of the user's club (section 7) |
 | `0xd0f154` | 3 × `0x1e4` | three search slots with 16 results each; taken to be the scouts (section 8) |
@@ -402,7 +402,7 @@ Event 9 is on every day of July, August and January.
 |---|---|---|
 | 1.7. | 1 | first day of the season: the year plan is written |
 | 1.7. | 3 | first transfer window opens |
-| 26.7. | 45 | asked by fcn_03676016 (not read) |
+| 26.7. | 45 | asked by fcn_03676016 (section 16) |
 | 4.8. | 10 | asked by fcn_0364c065 and the staff report (not read) |
 | 20.8. | 19 | taken to be a national team day (six a year) |
 | 21.8. | 20 | the day after event 19 |
@@ -423,7 +423,7 @@ Event 9 is on every day of July, August and January.
 | 12.12. | 11 | asked by fcn_0364b81c (not read) |
 | 28.12. | 44 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
 | 29.12. | 43 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
-| 29.12. | 31 | asked by fcn_03676016 (not read) |
+| 29.12. | 31 | asked by fcn_03676016 (section 16) |
 | 29.12. | 11 | asked by fcn_0364b81c (not read) |
 | 30.12. | 28 | asked by fcn_0366f4bb and news functions (not read) |
 | 31.12. | 12 | half-year step of fcn_036e1665 (section 12.4) |
@@ -454,7 +454,7 @@ Event 9 is on every day of July, August and January.
 | 23.6. | 20 | the day after event 19 |
 | 25.6. | 48 | report step fcn_0363beba (writes a staff report; not read) |
 | 28.6. | 11 | asked by fcn_0364b81c (not read) |
-| 28.6. | 31 | asked by fcn_03676016 (not read) |
+| 28.6. | 31 | asked by fcn_03676016 (section 16) |
 | 28.6. | 49 | money step fcn_03640d19 |
 | 30.6. | 14 | half-year step of fcn_036e1665 (section 12.4) |
 | 30.6. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
@@ -2464,6 +2464,90 @@ order of what they would explain: `fcn_0385400e` (band), `fcn_038ab5ea`,
 
 Use the before/after career snapshots in `ML saves/` to compare candidate fields with known players. To confirm a screen label, obtain the matching in-game observation as well.
 
+## 16 The club ranking
+
+The **classement** of clubs: a table of every ranked club with its place, its points
+and a level. The money formulas (section 6), the negotiations (section 7), the AI's
+choice of slots (section 9) and the strength worked out for the two elevens (end of
+section 9) all read it. Level: the table and the build and the update are read; the
+combination behind the points and the display steps are not.
+
+### The table
+
+`mode + 0xcc84cc`, count at `+ 0xccad6c` (the save's file `0x92262c`, section 13),
+rows of `0x10` bytes:
+
+| offset | |
+|---|---|
+| `+0x00` | club id |
+| `+0x04` | place, 1 to the count; `fcn_03138333(club)` returns it (300 when the club is not in the table) |
+| `+0x08` | points, the base (u16) |
+| `+0x0a` | points, the working value the sort uses (u16) |
+| `+0x0c` | the last amount added (u16) |
+| `+0x0e` | level (byte) |
+
+### The build: career setup
+
+`career_setup` (`fcn_035f445b`) calls `fcn_03675042` once. For every team that passes
+its gates — not the empty key, byte `(team + 0x31e) & 7` 0, league field
+`(team + 0x314) & 0x7f` not `0x52` (one team in each sample save is out), up to 650
+rows — it writes a row with **both point fields = `fcn_03674dbf(team)`**: a walk over
+the squad (count at `team + 0x328` bits 9-15, players from `+0xf8`), so the starting
+score is the club's **squad strength** (the exact combination: read in part). Then:
+
+- **Sort** — `fcn_03673ef9` copies the rows and calls `std::sort` with the comparator
+  at `0x03672087`: a **signed compare of the high word of the dword at `+8`, that is
+  the working points at `+0x0a`, greater first** (disassembly). The place becomes the
+  row's index + 1.
+- **Level from the place** — `fcn_036720d7`: place below 11 → 9, 21 → 8, 51 → 7,
+  81 → 6, 121 → 5, 171 → 4, 221 → 3, 261 → 2, 301 → 1, else 0. The sample saves show
+  exactly the levels 0 to 9, with 9 on the top ten. The same pass computes a second
+  figure by place (40 to 90) and hands it to `fcn_03822723` (not read).
+
+### The update: event 31, 28 June and 29 December
+
+Day begin (`fcn_0360a350`) asks event 31 (section 4.3, "asked by `fcn_03676016`") and
+`fcn_03676016` runs (both of its mode branches):
+
+1. A snapshot first: for up to 32 clubs (and on the else-path the club of key
+   `0x21017c6`) the place and the working points are stored, for the movement display
+   — the per-club `fcn_03672359` and the six `fcn_03674460` calls: not read.
+2. `fcn_03675b95(0)`:
+   - every row: `+0x0c := 0`; the one team whose league marker
+     `((team + 0x314) >> 7) & 0xff` is not `0xff` also gets `+0x0a := 0xffff` (the
+     marker is `0xff` for 625 of the 626 teams in the saves — 127 is the normal case);
+   - a list of (club, value) is gathered from the **competitions** (`+0x552e80`,
+     section 9.1's records): kind 3 with the word at `+0x4e` equal `0xffff` → the two
+     clubs `fcn_03863437` / `fcn_03863542` return (which two: not read) get the values
+     of the **static table `0x2101890`** for kinds 1 and 2; leagues passing
+     `fcn_0381e26b` and `fcn_038a4e3b(comp, 1)` → each slot of `fcn_0381e21b(comp)`
+     (count `+0x844`, `0xc` bytes from `+0x34`) whose `(slot + 4) & 0x3f` is below 4
+     gets the table's value for that kind. The table holds fixed numbers out of the
+     exe — the first entries: kind 1 → 50, kind 2 → 40;
+   - for each listed club: **`+0x0a := (+0x08 base) + value`** and `+0x0c := value`
+     (the gate, in the C and in the disassembly: the team's league marker is `0xff` —
+     the normal case);
+   - `fcn_03673ef9` sorts again, so the places become the new order;
+     `fcn_03674a22(0)` runs next (levels again? not read).
+3. Event 45 is asked after (not read).
+
+### What does not happen
+
+- **The base at `+0x08` is written only by the build** — nothing in the day loop
+  writes it. Transfers, growth and match results never change it, and the additions at
+  event 31 are fixed numbers from the exe's table: the same for every career and every
+  year, not depending on scores, opponents or goal difference.
+- The four sample saves — all before the first event 31 of their careers — show
+  `+0x0a == +0x08` on all 499 rows, `+0x0c == 0`, and **the same top rows in both
+  careers**: the table exactly as career setup left it.
+
+### Not read
+
+`fcn_03674dbf`'s exact combination; which clubs `fcn_03863437` / `fcn_03863542`
+return; the word `+0x4e` of a competition; `fcn_03674a22`, `fcn_03672359`,
+`fcn_03674460`; the second figure of `fcn_036720d7` and `fcn_03822723`; the values of
+the whole table `0x2101890`.
+
 ## Appendix A: steps of a day
 
 Steps called from the four bodies of section 3 (60 C lines and more), in the order of
@@ -2747,14 +2831,14 @@ usually the destructor.
 | 22.6. | 19 | taken to be a national team day (six a year) |
 | 23.6. | 20 | the day after event 19 |
 | 28.6. | 11 | asked by fcn_0364b81c (not read) |
-| 28.6. | 31 | asked by fcn_03676016 (not read) |
+| 28.6. | 31 | asked by fcn_03676016 (section 16) |
 | 30.6. | 14 | half-year step of fcn_036e1665 (section 12.4) |
 | 30.6. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
 | 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 30.6. | 22 | asked by fcn_0314910f only (not read) |
 | 1.7. | 25 | money step fcn_03640d19; asked by process::ProcessCmnFinanceReportCheck |
 | 1.7. | 6 | second transfer window opens |
-| 26.7. | 45 | asked by fcn_03676016 (not read) |
+| 26.7. | 45 | asked by fcn_03676016 (section 16) |
 | 4.8. | 10 | asked by fcn_0364c065 and the staff report (not read) |
 | 20.8. | 19 | taken to be a national team day (six a year) |
 | 21.8. | 20 | the day after event 19 |
@@ -2778,7 +2862,7 @@ usually the destructor.
 | 24.12. | 48 | report step fcn_0363beba (writes a staff report; not read) |
 | 28.12. | 44 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
 | 29.12. | 43 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
-| 29.12. | 31 | asked by fcn_03676016 (not read) |
+| 29.12. | 31 | asked by fcn_03676016 (section 16) |
 | 29.12. | 11 | asked by fcn_0364b81c (not read) |
 | 30.12. | 28 | asked by fcn_0366f4bb and news functions (not read) |
 | 31.12. | 12 | half-year step of fcn_036e1665 (section 12.4) |
