@@ -2541,6 +2541,19 @@ Day begin (`fcn_0360a350`) asks event 31 (section 4.3, "asked by `fcn_03676016`"
   `+0x0a == +0x08` on all 499 rows, `+0x0c == 0`, and **the same top rows in both
   careers**: the table exactly as career setup left it.
 
+### Implemented
+
+`sider/MLRanking.lua` adds a movement on top of this: the five bytes at
+`0x03675fb3` (the `call fcn_03673ef9` at the end of `fcn_03675b95`, so only
+event 31 is hooked) become a call to a cave in the `.trace` run at
+`0x03fc9b70`. The cave credits every played fixture for both ranked clubs
+(`result x 50 + goal difference x 10`, goal difference clamped to +/-3,
+weighted by the opponent's place, divided by `SCALE`), writes `+0x0a` only -
+the base at `+0x08` is never touched - and then runs that same vanilla sort,
+so the places are still rewritten by the game. The number stays a function of
+the results so far, so a reload changes nothing. Read and design notes in
+`sider/ranking_cave.py`, tests in `sider/test_ranking.py`.
+
 ### Not read
 
 `fcn_03674dbf`'s exact combination; which clubs `fcn_03863437` / `fcn_03863542`

@@ -1,4 +1,4 @@
-"""Shared-memory and failed-install regressions for the nine Sider modules.
+"""Shared-memory and failed-install regressions for the ten Sider modules.
 
     python test_safety.py <PES2017.exe>
 
@@ -13,7 +13,8 @@ import test_money as tm
 
 HERE = Path(__file__).resolve().parent
 NAMES = ('MLCheck', 'MLMoney', 'MLYear', 'MLTransfers', 'MLSimMatch',
-         'MLTeamSpirit', 'MLSimToDate', 'MLGrowth', 'MatchRatings')
+         'MLTeamSpirit', 'MLSimToDate', 'MLGrowth', 'MatchRatings',
+         'MLRanking')
 
 
 def installed(name, lines):
@@ -64,7 +65,7 @@ def main(exe):
         for name, address, data in snapshots:
             assert game.read(address, len(data)) == data, (order, name, hex(address))
         gc.collect()
-    print('ok 1: all nine modules install in both Growth/SimMatch orders and 20 sampled '
+    print('ok 1: all ten modules install in both Growth/SimMatch orders and 20 sampled '
           'orders; no cross-module writes overlap and every installed byte survives')
 
     # shortcut: current patches are <=32 bytes and caves are larger; use explicit ranges if that changes.
