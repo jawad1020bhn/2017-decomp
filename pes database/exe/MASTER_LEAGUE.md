@@ -410,7 +410,7 @@ Event 9 is on every day of July, August and January.
 | 27.8. | 32 | draw day (process::ProcessCmnLotCheck) |
 | 27.8. | 27 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.8. | 4 | day before the first window closes (the daily scout step is left out) |
-| 31.8. | 5 | first transfer window closes |
+| 31.8. | 5 | first transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.9. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 21.9. | 19 | taken to be a national team day (six a year) |
 | 22.9. | 20 | the day after event 19 |
@@ -435,7 +435,7 @@ Event 9 is on every day of July, August and January.
 | 8.1. | 41 | title step of fcn_0362eb70, fcn_036696e1 (process::SpecialTitle, not read) |
 | 11.1. | 26 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.1. | 7 | day before the second window closes (the daily scout step is left out) |
-| 31.1. | 8 | second transfer window closes |
+| 31.1. | 8 | second transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.2. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 6.3. | 17 | asked by fcn_036f5728 (not read) |
 | 7.3. | 16 | asked by the staff report and a transfer news function (not read) |
@@ -1630,7 +1630,8 @@ part):
   `fcn_038b1433`). On success the salary is the larger of the `salary` formula and
   the record's figure. The rest is not read.
 - `fcn_036e2d84` → `fcn_036e2557` (320 lines; event 8; salary, `complete_transfer`)
-  and `fcn_036e067a` (232 lines; events 5, 13, 15): read in part — section 12.4
+  and `fcn_036e067a` (232 lines; runs every day-end; tests events 5, 13 and 15
+  inside): read in part — section 12.4
   (the renewal write, the offer states 1 and 5).
 - `move_players` (`fcn_0389734b`, 466 lines) is the only function found that writes
   the squad count of a team record together with the squad list. It has two callers:
@@ -2236,8 +2237,11 @@ per player the season kind of the context team is `fcn_0385506f`, and the gate i
   `fcn_03618cc1(player, 1)` when an id test against the team of key `0x21048b6` passes
   (or the player is on loan to it).
 
-**The renewal write, day end, events 13 and 15: `fcn_036e067a`.** Gated by
-`fcn_03889a55(&today)` and mode `+0xddcf04 == 0`. For a player whose **contract end
+**The renewal write, on 31 January and 31 August: `fcn_036e067a`.** The function
+runs at every Master League day-end (the skip byte `+0xddce6d` clear) and gates its
+walk on `window_last_day` (`fcn_03889a55`: true on 31 January and 31 August) and mode
+`+0xddcf04 == 0` — the exact two dates every contract end in the saves of section 13
+falls on, so that is when renewals happen in practice. For a player whose **contract end
 `player + 0xb0` falls on today** (the first three bytes of the date, from
 `fcn_038ae451`) and whose club passes — not on loan: a 7-bit field around bits
 7-14 of `club + 0x314` is not all ones (the same dword `fcn_03649f1f` writes with
@@ -2246,7 +2250,7 @@ per player the season kind of the context team is `fcn_0385506f`, and the gate i
 
 ```
 player + 0xcc = deal + 0x7c                   -- the agreed salary
-player + 0xb0 += ((deal + 0x74) >> 9) & 0xf   -- the agreed years, added to the date
+player + 0xb0 += ((deal + 0x74) >> 9) & 0xf   -- the agreed years, added to the year
 fcn_036df404(deal)                            -- deal + 0x80 .. +0x8c move to
                                                -- +0xdc .. +0xe8 and are cleared
 fcn_03662323(deal)                            -- state, years, figures and the date
@@ -2724,7 +2728,7 @@ usually the destructor.
 | 8.1. | 41 | title step of fcn_0362eb70, fcn_036696e1 (process::SpecialTitle, not read) |
 | 11.1. | 26 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.1. | 4 | day before the first window closes (the daily scout step is left out) |
-| 31.1. | 5 | first transfer window closes |
+| 31.1. | 5 | first transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.2. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 15.2. | 48 | report step fcn_0363beba (writes a staff report; not read) |
 | 15.3. | 19 | taken to be a national team day (six a year) |
@@ -2756,7 +2760,7 @@ usually the destructor.
 | 27.8. | 32 | draw day (process::ProcessCmnLotCheck) |
 | 27.8. | 27 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.8. | 7 | day before the second window closes (the daily scout step is left out) |
-| 31.8. | 8 | second transfer window closes |
+| 31.8. | 8 | second transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.9. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 18.9. | 17 | asked by fcn_036f5728 (not read) |
 | 19.9. | 16 | asked by the staff report and a transfer news function (not read) |
