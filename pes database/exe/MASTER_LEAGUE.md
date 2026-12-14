@@ -2377,7 +2377,9 @@ block ends with the data). All numbers of the block are big-endian:
 | per chunk: one dword | a running offset; not used |
 | per chunk | a zlib stream (`78 da`) |
 
-18 chunks. `player_block` in `sider/window_report.py` unpacks it. This is why a search
+18 chunks. `player_block` in `sider/window_report.py` unpacks it; `tools/season_outlook.py`
+reads one save's season outlook from it (today, the bit-31 leavers, the contract
+ends, the next `window_last_day`). This is why a search
 of the data for player names or club ids finds nothing. The order and the offsets of
 a record are those of the running game (`+0x2c` is the number of the record, `+0x30`
 and `+0x34` the player id, the name from `+0x38`), so the game's own rating function
