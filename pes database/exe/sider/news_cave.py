@@ -102,6 +102,20 @@ user's match. Yesterday is today minus one day with month and year
 rolling over, computed in the block itself; `should_am_fill` is the
 Python mirror of every gate.
 
+The rumor queue (batch D). The rumor poster `fcn_03624b9b` appends to
+the entry queue at `mode+0xd5f9f4` (count, entries from `+4`, stride
+`0x1c`, cap 100) only when bit 0 of `mode+0xd604e8` is clear -- and
+nothing in the game ever clears that bit: after the first rumor entry of
+a save the poster still posts its record, but the queue never receives
+another rumor entry, so the detail lines the queue feeds (staff report,
+growth award) dry up. The cave's queue check sits in the day-begin path
+itself: when ENABLE is on, the queue count is 0 (nothing pending) and
+bit 0 is still set, it clears bit 0 -- never bit 1, which belongs to the
+training step -- and the game's own poster feeds the queue again on the
+next rumor. No counter, no state of ours: the decision reads the live
+queue count and the live flag; `should_retune_rumor_queue` is the Python
+mirror.
+
 Sider Lua constraints: one file, one `init`, only `log`, `memory`, string /
 table / math functions; no pcall, no ffi, no bit, no require. The module
 writes ENABLE/THRESHOLD settings into the image each run and installs one
@@ -154,6 +168,15 @@ FX_DATE = 0x08                # fixture dword: packed date (year|month|day)
 FX_HOME = 0x0C                # fixture word: first team
 FX_AWAY = 0x10                # fixture word: second team
 PLAYED_BIT = 0x4000           # round bit 14: the score is a real result
+
+# batch D: the rumor queue the poster fcn_03624b9b feeds. Its append to
+# the queue is gated on bit 0 of mode+0xd604e8, which nothing in the game
+# ever clears -- after the first rumor entry of a save the poster posts
+# its record but can never feed the queue again. The cave clears that bit
+# only while the queue is empty (no detail line pending), so the game's
+# own poster keeps feeding it; bit 1 (the training step's) is untouched.
+OFF_QUEUE_COUNT = 0xD5F9F4   # i32: entries live from +4, stride 0x1c, cap 100
+OFF_RUMOR_FLAG = 0xD604E8    # bit 0 = poster's once-flag, bit 1 = training's
 
 OFF_EVENT_DAY = 0xC2CBB0      # u16 career day counter fcn_038558cc checks
 OFF_REF = 0xE4C150            # u32 the vanilla armer stores the place into
@@ -443,6 +466,14 @@ comp_next__:
     jmp comp_loop__
 leave__:
     add esp, 0x60
+queue_entry__:
+    cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
+    je replay__
+    cmp dword ptr [esi + 0x{OFF_QUEUE_COUNT:X}], 0
+    jne replay__
+    test dword ptr [esi + 0x{OFF_RUMOR_FLAG:X}], 1
+    jz replay__
+    and dword ptr [esi + 0x{OFF_RUMOR_FLAG:X}], 0xfffffffe
 replay__:
     popad
     call 0x{FCN_REPLAY:X}
@@ -604,7 +635,7 @@ def _asm():
         OFF_EVENT_DAY=OFF_EVENT_DAY, EVENT31=EVENT31,
         FCN_EVENT_ON_DAY=FCN_EVENT_ON_DAY, KEY_USER=KEY_USER,
         OFF_ROWS=OFF_ROWS, OFF_REF=OFF_REF, KIND_RANK=KIND_RANK,
-        OFF_NEWS_SELF=OFF_NEWS_SELF, POST_ARG4=POST_ARG4,
+        OFF_QUEUE_COUNT=OFF_QUEUE_COUNT, OFF_RUMOR_FLAG=OFF_RUMOR_FLAG, OFF_NEWS_SELF=OFF_NEWS_SELF, POST_ARG4=POST_ARG4,
         POST_ARG10=POST_ARG10, POST_ARG14=POST_ARG14,
         POST_ARG18=POST_ARG18, POST_ARG1C=POST_ARG1C,
         FCN_LOOKUP=FCN_LOOKUP, FCN_CLUB_RANK=FCN_CLUB_RANK,
@@ -740,6 +771,21 @@ def _day_before(packed):
                31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[month - 1]
         day = dim
     return year | (month << 16) | (day << 24)
+
+
+def should_retune_rumor_queue(enable, queue_count, rumor_flag):
+    """The queue block's decision, in Python: clear the poster's once-bit.
+
+    Only while the queue holds nothing pending (count 0) and only bit 0
+    of mode+0xd604e8 -- bit 1 belongs to the training step and is never
+    touched. ENABLE off, a non-empty queue or an already-clear bit all
+    mean the cave writes nothing.
+    """
+    if not enable:
+        return False
+    if queue_count != 0:
+        return False
+    return bool(rumor_flag & 1)
 
 
 # ------------------------------------------------------------------ build --

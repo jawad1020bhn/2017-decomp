@@ -890,6 +890,49 @@ def test_reader_am():
                                     len(feeds)))
 
 
+def test_cave_queue():
+    # batch D: the day-begin path re-arms the rumor poster's once-bit only
+    # while the queue is empty, and never touches the training step's bit
+    def qworld(count=0, flag=1, **kw):
+        w = World(fresh_game(), **kw)
+        w.g.write(w.mode + nc.OFF_QUEUE_COUNT, struct.pack("<i", count))
+        w.g.write(w.mode + nc.OFF_RUMOR_FLAG, struct.pack("<I", flag))
+        return w
+
+    def flag_of(w):
+        return struct.unpack("<I", w.g.read(w.mode + nc.OFF_RUMOR_FLAG, 4))[0]
+
+    cases = [
+        ("empty queue re-arms the poster", dict(count=0, flag=1), 0),
+        ("both bits: only bit 0 is cleared", dict(count=0, flag=3), 2),
+        ("a pending queue is left alone", dict(count=5, flag=1), 1),
+        ("an already-clear bit stays clear", dict(count=0, flag=0), 0),
+        ("only the training bit stays untouched", dict(count=0, flag=2), 2),
+        ("ENABLE = 0 writes nothing", dict(count=0, flag=1, enable=0), 1),
+    ]
+    for name, kw, want in cases:
+        count, flag = kw.get("count", 0), kw.get("flag", 1)
+        enable = kw.get("enable", 1)
+        w = qworld(count=count, flag=flag,
+                   enable=enable, day=(2026, 3, 5))
+        w.run()
+        got = flag_of(w)
+        assert got == want, "%s: flag %#x != %#x" % (name, got, want)
+        ref = nc.should_retune_rumor_queue(enable, count, flag)
+        if enable and count == 0 and (flag & 1):
+            assert ref is True, name
+        else:
+            assert ref is False, name
+        print("   queue: %s" % name)
+
+    # the Python reference, directly
+    assert nc.should_retune_rumor_queue(1, 0, 1) is True
+    assert nc.should_retune_rumor_queue(1, 1, 1) is False
+    assert nc.should_retune_rumor_queue(1, 0, 0) is False
+    assert nc.should_retune_rumor_queue(0, 0, 1) is False
+    print("ok 8: the queue block re-arms the rumor poster only when empty")
+
+
 def main():
     import gc
     test_generator()
@@ -899,6 +942,8 @@ def main():
     test_cave_story()
     gc.collect()
     test_cave_am()
+    gc.collect()
+    test_cave_queue()
     gc.collect()
     test_reader()
     gc.collect()

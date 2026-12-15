@@ -2768,6 +2768,43 @@ recomputed from the mode object each run, so the same save arms the same news, a
 once the game drops the record the next qualifying first-of-month arms again.
 `ENABLE = false` writes nothing. Design and addresses: `sider/news_cave.py`.
 
+Three more stories ride the same cave (same file, same `ENABLE`, one
+hooked call each):
+
+* **The Competition board's decisive-fixture item (kind `0x19`, batch A).**
+  Any day, in any mode with a mode object: for every competition the game
+  itself would name — never ids `0x38/0x39/0x3a/0x67`, host club grade 5
+  when a host is named, `fcn_038a7cf9`, the flag at `+0x208` = 1 — whose
+  round-`0x35` fixture is still ahead of today (packed dates compared
+  chronologically) and which has no `0x19` record pending for that subject
+  (the dedup `fcn_0360a350` itself performs), the cave posts the record
+  with `fcn_0360a350`'s own eight pushes at `0x0360ac35`, through the
+  game's own poster — so `fcn_036a91cc` / `fcn_036a8bf7`
+  (InfoNewsCompe) read it exactly as they read vanilla's. Test proof:
+  the real builder formats text `0x11601cd` from the cave's record.
+* **The After-match screen's world story (batch B).** The entry
+  `fcn_036c221d` formats the match in focus at `mode+0xdd0600`
+  (day-begin clears it, day-end writes the user's match). The cave's
+  second block hangs on that entry's own first call at `0x036c2225`: if
+  the channel is empty it writes yesterday's finished world match —
+  never one of the user's own fixtures, never the four excluded
+  competitions — into the channel and replays the call, and the game's
+  own builders format it (test proof: `fcn_036bad39` emits
+  `0x11400e7`/`0xe8`/`0xe9` into the feed). The write lives exactly as
+  long as vanilla's own: the next day-begin clear or day-end overwrite.
+* **The rumor queue (batch D).** The rumor poster `fcn_03624b9b`
+  appends to the entry queue at `mode+0xd5f9f4` only while bit 0 of
+  `mode+0xd604e8` is clear, and nothing in the game clears that bit —
+  after the first rumor entry of a save the queue dried up. On day
+  begin, when the queue count is 0, the cave clears bit 0 (never bit 1,
+  the training step's) and the game's own poster feeds the queue again
+  on the next rumor. No counters anywhere; `test_news.py` asserts every
+  gate.
+
+`sider/test_news.py` covers all of it (generator/Lua/site agreement,
+install and rollback for both hooked sites, every gate, the two
+reader proofs); `sider/test_safety.py` covers the writes.
+
 ## Appendix A: steps of a day
 
 Steps called from the four bodies of section 3 (60 C lines and more), in the order of
