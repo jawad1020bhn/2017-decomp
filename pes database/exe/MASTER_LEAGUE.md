@@ -2665,7 +2665,7 @@ carries which club/competition the story names.
 | `0x26` | `fcn_036e2557` | reader to find |
 | `0x28` | `fcn_0388aeed` (second branch) | reader to find |
 | `0x2b` | `fcn_03649f1f` | Transfer (`fcn_03696e16`) |
-| `0x2c` | `fcn_03658eda`, `fcn_03652df0` | Transfer (`fcn_0369f8bc`, `fcn_036a06b0`) |
+| `0x2c` | `fcn_03652df0` only — `fcn_03658eda` was misread: its arg2 local holds `0x21`, not `0x2c` (kind = arg2's local, proven by the 0x44 push-order check) | Transfer (`fcn_0369f8bc`, `fcn_036a06b0`) |
 | `0x2e` | `fcn_03649f1f`, `fcn_0364b1b6`, `fcn_0364b81c` | Transfer (`fcn_036a5bee`) |
 | `0x2f` | `fcn_0364b1b6` | Transfer (`fcn_03697308`) |
 | `0x30`, `0x31` | appearance/training steps `fcn_03626f8d`, `fcn_0362752f`, `fcn_0362299a` | Growth (`fcn_0368e749`, `fcn_0368eb03`) + staff (`fcn_03627a64`) |
@@ -2768,7 +2768,7 @@ recomputed from the mode object each run, so the same save arms the same news, a
 once the game drops the record the next qualifying first-of-month arms again.
 `ENABLE = false` writes nothing. Design and addresses: `sider/news_cave.py`.
 
-Three more stories ride the same cave (same file, same `ENABLE`, one
+Five more stories ride the same cave (same file, same `ENABLE`, one
 hooked call each):
 
 * **The Competition board's decisive-fixture item (kind `0x19`, batch A).**
@@ -2812,6 +2812,26 @@ hooked call each):
   arm stays true forever. `should_arm_leader` is the Python mirror, and
   `test_cave_leader` / `test_reader_general` assert the record and run
   both real builders against it (texts `0x11601bd` / `0x11601be` reach
+  the feed).
+
+* **The Transfer board's signing card (kind `0x2c`, batch F).** The
+  "club X signed player Y" item: vanilla's armer is `fcn_03652df0`
+  (called from the user's deal step with pair, buyer and packed date;
+  `fcn_03658eda`, once listed here as an armer, posts `0x21`). The cave
+  walks the 70 deal records at `mode+0xd06438` (stride `0x1dc`) on day
+  begin and, for every deal at step 1/`0x18`/`0x19` whose pair is not
+  the configured user pair (`0x24fea30`/`0x24fea2c`), posts `0x2c`
+  through the game's own poster with `fcn_03652df0`'s own eight
+  pushes — pair, kind, buyer, the two record constants and the packed
+  date from `fcn_038ae451` (the cave pushes the out-pointer, not the
+  function's unreliable return) — with inline kind+pair dedup, one card
+  per pair. One delta: the vanilla marker gate (club `+0x328` bits 9-15
+  through `fcn_0381e2eb`) is not mirrored — it needs the event context
+  the day-begin step does not carry — so the reader's own gates decide
+  display. `should_arm_deal` is the Python mirror; `test_cave_deal` /
+  `test_reader_deal` assert the record byte-for-byte and run the real
+  Transfer builder against it (texts `0x114023c`+`0x114023d`, or
+  `+0x114023e`/`0x114023f` under the other `mode_random` bucket, reach
   the feed).
 
 `sider/test_news.py` covers all of it (generator/Lua/site agreement,

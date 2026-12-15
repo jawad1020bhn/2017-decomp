@@ -1090,6 +1090,190 @@ def test_reader_general():
           "records -- four cards from two records")
 
 
+def golden_deal_record(world, pair_lo, pair_hi, buyer, date=None):
+    """The kind-0x2c record fcn_03652df0 posts, field for field from the
+    poster's own writes: the pair and buyer through the cave's pointers,
+    DEAL_ARG5/ARG6 read back from the emulator, the packed date from
+    FCN_TODAY (the same value the cave's arg4 points at)."""
+    g = world.g
+
+    def u32(va):
+        return struct.unpack("<I", g.read(va, 4))[0]
+
+    def u16(va):
+        return struct.unpack("<H", g.read(va, 2))[0]
+
+    if date is None:
+        out = g.alloc(size=4)
+        g.call(nc.FCN_TODAY, args=(out,))
+        date = struct.unpack("<I", g.read(out, 4))[0]
+
+    rec = bytearray(nc.NEWS_REC)
+    struct.pack_into("<I", rec, 0x00, nc.KIND_DEAL)
+    struct.pack_into("<I", rec, 0x04, pair_lo)
+    struct.pack_into("<I", rec, 0x08, pair_hi)
+    struct.pack_into("<I", rec, 0x0c, buyer)
+    struct.pack_into("<H", rec, 0x10, u16(nc.DEAL_ARG6))
+    struct.pack_into("<I", rec, 0x14, u32(nc.DEAL_ARG6 + 4))
+    struct.pack_into("<H", rec, 0x18, 0)          # arg3 local: zero
+    struct.pack_into("<H", rec, 0x1a, 0)          # arg8 local: zero
+    struct.pack_into("<I", rec, 0x1c, date)
+    struct.pack_into("<H", rec, 0x20, u16(nc.DEAL_ARG5))
+    return rec
+
+
+def seed_deal(w, slot, lo, hi, step, buyer=0x10002):
+    """One of the70 deal records the way negotiation_step walks them."""
+    off = w.mode + nc.OFF_DEALS + slot * nc.DEAL_REC
+    w.g.write(off + nc.OFF_DEAL_PAIR_LO, struct.pack("<I", lo))
+    w.g.write(off + nc.OFF_DEAL_PAIR_HI, struct.pack("<I", hi))
+    w.g.write(off + nc.OFF_DEAL_BUYER, struct.pack("<I", buyer))
+    w.g.write(off + nc.OFF_DEAL_STEP, struct.pack("<I", step))
+    # the reader only formats the card when the record's state nibble
+    # (*(u32*)(rec + 0x14) & 0xf) reads6
+    w.g.write(off + 0x14, struct.pack("<I", 6))
+    return off
+
+
+def test_cave_deal():
+    # batch F: after the leader block the cave walks the70 deal records
+    # and posts the Transfer board's signing card (kind 0x2c) with
+    # fcn_03652df0's own arguments -- the pair, the buyer, the two
+    # constants and the packed date -- for every deal at one of the three
+    # steps fcn_03655628 posts on (1, 0x18, 0x19), never for an empty or
+    # configured-user pair, and never while a record with the same player
+    # pair is pending.
+    w = story_world()
+    seed_deal(w, 0, 0x1234, 0, 1)                 # empty pair: no post
+    seed_deal(w, 1, 0x2345, 1, 2)                 # another step: no post
+    seed_deal(w, 2, 0x3456, 2, 1)                 # posts
+    w.run()
+    kinds = w.read_kinds()
+    assert kinds.count(nc.KIND_DEAL) == 1, kinds[:6]
+    got = w.read_record(kinds.index(nc.KIND_DEAL))
+    want = golden_deal_record(w, 0x3456, 2, 0x10002)
+    assert got == want, (got.hex(), want.hex())
+    assert kinds.count(nc.KIND_LEADER) == 1, "the leader arms alongside"
+
+    # steps 0x18 and 0x19 post too, and a second run finds the pair
+    # pending instead of stacking a copy
+    w2 = story_world()
+    seed_deal(w2, 0, 0x4567, 3, 0x18)
+    w2.run()
+    assert w2.read_kinds().count(nc.KIND_DEAL) == 1, "step 0x18"
+    w2.run()
+    assert w2.read_kinds().count(nc.KIND_DEAL) == 1, "same pair pending"
+
+    w3 = story_world()
+    seed_deal(w3, 0, 0x5678, 4, 0x19)
+    w3.run()
+    assert w3.read_kinds().count(nc.KIND_DEAL) == 1, "step 0x19"
+
+    # two different pairs -> two records (the board picks one card)
+    w4 = story_world()
+    seed_deal(w4, 0, 0x6789, 5, 1)
+    seed_deal(w4, 1, 0x789a, 6, 1)
+    w4.run()
+    assert w4.read_kinds().count(nc.KIND_DEAL) == 2, "two signings"
+
+    # the configured user pair is never posted (fcn_03652df0's return);
+    # each World carries its own emulator, so the globals go on w5's
+    w5 = story_world()
+    g5 = w5.g
+    g5.write(nc.USER_PAIR_LO, struct.pack("<H", 0x6789) + b"\x00\x00")
+    g5.write(nc.USER_PAIR_HI, struct.pack("<I", 5))
+    seed_deal(w5, 0, 0x6789, 5, 1)                # the configured pair
+    seed_deal(w5, 1, 0x9abc, 7, 1)                # another pair
+    w5.run()
+    kinds = w5.read_kinds()
+    assert kinds.count(nc.KIND_DEAL) == 1, "user pair skipped"
+    rec = w5.read_record(kinds.index(nc.KIND_DEAL))
+    assert struct.unpack("<I", rec[4:8])[0] == 0x9abc, rec[4:8].hex()
+
+    # ENABLE = 0: no deal record
+    w6 = story_world(enable=0)
+    seed_deal(w6, 0, 0xabcd, 8, 1)
+    w6.run()
+    assert w6.read_kinds().count(nc.KIND_DEAL) == 0, "disabled"
+
+    # the Python reference agrees on every case
+    assert nc.should_arm_deal(1, 1, 1, 2, 0xffff, 0, False) is True
+    assert nc.should_arm_deal(1, 0x18, 1, 2, 0xffff, 0, False) is True
+    assert nc.should_arm_deal(1, 2, 1, 2, 0xffff, 0, False) is False
+    assert nc.should_arm_deal(1, 1, 1, 0, 0xffff, 0, False) is False
+    assert nc.should_arm_deal(1, 1, 0x6789, 5, 0x6789, 5, False) is False
+    assert nc.should_arm_deal(1, 1, 1, 2, 0xffff, 0, True) is False
+    assert nc.should_arm_deal(0, 1, 1, 2, 0xffff, 0, False) is False
+    print("ok 11: the deal walk posts the signing card vanilla's way, "
+          "once per pair, never for the user")
+
+
+def test_reader_deal():
+    """The Transfer board's own builder against the cave's record.
+
+    fcn_036a06b0 (InfoNewsTransfer) finds the kind-0x2c record, walks
+    the deal table for the pair (state nibble 6 at +0x14), builds the
+    card through the buyer and club gates, and formats the signing
+    sentence: header 0x114023c plus one of two line pairs chosen by
+    mode_random's bucket (0x114023d, or 0x114023e/0x114023f).
+    """
+    w = story_world()
+    seed_deal(w, 0, 0x2abc, 9, 1, buyer=0x10002)
+    w.run()
+    kinds = w.read_kinds()
+    assert nc.KIND_DEAL in kinds, kinds[:6]
+
+    g, mode = w.g, w.mode
+    # the user's club must not read as the player's (the exe default is
+    # 0xffffffff, which player_club also returns for a player in no squad)
+    g.write(0x24FF384, struct.pack("<I", 0x10001))
+    # 0x24ff358 = 0 makes the reader return before formatting anything
+    # (the vanilla transfer flow sets it for the deal it is reading)
+    g.write(0x24FF358, struct.pack("<I", 1))
+
+    param = g.alloc(size=0x40)
+    start = mode + nc.OFF_NEWS
+    g.write(param + 0x10, struct.pack("<I", start))
+    g.write(param + 0x14,
+            struct.pack("<I", start + nc.NEWS_SLOTS * nc.NEWS_REC))
+    g.write(param + 0x20, struct.pack("<I", 500))
+
+    formats = []
+
+    def capture_text(gm, arg):
+        formats.append(arg(1))
+        return 0
+
+    g.replace(nc.FCN_REPLAY, lambda gm, arg: mode_obj_block(g, mode))
+    g.replace(0x033A3637, capture_text)
+    # fcn_036c3939 gates the rest of the reader on a count <= 10
+    g.replace(0x036C3939, lambda gm, arg: 1)
+    # mode_random seeds from CRT srand/rand, which do not survive the
+    # emulator; bucket 0 picks the first line pair
+    bucket = [0]
+    g.replace(0x03855998, lambda gm, arg: bucket[0])
+    # team_record: a block whose +4 holds the club name the card prints
+    trec = g.alloc(size=0x400)
+    g.write(trec + 4, b"Test FC\x00")
+    g.replace(0x03822969, lambda gm, arg: trec)
+    # the string builders on the reader's path
+    for addr in (0x02BCC1C9, 0x03554793, 0x038E6C48, 0x0329E604,
+                 0x0329E510, 0x02BC5B9A, 0x02BCC2B9, 0x036C2E05):
+        g.replace(addr, lambda gm, arg: 0)
+
+    g.call(0x036A06B0, args=(), ecx=param)
+    assert formats == [0x114023C, 0x114023D], [hex(t) for t in formats]
+
+    # the other bucket: header plus the second line pair
+    formats[:] = []
+    bucket[0] = 0x1A
+    g.call(0x036A06B0, args=(), ecx=param)
+    assert formats == [0x114023C, 0x114023E, 0x114023F], \
+        [hex(t) for t in formats]
+    print("ok 12: the Transfer board's builder formats the cave's "
+          "signing record -- texts 0x114023c+d / 0x114023c+e+f")
+
+
 def main():
     import gc
     test_generator()
@@ -1109,6 +1293,10 @@ def main():
     test_reader_am()
     gc.collect()
     test_reader_general()
+    gc.collect()
+    test_cave_deal()
+    gc.collect()
+    test_reader_deal()
     print("all MLNews tests passed")
 
 

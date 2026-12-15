@@ -2466,8 +2466,8 @@ Read from the DLL's code and strings, not run:
   the levels with `fcn_036720d7`, so vanilla sorts and levels either way). Version 1's
   cave at `0x03fc9b70`–`0x03fc9d85` in `.trace` is free again: `0x03fc9b70`–`0x03fc9da0`
   (560 bytes, after SeasonAwards' cave, before the function at `0x03fc9da0`).
-  `MLNews.lua` takes `0x02597700`–`0x02597be6` (1254 bytes: the 8-byte config --
-  `ENABLE` and `THRESHOLD` -- plus 1246 bytes of cave code in two blocks) in the
+  `MLNews.lua` takes `0x02597700`–`0x02597cc6` (1478 bytes: the 8-byte config --
+  `ENABLE` and `THRESHOLD` -- plus 1470 bytes of cave code in two blocks) in the
   same `.code` run, 0x63 bytes after MLRanking's cave; it rewrites the five bytes
   at `0x03676021`, the `e8 rel32` call that opens `fcn_03676016` (the day-begin
   step that asks events 31 and 45) and targets `fcn_0381c0e5`, into a call to the
@@ -2481,7 +2481,14 @@ Read from the DLL's code and strings, not run:
   second day-begin post, byte-identical pushes, only while no `0x45` record is
   pending -- which the General board's readers (`fcn_036866a1` / `fcn_03686a42`)
   name the live leader from on every render (proven by test_reader_general:
-  texts `0x11601bd` / `0x11601be` reach the feed); then it
+  texts `0x11601bd` / `0x11601be` reach the feed); then it walks the 70 deal
+  records at `mode+0xd06438` and posts the game's own kind-`0x2c` signing record
+  through `fcn_031538bf` with `fcn_03652df0`'s own eight arguments -- pair,
+  kind, buyer, both record constants and the packed date from `fcn_038ae451` --
+  for every deal at step 1/`0x18`/`0x19` whose pair is not the configured user
+  pair, one card per pair (proven by test_reader_deal: the Transfer board's own
+  builder `fcn_036a06b0` formats `0x114023c`+`0x114023d`, or `+0x114023e`/
+  `0x114023f` under the other `mode_random` bucket); then it
   replays that same `fcn_0381c0e5` call, so the day-begin step runs either way).
   The record is read by `fcn_036a91cc` / `fcn_036a8bf7` (InfoNewsCompe), proven by
   test_reader. The same cave's second block is hooked into the After-match entry
