@@ -2504,7 +2504,11 @@ Read from the DLL's code and strings, not run:
   never competitions `0x38/0x39/0x3a/0x67` -- into the channel and replays the
   entry's call, so the game's own After-match builders format the story with the
   game's own texts (proven by test_reader_am: `fcn_036bad39` emits
-  `0x11400e7`/`0xe8`/`0xe9` into the feed).
+  `0x11400e7`/`0xe8`/`0xe9` into the feed). The channel is a small slot list,
+  not one cell: the cave mirrors vanilla's own writer (`fcn_036101d9`) and
+  fills every slot the two-context config (`*(mode_obj+0x34) + 0x53bc0 +
+  ctx*0x520`, `>> 7`, `0xff` = no slot) maps, though every reader in the exe
+  reads slot 0, so the default config collapses to the one cell.
   `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`
