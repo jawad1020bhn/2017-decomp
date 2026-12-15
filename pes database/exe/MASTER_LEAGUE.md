@@ -2260,8 +2260,15 @@ fcn_03662323(deal)                            -- state, years, figures and the d
 ```
 
 The date matching with the club test failing → `complete_transfer(kind 7)` with
-the key `0x24ffae8`. What happens to a contract that ends with no deal behind it:
-not read. On **event 5's** day the same walk clears status bits 4-5 when both are
+the key `0x24ffae8`. The post site is `fcn_03634e91` (day-end chain
+`fcn_0360bf0c → fcn_036365e6 → fcn_03634e91`), and its gate is now read: a
+record block at `mode+0xed3620` (count at `mode+0x5fecdc`) with the pair at
+`+0x2c/+0x30` present, the global `0x24fe734` clear, and a kind-`0x5e` counter
+cycle — `fcn_038278b0(0x5e, &n)`: `n == 0` skips, an incoming count below `n`
+bumps it via `fcn_038281b0`, and only the overflow branch resets the counter to
+0 and re-checks key `0x20feb56` against the looked-up id before posting kind 7
+with `(pair, &0, 0x2629c48, 0x20feb54, 0x24fe770, 0x24fe760, &0)`. What happens
+to a contract that ends with no deal behind it: not read. On **event 5's** day the same walk clears status bits 4-5 when both are
 set, and — when the context team differs from the id at `0x24ffae8` — sets
 bits 6-10 of `+0xb4` to `fcn_0364c9f7(today) + 1` (the years-at-club counter) and
 sends news kind `0x51` with that value for the player matching `+0xe4a528` (or an
@@ -2670,7 +2677,7 @@ carries which club/competition the story names.
 | `0x2f` | `fcn_0364b1b6` | Transfer (`fcn_03697308`) |
 | `0x30`, `0x31` | appearance/training steps `fcn_03626f8d`, `fcn_0362752f`, `fcn_0362299a` | Growth (`fcn_0368e749`, `fcn_0368eb03`) + staff (`fcn_03627a64`) |
 | `0x32`, `0x33` | rumor poster `fcn_03624b9b` | Growth candidate `fcn_0368fac5` (to verify) |
-| `0x34` | deal step `fcn_0388c8e7` (poster caps it at 16) | reader to find |
+| `0x34` | deal step `fcn_0388c8e7` (poster caps it at 16): pair ≠ the configured key at `0x2521194`/`0x2521164`, player record present, then `mode+0xddcf04` picks the confidence threshold (≥ 90 clear, ≥ 75 with ≥ 6 kind-`0x2e` pending when set) | **dormant — no reader exists** (see below) |
 | `0x35` | `fcn_031539af` (poster wrapper, cap 10) — **dead code**: the function has no callers and its address appears nowhere, so vanilla never posts `0x35`; waking it needs the `this` object its arg4 reads | Competition (`fcn_036aa085`) |
 | `0x36` | `fcn_0360bf0c` | Competition (`fcn_036acbc2`) |
 | `0x37` | `fcn_03629107` | Growth (`fcn_03692729`) |
@@ -2680,13 +2687,35 @@ carries which club/competition the story names.
 | `0x3d`, `0x3e` | `fcn_036582ac`, `fcn_0366365b` | readers to find |
 | `0x40`, `0x41`, `0x1d` | contract `fcn_038913b5` (eight calls; `0x1d` seven times) | reader to find |
 | `0x42` | `fcn_036838c8` | staff (candidate) |
-| `0x43` | day begin `fcn_0364b81c` | reader to find |
+| `0x43` | day begin `fcn_0364b81c` (from `fcn_0360a350`): Master League only, day-of-month ≤ 10 (`fcn_038ae7ca(&10)`), once per day (`mode+0xdcb68c` ≠ today), pushed as `0x24fe8e0, &kind, &0, &today, 0x2100844, 0x24fe920, 0x24fe910, &0` | **dormant — no reader exists** (see below) |
 | `0x44`, `0x45` | event 31 / event 45 branches of `fcn_03676016` | General + staff (above) |
 | `0x4d` | staff feed via `fcn_035d5060` | InfoStaffReportML |
 
 The `0x45` armer being `fcn_03676016`'s second event branch matches its reader
 texts (`0x11601bd`/`0x11601be`, the rank-1 walk): the game arms the "leader"
 item on a different event day than the user club's `0x44`.
+
+**Dormant kinds (`0x34`, `0x43`, and `0x27`).** These three were candidates for
+own-club stories; the search for their readers came up empty, and the emptiness
+itself is the finding. Method: every sub-builder of all four board chains was
+enumerated and its scan constant extracted (General `fcn_0368e696`'s fifteen,
+Transfer `fcn_036a7949`'s twenty-eight, the Competition and staff builders, the
+Growth readers `fcn_0368e749`/`fcn_0368eb03`/`fcn_0368fac5`/`fcn_03692729`,
+and the General finalizer `fcn_036c4ddb`), and the whole decompiled C was
+grepped for `== 0x27/0x34/0x43`, `!= …`, and `case 0x…` forms. Not one reader
+formats these kinds: the armers can post the records, but no screen ever reads
+them back, so the stories never appear. `0x27` has no armer evidence either —
+nothing in the news pipeline posts it, so it is likely not a news kind at all.
+Waking `0x34`/`0x43` would need a *reader* hook (a board-builder patch that
+formats an unrecognized kind), which is a different instrument from the cave's
+armer-only pattern — recorded here as the next-level item rather than half-built.
+
+**No rhythm digest.** The plan's Phase 5 asked for a "rhythm digest" story *if
+identified*. It was not: the pipeline's candidates all resolve to something
+else — kind 7 is `complete_transfer` (above), `0x43` is the dormant monthly
+card, and no armer anywhere posts a form/summary record (the Growth board's
+`0x23`/`0x24` are training-focus items read by the growth screens, not news
+digests). The phase closes as not-identified rather than forced.
 
 ### The kind `0x19` recipe (batch A's first mirror)
 
