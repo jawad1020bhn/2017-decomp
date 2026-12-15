@@ -408,10 +408,11 @@ class World(object):
             self.mode + nc.AM_CHANNEL, 2))[0]
 
 
-def golden_record(world):
+def golden_record(world, kind=None):
     """The record vanilla's armer writes, field for field from the poster's
     own code: pointer args dereference the game's constants (read back from
-    the emulator), the locals are the zeros fcn_03676016 sets."""
+    the emulator), the locals are the zeros fcn_03676016 sets. The 0x44
+    and 0x45 posts share every argument, so only the kind differs."""
     g = world.g
 
     def u32(va):
@@ -421,7 +422,8 @@ def golden_record(world):
         return struct.unpack("<H", g.read(va, 2))[0]
 
     rec = bytearray(nc.NEWS_REC)
-    struct.pack_into("<I", rec, 0x00, nc.KIND_RANK)
+    struct.pack_into("<I", rec, 0x00,
+                     nc.KIND_RANK if kind is None else kind)
     struct.pack_into("<I", rec, 0x04, u32(nc.POST_ARG4))
     struct.pack_into("<I", rec, 0x08, u32(nc.POST_ARG4 + 4))
     struct.pack_into("<I", rec, 0x0c, u32(nc.POST_ARG1C))
@@ -477,9 +479,14 @@ def test_cave():
     assert "replay" in world.events, world.events
     kinds = world.read_kinds()
     assert kinds[0] == nc.KIND_RANK, kinds[:3]
-    assert kinds[1:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 1), "one record only"
+    # batch E's leader card arms alongside on any day -- its own test
+    # covers the record, here it must not displace v1's
+    assert kinds[1] == nc.KIND_LEADER, kinds[:3]
+    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2), "two records"
 
-    # 2. Every gate, on its own, stops the arm (table untouched, replay ran).
+    # 2. Every gate, on its own, stops the rank arm (replay ran). The
+    #    leader card has its own gates and may arm here; nothing else
+    #    may change.
     gates = [
         ("disabled", dict(enable=0)),
         ("not ML", dict(ml_kind=0xb)),
@@ -496,7 +503,15 @@ def test_cave():
         w = World(fresh_game(), **kw)
         before = w.read_kinds()
         w.run()
-        assert w.read_kinds() == before, name
+        after = w.read_kinds()
+        # v1's arm stayed stopped: no rank record may appear
+        assert after.count(nc.KIND_RANK) == before.count(nc.KIND_RANK), name
+        # and the only change any of these worlds may show is the
+        # batch-E leader card filling a free slot (its own gates)
+        diff = [(i, b, a) for i, (b, a) in enumerate(zip(before, after))
+                if b != a]
+        assert all(b == nc.KIND_FREE and a == nc.KIND_LEADER
+                   for _, b, a in diff), (name, diff)
         assert "replay" in w.events, (name, w.events)
 
     # 3. The boundary: a gap of exactly THRESHOLD arms.
@@ -541,7 +556,9 @@ def test_cave_story():
     assert got == want, (got.hex(), want.hex())
     kinds = w.read_kinds()
     assert kinds[0] == nc.KIND_STORY, kinds[:3]
-    assert kinds[1:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 1), "one record"
+    # batch E's leader card arms alongside (its own test covers it)
+    assert kinds[1] == nc.KIND_LEADER, kinds[:3]
+    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2), "two records"
     # the reader's own filters: day tag == the day counter the screen
     # passes, subject a real id (never 0xffff)
     assert got[0x18:0x1a] == struct.pack("<H", 500), got[0x18:0x1a].hex()
@@ -585,7 +602,15 @@ def test_cave_story():
         setups[name](w)
         before = w.read_kinds()
         w.run()
-        assert w.read_kinds() == before, name
+        after = w.read_kinds()
+        # the story arm stayed stopped; the only change these worlds may
+        # show is the batch-E leader card filling a free slot
+        assert after.count(nc.KIND_STORY) == before.count(nc.KIND_STORY), \
+            name
+        diff = [(i, b, a) for i, (b, a) in enumerate(zip(before, after))
+                if b != a]
+        assert all(b == nc.KIND_FREE and a == nc.KIND_LEADER
+                   for _, b, a in diff), (name, diff)
 
     # the host path itself: a host club with grade 5 passes
     w = story_world()
@@ -611,7 +636,9 @@ def test_cave_story():
     w.run()
     kinds = w.read_kinds()
     assert kinds[:2] == [nc.KIND_STORY, nc.KIND_STORY], kinds[:3]
-    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2)
+    # batch E's leader card takes the next free slot
+    assert kinds[2] == nc.KIND_LEADER, kinds[:4]
+    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3)
     assert w.read_record(1)[0x20:0x22] == struct.pack("<H", 0x41)
 
     # 4. The story runs where vanilla's armer runs: Master League and
@@ -630,7 +657,9 @@ def test_cave_story():
     w.run()
     kinds = w.read_kinds()
     assert kinds[:2] == [nc.KIND_RANK, nc.KIND_STORY], kinds[:3]
-    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2)
+    # batch E's leader card takes the next free slot
+    assert kinds[2] == nc.KIND_LEADER, kinds[:4]
+    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3)
 
     # 6. ENABLE = false silences the story too.
     w = story_world(enable=0)
@@ -933,6 +962,134 @@ def test_cave_queue():
     print("ok 8: the queue block re-arms the rumor poster only when empty")
 
 
+def test_cave_leader():
+    # batch E: the day-begin block arms the leader card (kind 0x45) with
+    # fcn_03676016's own second post -- byte for byte the same arguments
+    # as the 0x44 post, only the kind local differs -- and only while the
+    # record is missing: the readers treat it as a trigger and name the
+    # live leader from mode state on every render, so one arm is enough.
+    w = story_world()
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    kinds = w.read_kinds()
+    assert kinds.count(nc.KIND_LEADER) == 1, kinds[:4]
+    slot = kinds.index(nc.KIND_LEADER)
+    got = w.read_record(slot)
+    want = golden_record(w, kind=nc.KIND_LEADER)
+    assert got == want, (got.hex(), want.hex())
+    assert kinds.count(nc.KIND_STORY) == 1, "the story still arms"
+
+    # a second run finds the record pending and writes nothing
+    w.run()
+    kinds = w.read_kinds()
+    assert kinds.count(nc.KIND_LEADER) == 1, "one leader record"
+    assert kinds.count(nc.KIND_STORY) == 1, "one story record"
+
+    # ENABLE = 0: no leader record
+    w2 = story_world(enable=0)
+    w2.add_comp(0x40)
+    w2.add_fixture(0x40)
+    w2.run()
+    assert w2.read_kinds().count(nc.KIND_LEADER) == 0, "disabled"
+
+    # the Python reference agrees on every case
+    assert nc.should_arm_leader(1, False) is True
+    assert nc.should_arm_leader(1, True) is False
+    assert nc.should_arm_leader(0, False) is False
+    assert nc.should_arm_leader(0, True) is False
+    print("ok 9: the leader card arms once with vanilla's own pushes and "
+          "never twice")
+
+
+def test_reader_general():
+    """The General board's own readers against the cave's records.
+
+    fcn_03685f6c formats the ranking card from the kind-0x44 record
+    (header 0x11601bb, then the improved line 0x11401c4/c5 -- place 7
+    against the stored reference 12), and fcn_036866a1 / fcn_03686a42
+    format the leader card from the kind-0x45 record the batch-E block
+    posts (0x11601bd and 0x11601be + 0x11401cc/cd). These three
+    builders alone put four cards on the daily feed; the state builders
+    and the match-in-focus card add the rest.
+    """
+    w = story_world(day=(2026, 3, 1))          # first of the month: the
+    w.add_comp(0x40)                           # rank block arms as well
+    w.add_fixture(0x40)
+    w.run()
+    kinds = w.read_kinds()
+    assert nc.KIND_RANK in kinds, kinds[:4]
+    assert nc.KIND_LEADER in kinds, kinds[:4]
+
+    g = w.g
+    mode = w.mode
+    place = w.ids.index(w.user_id) + 1
+
+    # the screen's parameter block: table start, table end, today's day
+    param = g.alloc(size=0x40)
+    start = mode + nc.OFF_NEWS
+    g.write(param + 0x10, struct.pack("<I", start))
+    g.write(param + 0x14, struct.pack("<I", start + nc.NEWS_SLOTS * nc.NEWS_REC))
+    g.write(param + 0x20, struct.pack("<I", 500))
+
+    formats, posts = [], []
+
+    def capture_text(gm, arg):
+        formats.append(arg(1))
+        return 0
+
+    g.replace(nc.FCN_REPLAY, lambda gm, arg: mode_obj_block(g, mode))
+    g.replace(0x03676372,
+              lambda gm, arg: (gm.write(arg(0), struct.pack("<I", w.user_id)),
+                               arg(0))[1])
+    g.replace(0x03138333, lambda gm, arg: place)      # the ranking query
+    g.replace(0x031383C1, lambda gm, arg: 1)          # the id is valid
+    g.replace(0x03822969, lambda gm, arg: w.club_rec)
+
+    def id_pair(gm, arg):
+        gm.write(arg(0), struct.pack("<II", 0x1234, 0))
+        return arg(0)
+
+    g.replace(0x02B15B9E, id_pair)                    # leader != user club
+    g.replace(0x033A3637, capture_text)
+
+    def post_70(gm, arg):
+        posts.append(0x035D5070)
+        return 0
+
+    def post_a0(gm, arg):
+        posts.append(0x035D50A0)
+        return 0
+
+    g.replace(0x035D5070, post_70)
+    g.replace(0x035D50A0, post_a0)
+    for addr in (0x02BCC1C9, 0x03554793, 0x038E6C48, 0x0329E604,
+                 0x0329E510, 0x02BC5B9A, 0x02BCC2B9):
+        g.replace(addr, lambda gm, arg: 0)
+
+    # the ranking reader: header + the improved line, two feed posts
+    g.call(0x03685F6C, args=(), ecx=param)
+    assert formats == [0x11601BB, 0x11401C4, 0x11401C5], \
+        [hex(x) for x in formats]
+    assert posts == [0x035D5070, 0x035D50A0], [hex(x) for x in posts]
+
+    # the first leader reader: one card naming the live leader
+    formats, posts = [], []
+    g.call(0x036866A1, args=(), ecx=param)
+    assert formats == [0x11601BD], [hex(x) for x in formats]
+    assert posts == [0x035D5070], [hex(x) for x in posts]
+
+    # the second leader reader: two more cards from the same record
+    formats, posts = [], []
+    g.call(0x03686A42, args=(), ecx=param)
+    assert formats == [0x11601BE, 0x11401CC, 0x11401CD], \
+        [hex(x) for x in formats]
+    assert posts == [0x035D5070, 0x035D50A0], [hex(x) for x in posts]
+
+    print("ok 10: the General board's own builders format the cave's "
+          "records -- four cards from two records")
+
+
 def main():
     import gc
     test_generator()
@@ -945,9 +1102,13 @@ def main():
     gc.collect()
     test_cave_queue()
     gc.collect()
+    test_cave_leader()
+    gc.collect()
     test_reader()
     gc.collect()
     test_reader_am()
+    gc.collect()
+    test_reader_general()
     print("all MLNews tests passed")
 
 
