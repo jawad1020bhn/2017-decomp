@@ -93,7 +93,14 @@ that screen builds its news: if the channel is still empty, it scans the
 fixture pool for yesterday's finished result (round bit 14 set) that is
 not one of the user's own games and not competitions `0x38/0x39/0x3a/
 0x67`, writes that fixture's own number into the channel, and replays
-the entry's call. The entry then continues exactly as vanilla and its
+the entry's call. The channel is a small slot list, not one cell: the
+vanilla writer (`fcn_036101d9`) loops the two screen contexts and
+writes the id to slot `*(u32*)(*(mode_obj+0x34) + 0x53bc0 + ctx*0x520)
+>> 7` (low byte, `0xff` = that context has no slot), and the cave
+mirrors that loop exactly -- every reader in the exe reads slot 0, so
+the default config (both fields zero) collapses to slot 0 and the
+upgrade only changes setups whose config maps a context elsewhere. The
+entry then continues exactly as vanilla and its
 own builders -- `fcn_036bad39` and the rest -- format the story with
 the game's own texts (proven: the builder emits `0x11400e7`/`0xe8`/
 `0xe9` into the feed). The write lives as long as vanilla's own match
@@ -211,6 +218,12 @@ MODE_KIND_BL = 0x0D           # fcn_038093f1: 0xd = Business League
 # writes the user's match. The cave fills it with yesterday's world match
 # when nothing else claims it, and the game's own builders do the rest.
 AM_CHANNEL = 0xDD0600         # u16 slot0 = the match id the builders read
+# batch B v2: vanilla's writer (fcn_036101d9) fills the channel as a
+# two-context slot list -- for ctx in {0,1} the slot is the low byte of
+# *(u32*)(*(mode_obj+0x34) + SLOT_CFG + ctx*SLOT_STRIDE) >> 7, 0xff =
+# that context has no slot; every reader in the exe reads slot0 only.
+SLOT_CFG = 0x53BC0           # ctx0's config field, from *(mode_obj+0x34)
+SLOT_STRIDE = 0x520           # one context's step (the object's stride)
 FX_OWN = 0x00                 # fixture word: its own number (the id space)
 FX_COMP = 0x04                # fixture word: competition id
 FX_ROUND = 0x06               # fixture word: round, bit 14 = has been played
@@ -844,7 +857,23 @@ am_loop__:
     movzx ecx, word ptr [eax + 0x{FX_AWAY:X}]
     cmp ecx, edi
     je am_next__
-    mov [esi + 0x{AM_CHANNEL:X}], dx
+    mov eax, [0x{MODE_OBJ:X}]
+    mov edi, [eax + 0x34]
+    xor ebx, ebx
+am_slot_loop__:
+    mov eax, ebx
+    imul eax, 0x{SLOT_STRIDE:X}
+    add eax, 0x{SLOT_CFG:X}
+    mov eax, [edi + eax]
+    shr eax, 7
+    cmp al, 0xff
+    je am_slot_next__
+    movzx ecx, al
+    mov [esi + ecx*2 + 0x{AM_CHANNEL:X}], dx
+am_slot_next__:
+    inc ebx
+    cmp ebx, 2
+    jb am_slot_loop__
     jmp am_leave__
 am_next__:
     inc ebx
@@ -865,7 +894,8 @@ def _asm_am():
         CAVE=CAVE, OFF_ENABLE=OFF_ENABLE, MODE_OBJ=MODE_OBJ,
         OFF_MODE_DATA=OFF_MODE_DATA, FCN_TODAY=FCN_TODAY, KEY_USER=KEY_USER,
         FCN_LOOKUP=FCN_LOOKUP, FCN_REPLAY=FCN_REPLAY,
-        AM_CHANNEL=AM_CHANNEL, FIXTURES=FIXTURES, FIXTURE_REC=FIXTURE_REC,
+        AM_CHANNEL=AM_CHANNEL, SLOT_CFG=SLOT_CFG, SLOT_STRIDE=SLOT_STRIDE,
+        FIXTURES=FIXTURES, FIXTURE_REC=FIXTURE_REC,
         OFF_FIXTURES=OFF_FIXTURES, FX_OWN=FX_OWN, FX_COMP=FX_COMP,
         FX_ROUND=FX_ROUND, FX_DATE=FX_DATE, FX_HOME=FX_HOME, FX_AWAY=FX_AWAY,
         PLAYED_BIT=PLAYED_BIT)

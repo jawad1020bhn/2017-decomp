@@ -2790,7 +2790,13 @@ hooked call each):
   never one of the user's own fixtures, never the four excluded
   competitions — into the channel and replays the call, and the game's
   own builders format it (test proof: `fcn_036bad39` emits
-  `0x11400e7`/`0xe8`/`0xe9` into the feed). The write lives exactly as
+  `0x11400e7`/`0xe8`/`0xe9` into the feed). The channel is a small
+  slot list, not one cell: vanilla's writer (`fcn_036101d9`) loops two
+  screen contexts and writes the id to slot
+  `*(u32*)(*(mode_obj+0x34) + 0x53bc0 + ctx*0x520) >> 7` (low byte,
+  `0xff` = that context has no slot); the cave mirrors that loop
+  exactly, though every reader in the exe reads slot 0, so the default
+  config collapses to the one cell. The write lives exactly as
   long as vanilla's own: the next day-begin clear or day-end overwrite.
 * **The rumor queue (batch D).** The rumor poster `fcn_03624b9b`
   appends to the entry queue at `mode+0xd5f9f4` only while bit 0 of

@@ -279,6 +279,14 @@ class World(object):
         self.mode = g.alloc(size=0xF50000)
         self.club_rec = g.alloc(size=0x100)
         g.write(self.mode_obj + MODE_OFF, struct.pack("<I", self.mode))
+        # batch B v2: vanilla's channel writer reads the slot config from
+        # *(mode_obj + 0x34) + 0x53bc0 + ctx*0x520 (>>7 = the slot);
+        # zeroed fields map both contexts to slot0 like the game's default
+        self.slot_cfg = g.alloc(size=0x54100)
+        g.write(self.mode_obj + 0x34, struct.pack("<I", self.slot_cfg))
+        g.write(self.slot_cfg + nc.SLOT_CFG, struct.pack("<I", 0))
+        g.write(self.slot_cfg + nc.SLOT_CFG + nc.SLOT_STRIDE,
+                struct.pack("<I", 0))
         g.write(MODE_OBJ, struct.pack("<I", 0 if mode_null else self.mode_obj))
         self.ids = [1000 + i for i in range(self.count)]
         rows = bytearray(self.count * ROW)
@@ -856,6 +864,19 @@ def test_cave_am():
             assert ref == want_ref, "%s: reference %#x != expected %#x" % (
                 name, ref, want_ref)
         print("   am: %s" % name)
+
+    # batch B v2: the writer fills every slot the config maps, the way
+    # fcn_036101d9 does -- ctx0 -> slot1, ctx1 disabled: slot1 only
+    w = world()
+    w.add_fixture(100, date=YDAY, own=7, home=2000, away=3000, played=True)
+    w.g.write(w.slot_cfg + nc.SLOT_CFG, struct.pack("<I", 0x80))
+    w.g.write(w.slot_cfg + nc.SLOT_CFG + nc.SLOT_STRIDE,
+              struct.pack("<I", 0xFF << 7))
+    w.run_am()
+    slot0 = w.channel()
+    slot1 = struct.unpack("<H", w.g.read(w.mode + nc.AM_CHANNEL + 2, 2))[0]
+    assert (slot0, slot1) == (0xFFFF, 7), (hex(slot0), hex(slot1))
+    print("   am: the channel fills every configured slot (v2)")
 
     # the replay happened: the entry must continue with fcn_0381c0e5's result
     w = world()
