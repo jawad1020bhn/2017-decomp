@@ -62,6 +62,28 @@ quiet; once it is gone and the gap still qualifies, the next first-of-month
 arms again. THRESHOLD = 0 arms every first-of-month (a gap can never be
 below zero); 3 needs a three-place gap.
 
+The second story, kind 0x19 (batch A). The Competition board's builders
+(`fcn_036a91cc`, `fcn_036a8bf7`) read one more kind: `0x19`, the item
+"a competition's decisive fixture is still ahead". Its vanilla armer is
+`fcn_0360a350`, the day-begin master; the cave mirrors that armer's own
+post -- the byte-identical eight pushes at `0x0360ac35` (id pair
+`0x24fba78`, kind, the day counter at `mode+0xc2cbb0`, today, the
+competition id as subject, the globals `0x24fbab8` / `0x24fbaa8`, a zero)
+-- under the same record-quality gates (never competitions `0x38/0x39/
+0x3a/0x67`, the host club's record grade 5 when a host is named,
+`fcn_038a7cf9`, the competition's flag at `+0x208` = 1) but without
+vanilla's rare trigger `fcn_03877938(...) == 2`, so it can arm any day;
+and the same dedup vanilla performs itself: no second `0x19` record for a
+competition that already has one (kind + subject at `+0x20`, the table
+scanned directly). The condition is vanilla's own fixture scan: a fixture
+of this competition whose `round & 0xfff` is `0x35` and whose packed date
+(year u16, month u8, day u8 -- compared chronologically) lies after
+today. One record per competition for as long as the game holds it; the
+day tag at `+0x18` is today, so the item shows the day it arms and goes
+quiet after, exactly like vanilla's. The block runs in Master League and
+Business League alike (vanilla's armer has no mode gate either) and is
+independent of the ranking block's first-of-month gate.
+
 Sider Lua constraints: one file, one `init`, only `log`, `memory`, string /
 table / math functions; no pcall, no ffi, no bit, no require. The module
 writes ENABLE/THRESHOLD settings into the image each run and installs one
@@ -110,6 +132,22 @@ NEWS_REC = 0x24               # bytes per record
 NEWS_SLOTS = 200              # fixed slot count
 KIND_FREE = 0xFF              # a slot with any other kind is taken
 KIND_RANK = 0x44              # the ranking item's kind
+KIND_STORY = 0x19             # the Competition board's decisive-fixture item
+
+# batch A: the competition records and the fixture pool the game's own
+# kind-0x19 armer (fcn_0360a350) walks, all inside the mode data
+OFF_COMP = 0x552E80           # competition records, stride COMP_REC
+COMP_REC = 0x224              # bytes per competition record
+OFF_COMP_COUNT = 0x5FECE8     # how many competition slots are live
+OFF_COMP_ALT = 0x5FE840       # the record the walk uses past index 299
+OFF_FIXTURES = 0x6F154C       # the fixture pool, stride FIXTURE_REC
+FIXTURE_REC = 0x24C           # bytes per fixture
+FIXTURES = 9000               # the pool the armer scans
+ROUND_DECISIVE = 0x35         # (fixture round u16 & 0xfff): the decisive one
+HOST_OFF = 0x4E               # competition word: its host club (0xffff = none)
+FLAG_OFF = 0x208              # competition dword: 1 = in the story window
+EXCLUDED = (0x38, 0x39, 0x3A, 0x67)   # competitions vanilla never names
+HOST_GRADE = 5                # the host club record's +0x5c when it counts
 
 EVENT31 = 0x1F                # the event the vanilla armer asks
 KEY_USER = 0x21017C6          # the key fcn_0381e2eb resolves to the user club
@@ -121,6 +159,12 @@ POST_ARG14 = 0x21017C4        # record +0x14
 POST_ARG18 = 0x24FEED4        # record +0x18 (u16) and +0x1c (u32 at +4)
 POST_ARG1C = 0x24FEEC4        # record +0x20 (masked 0x3fff)
 
+# batch A: the kind-0x19 armer's own pushes, from fcn_0360a350's post at
+# 0x0360ac35 (id pair, kind, day, today, subject, two globals, zero)
+POST_A_ARG4 = 0x24FBA78       # record +4/+8
+POST_A_ARG18 = 0x24FBAB8      # record +0x10 (u16) / +0x14 (u32 at +4)
+POST_A_ARG1C = 0x24FBAA8      # record +0xc (the poster's read-modify-write)
+
 FCN_MODEINFO = 0x03808865     # cdecl, no args, returns the mode-kind object
 FCN_MODEKIND = 0x038093F1     # ecx = that object, returns the kind in eax
 FCN_TODAY = 0x038AE451        # cdecl, packed date u16 year, u8 month, u8 day
@@ -129,12 +173,24 @@ FCN_LOOKUP = 0x0381E2EB       # stdcall (&out, key, &flag), ecx = mode data
 FCN_CLUB_RANK = 0x03138333    # stdcall (&club), ecx = the ranking rows
 FCN_HAS_KIND = 0x0313844F     # stdcall (&kind), ecx = mode + 0xdddef0
 FCN_POST = 0x031538BF         # stdcall (8 args), ecx = mode + 0xdddef0
+FCN_COMP_VALID = 0x038A7CF9   # cdecl1 (comp id), al = the competition counts
+FCN_CLUB_REC = 0x03822AB9     # stdcall1 (id), eax = the record (ret 4)
+FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
 
 # ------------------------------------------------------------------ asm ----
 # cdecl, entered with the game's return address on the stack (the patched
 # `call` at the site jumps here). It pushes everything it uses; the last
 # two instructions replay the site's own call and return into
 # fcn_03676016, so eax carries fcn_0381c0e5's result like vanilla.
+#
+# Two independent stories share this cave:
+#   * the ranking item (0x44), gated on Master League and the first of
+#     the month -- v1, unchanged in its pushes;
+#   * the decisive-fixture item (0x19) for the Competition board, gated
+#     on the competition's own state only, so it can arm any day, in any
+#     mode, exactly the way fcn_0360a350 does.
+# Scratch is one 0x60 block: [ebp+0..0x2f] is the ranking block's region
+# (today's packed date lives at [ebp+0]), [ebp+0x30..] the story block's.
 ASM = """
     pushad
     cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
@@ -145,66 +201,67 @@ ASM = """
     mov esi, [eax + 0x{OFF_MODE_DATA:X}]
     test esi, esi
     je replay__
+    sub esp, 0x60
+    mov ebp, esp
+    lea eax, [ebp]
+    push eax
+    call 0x{FCN_TODAY:X}
+    add esp, 4
     call 0x{FCN_MODEINFO:X}
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
     cmp eax, 0x{MODE_KIND_ML:X}
-    jne replay__
-    sub esp, 0x30
-    lea eax, [esp]
-    push eax
-    call 0x{FCN_TODAY:X}
-    add esp, 4
-    cmp byte ptr [esp + 3], 1
-    jne leave__
-    mov dword ptr [esp + 0x10], 0x{EVENT31:X}
+    jne after_rank__
+    cmp byte ptr [ebp + 3], 1
+    jne after_rank__
+    mov dword ptr [ebp + 0x10], 0x{EVENT31:X}
     movzx eax, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
-    mov dword ptr [esp + 0x14], eax
-    lea edi, [esp + 0x14]
-    lea ebx, [esp + 0x10]
+    mov dword ptr [ebp + 0x14], eax
+    lea edi, [ebp + 0x14]
+    lea ebx, [ebp + 0x10]
     push edi
     push ebx
     call 0x{FCN_EVENT_ON_DAY:X}
     add esp, 8
     test al, al
-    jnz leave__
-    mov dword ptr [esp + 0x18], 0
-    lea edi, [esp + 0x1c]
-    lea ebx, [esp + 0x18]
+    jnz after_rank__
+    mov dword ptr [ebp + 0x18], 0
+    lea edi, [ebp + 0x1c]
+    lea ebx, [ebp + 0x18]
     push ebx
     push 0x{KEY_USER:X}
     push edi
     mov ecx, esi
     call 0x{FCN_LOOKUP:X}
-    lea edi, [esp + 0x1c]
+    lea edi, [ebp + 0x1c]
     push edi
     lea ecx, [esi + 0x{OFF_ROWS:X}]
     call 0x{FCN_CLUB_RANK:X}
     test eax, eax
-    jle leave__
+    jle after_rank__
     cmp eax, 0x28a
-    ja leave__
+    ja after_rank__
     mov ecx, [esi + 0x{OFF_REF:X}]
     test ecx, ecx
-    je leave__
+    je after_rank__
     sub eax, ecx
     jns gap_pos__
     neg eax
 gap_pos__:
     cmp eax, dword ptr [0x{CAVE:X} + 0x{OFF_THRESHOLD:X}]
-    jl leave__
-    mov dword ptr [esp + 0x10], 0x{KIND_RANK:X}
-    lea edi, [esp + 0x10]
+    jl after_rank__
+    mov dword ptr [ebp + 0x10], 0x{KIND_RANK:X}
+    lea edi, [ebp + 0x10]
     push edi
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_HAS_KIND:X}
     test eax, eax
-    jnz leave__
-    mov dword ptr [esp + 0x14], 0
-    mov dword ptr [esp + 0x18], 0
-    lea eax, [esp + 0x18]
-    lea ebx, [esp + 0x14]
-    lea ecx, [esp + 0x10]
+    jnz after_rank__
+    mov dword ptr [ebp + 0x14], 0
+    mov dword ptr [ebp + 0x18], 0
+    lea eax, [ebp + 0x18]
+    lea ebx, [ebp + 0x14]
+    lea ecx, [ebp + 0x10]
     push eax
     push 0x{POST_ARG1C:X}
     push 0x{POST_ARG18:X}
@@ -215,8 +272,143 @@ gap_pos__:
     push 0x{POST_ARG4:X}
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
+after_rank__:
+    xor ebx, ebx
+comp_loop__:
+    cmp ebx, dword ptr [esi + 0x{OFF_COMP_COUNT:X}]
+    jge leave__
+    cmp ebx, 0x12c
+    jle rec_normal__
+    lea edi, [esi + 0x{OFF_COMP_ALT:X}]
+    jmp rec_ready__
+rec_normal__:
+    imul eax, ebx, 0x{COMP_REC:X}
+    lea edi, [esi + 0x{OFF_COMP:X}]
+    add edi, eax
+rec_ready__:
+    movzx eax, word ptr [edi]
+    cmp ax, 0x38
+    je comp_next__
+    cmp ax, 0x39
+    je comp_next__
+    cmp ax, 0x3a
+    je comp_next__
+    cmp ax, 0x67
+    je comp_next__
+    movzx ecx, word ptr [edi + 0x4e]
+    cmp cx, 0xffff
+    je host_ok__
+    push ecx
+    call 0x{FCN_CLUB_REC:X}
+    test eax, eax
+    jz comp_next__
+    cmp word ptr [eax + 0x5c], 5
+    jne comp_next__
+host_ok__:
+    movzx eax, word ptr [edi]
+    push eax
+    call 0x{FCN_COMP_VALID:X}
+    add esp, 4
+    test al, al
+    jz comp_next__
+    cmp dword ptr [edi + 0x208], 1
+    jne comp_next__
+    movzx edx, word ptr [edi]
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    xor ecx, ecx
+dedup_loop__:
+    cmp ecx, 0x{NEWS_SLOTS:X}
+    jge dedup_done__
+    cmp dword ptr [eax], 0x{KIND_STORY:X}
+    jne dedup_adv__
+    cmp word ptr [eax + 0x20], dx
+    je comp_next__
+dedup_adv__:
+    add eax, 0x{NEWS_REC:X}
+    inc ecx
+    jmp dedup_loop__
+dedup_done__:
+    mov dword ptr [ebp + 0x34], 0
+fixture_loop__:
+    mov eax, dword ptr [ebp + 0x34]
+    cmp eax, 0x{FIXTURES:X}
+    jge comp_next__
+    imul ecx, eax, 0x{FIXTURE_REC:X}
+    lea edx, [esi + 0x{OFF_FIXTURES:X}]
+    add edx, ecx
+    movzx eax, word ptr [edx + 6]
+    and eax, 0xfff
+    cmp eax, 0x{ROUND_DECISIVE:X}
+    jne fixture_next__
+    movzx eax, word ptr [edx + 4]
+    mov dword ptr [ebp + 0x30], eax
+    lea eax, [ebp + 0x30]
+    push eax
+    call 0x{FCN_NORM_ID:X}
+    add esp, 4
+    mov dword ptr [ebp + 0x54], eax
+    movzx ecx, word ptr [edi]
+    mov dword ptr [ebp + 0x38], ecx
+    lea eax, [ebp + 0x38]
+    push eax
+    call 0x{FCN_NORM_ID:X}
+    add esp, 4
+    cmp eax, dword ptr [ebp + 0x54]
+    jne fixture_next__
+    mov eax, dword ptr [ebp + 0x34]
+    imul ecx, eax, 0x{FIXTURE_REC:X}
+    lea edx, [esi + 0x{OFF_FIXTURES:X}]
+    add edx, ecx
+    mov eax, dword ptr [edx + 8]
+    mov ecx, eax
+    and eax, 0xffff
+    shl eax, 0x10
+    shr ecx, 0x10
+    ror cx, 0x8
+    and ecx, 0xffff
+    or eax, ecx
+    mov ecx, dword ptr [ebp]
+    mov edx, ecx
+    and ecx, 0xffff
+    shl ecx, 0x10
+    shr edx, 0x10
+    ror dx, 0x8
+    and edx, 0xffff
+    or ecx, edx
+    cmp eax, ecx
+    jbe fixture_next__
+    jmp post_19__
+fixture_next__:
+    add dword ptr [ebp + 0x34], 1
+    jmp fixture_loop__
+post_19__:
+    movzx eax, word ptr [edi]
+    mov dword ptr [ebp + 0x48], eax
+    movzx ecx, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
+    mov dword ptr [ebp + 0x40], ecx
+    mov dword ptr [ebp + 0x44], 0
+    mov dword ptr [ebp + 0x3c], 0x{KIND_STORY:X}
+    lea eax, [ebp + 0x44]
+    push eax
+    push 0x{POST_A_ARG1C:X}
+    push 0x{POST_A_ARG18:X}
+    lea eax, [ebp + 0x48]
+    push eax
+    lea eax, [ebp]
+    push eax
+    lea eax, [ebp + 0x40]
+    push eax
+    lea eax, [ebp + 0x3c]
+    push eax
+    push 0x{POST_A_ARG4:X}
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
+    jmp comp_next__
+comp_next__:
+    inc ebx
+    jmp comp_loop__
 leave__:
-    add esp, 0x30
+    add esp, 0x60
 replay__:
     popad
     call 0x{FCN_REPLAY:X}
@@ -238,7 +430,15 @@ def _asm():
         POST_ARG18=POST_ARG18, POST_ARG1C=POST_ARG1C,
         FCN_LOOKUP=FCN_LOOKUP, FCN_CLUB_RANK=FCN_CLUB_RANK,
         FCN_HAS_KIND=FCN_HAS_KIND, FCN_POST=FCN_POST,
-        FCN_REPLAY=FCN_REPLAY)
+        FCN_REPLAY=FCN_REPLAY,
+        KIND_STORY=KIND_STORY, OFF_COMP=OFF_COMP, COMP_REC=COMP_REC,
+        OFF_COMP_COUNT=OFF_COMP_COUNT, OFF_COMP_ALT=OFF_COMP_ALT,
+        OFF_FIXTURES=OFF_FIXTURES, FIXTURE_REC=FIXTURE_REC,
+        FIXTURES=FIXTURES, ROUND_DECISIVE=ROUND_DECISIVE,
+        OFF_NEWS=OFF_NEWS, NEWS_REC=NEWS_REC, NEWS_SLOTS=NEWS_SLOTS,
+        POST_A_ARG4=POST_A_ARG4, POST_A_ARG18=POST_A_ARG18,
+        POST_A_ARG1C=POST_A_ARG1C, FCN_COMP_VALID=FCN_COMP_VALID,
+        FCN_CLUB_REC=FCN_CLUB_REC, FCN_NORM_ID=FCN_NORM_ID)
 
 
 def assemble(text=None):
@@ -279,6 +479,34 @@ def should_arm(enable, ml_kind, day_of_month, event31_fires, place, ref,
     if has_kind:
         return False
     return True
+
+
+def should_arm_story(enable, comp_id, host_grade, valid, flag, already_armed,
+                     fixtures, today):
+    """The batch-A decision, in Python: True -> post the kind-0x19 record.
+
+    `fixtures` is the list of (comp_id, round, packed_date) this
+    competition owns; the cave scans the whole pool instead, but the
+    gates are the same ones fcn_0360a350 applies: the competition is
+    never one of the four vanilla leaves unnamed, its host club (if any)
+    has grade 5, the competition counts, its flag is 1, no 0x19 record
+    for this subject is pending, and at least one decisive fixture of
+    this competition still lies after today.
+    """
+    if not enable:
+        return False
+    if comp_id in EXCLUDED:
+        return False
+    if host_grade is not None and host_grade != HOST_GRADE:
+        return False
+    if not valid:
+        return False
+    if flag != 1:
+        return False
+    if already_armed:
+        return False
+    return any(c == comp_id and rnd == ROUND_DECISIVE and date > today
+               for c, rnd, date in fixtures)
 
 
 # ------------------------------------------------------------------ build --

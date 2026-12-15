@@ -211,8 +211,18 @@ class World(object):
         self.event31 = event31
         self.events = []
         self.count = 12
+        self.comp_n = 0
+        self.fix_n = 0
+        self.comp_valid = 1
+        self.club_grade = nc.HOST_GRADE
+        self.formats = []
+        self.feed = []
         self.mode_obj = g.alloc(size=0x40)
+        # v1's size: the cave scans all 9000 fixtures, but reads past this
+        # block land in the emulator's mapped heap (zeros -> no match), and
+        # the test fixtures themselves sit inside the block
         self.mode = g.alloc(size=0xF50000)
+        self.club_rec = g.alloc(size=0x100)
         g.write(self.mode_obj + MODE_OFF, struct.pack("<I", self.mode))
         g.write(MODE_OBJ, struct.pack("<I", 0 if mode_null else self.mode_obj))
         self.ids = [1000 + i for i in range(self.count)]
@@ -248,6 +258,29 @@ class World(object):
             out.append(struct.unpack("<I", self.g.read(off, 4))[0])
         return out
 
+    def add_comp(self, cid, host=0xFFFF, flag=1):
+        """A competition record the way the mode data holds one."""
+        off = (self.mode + nc.OFF_COMP + self.comp_n * nc.COMP_REC)
+        self.g.write(off, struct.pack("<H", cid))
+        self.g.write(off + nc.HOST_OFF, struct.pack("<H", host))
+        self.g.write(off + nc.FLAG_OFF, struct.pack("<I", flag))
+        self.comp_n += 1
+        self.g.write(self.mode + nc.OFF_COMP_COUNT,
+                     struct.pack("<I", self.comp_n))
+
+    def add_fixture(self, cid, rnd=nc.ROUND_DECISIVE, date=(2026, 4, 1)):
+        """A fixture: comp id at +4, round at +6, packed date at +8."""
+        off = self.mode + nc.OFF_FIXTURES + self.fix_n * nc.FIXTURE_REC
+        self.g.write(off + 4, struct.pack("<H", cid))
+        self.g.write(off + 6, struct.pack("<H", rnd))
+        self.g.write(off + 8, struct.pack("<HBB", *date))
+        self.fix_n += 1
+
+    def seed_record(self, slot, kind, subject):
+        off = self.mode + nc.OFF_NEWS + slot * nc.NEWS_REC
+        self.g.write(off, struct.pack("<I", kind))
+        self.g.write(off + 0x20, struct.pack("<H", subject))
+
     def stubs(self):
         g = self.g
         g.replace(0x03808865, lambda gm, arg: 0x1000)
@@ -275,6 +308,19 @@ class World(object):
             return 0
 
         g.replace(nc.FCN_LOOKUP, lookup)
+
+        # batch A's helpers: the competition counts, the host club's grade
+        # and the id normalizer fcn_0385662c (identity in these tests --
+        # the fixture's comp id and the record's comp id are written equal)
+        g.replace(nc.FCN_COMP_VALID, lambda gm, arg: self.comp_valid)
+
+        def club_rec(gm, arg):
+            gm.write(self.club_rec + 0x5C, struct.pack("<h", self.club_grade))
+            return self.club_rec
+
+        g.replace(nc.FCN_CLUB_REC, club_rec)
+        g.replace(nc.FCN_NORM_ID,
+                  lambda gm, arg: struct.unpack("<H", gm.read(arg(0), 2))[0])
         # fcn_0381c0e5 (the replayed site call), fcn_03138333 (club_rank),
         # fcn_0313844f (has-kind) and fcn_031538bf (the poster) run for real
 
@@ -310,6 +356,38 @@ def golden_record(world):
     struct.pack_into("<H", rec, 0x1a, 0)          # arg20 local: zero
     struct.pack_into("<I", rec, 0x1c, u32(nc.POST_ARG10))
     struct.pack_into("<H", rec, 0x20, u16(nc.POST_ARG14))
+    return rec
+
+
+def golden_story_record(world, subject, day=None, today=None):
+    """The kind-0x19 record fcn_0360a350 writes, field for field from its
+    own post at 0x0360ac35: the id pair and globals dereferenced from the
+    emulator, the day from the career counter, the subject from the
+    competition, +0x1c the packed today the cave holds at [ebp+0]."""
+    g = world.g
+
+    def u32(va):
+        return struct.unpack("<I", g.read(va, 4))[0]
+
+    def u16(va):
+        return struct.unpack("<H", g.read(va, 2))[0]
+
+    if day is None:
+        day = struct.unpack("<H", g.read(world.mode + nc.OFF_EVENT_DAY, 2))[0]
+    if today is None:
+        today = struct.pack("<HBB", *world.day)
+
+    rec = bytearray(nc.NEWS_REC)
+    struct.pack_into("<I", rec, 0x00, nc.KIND_STORY)
+    struct.pack_into("<I", rec, 0x04, u32(nc.POST_A_ARG4))
+    struct.pack_into("<I", rec, 0x08, u32(nc.POST_A_ARG4 + 4))
+    struct.pack_into("<I", rec, 0x0c, u32(nc.POST_A_ARG1C))
+    struct.pack_into("<H", rec, 0x10, u16(nc.POST_A_ARG18))
+    struct.pack_into("<I", rec, 0x14, u32(nc.POST_A_ARG18 + 4))
+    struct.pack_into("<H", rec, 0x18, day)        # arg_ch: the day counter
+    struct.pack_into("<H", rec, 0x1a, 0)          # arg20 local: zero
+    struct.pack_into("<I", rec, 0x1c, struct.unpack("<I", today)[0])
+    struct.pack_into("<H", rec, 0x20, subject)    # arg14: the competition
     return rec
 
 
@@ -366,10 +444,217 @@ def test_cave():
           "and every path replays the site call")
 
 
+def story_world(**kw):
+    """A world with one flagged competition owning one future decisive
+    fixture; the day is the second of the month so the ranking block
+    stays quiet and only the story can post."""
+    kw.setdefault("day", (2026, 3, 2))
+    w = World(fresh_game(), **kw)
+    return w
+
+
+def test_cave_story():
+    # 1. The arm: a competition with a future round-0x35 fixture -> the
+    #    kind-0x19 record, byte for byte fcn_0360a350's recipe, on a day
+    #    that is not the first of the month (the story arms daily).
+    w = story_world()
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    want = golden_story_record(w, subject=0x40)
+    got = w.read_record(0)
+    assert got == want, (got.hex(), want.hex())
+    kinds = w.read_kinds()
+    assert kinds[0] == nc.KIND_STORY, kinds[:3]
+    assert kinds[1:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 1), "one record"
+    # the reader's own filters: day tag == the day counter the screen
+    # passes, subject a real id (never 0xffff)
+    assert got[0x18:0x1a] == struct.pack("<H", 500), got[0x18:0x1a].hex()
+    assert got[0x20:0x22] != b"\xff\xff"
+
+    # 2. Every gate, on its own, stops the story (table untouched). Each
+    #    world still holds a qualifying competition and fixture, so only
+    #    the gate itself can be what stopped the arm.
+    setups = {
+        "disabled": lambda w: (w.add_comp(0x40), w.add_fixture(0x40)),
+        "mode object missing": lambda w: (w.add_comp(0x40),
+                                          w.add_fixture(0x40)),
+        "flag unset": lambda w: (w.add_comp(0x40, flag=0),
+                                 w.add_fixture(0x40)),
+        "excluded id": lambda w: (w.add_comp(0x38), w.add_fixture(0x38)),
+        "host grade": lambda w: (w.add_comp(0x40, host=0x1234),
+                                 w.add_fixture(0x40),
+                                 setattr(w, "club_grade", 9)),
+        "competition does not count": lambda w: (
+            setattr(w, "comp_valid", 0),
+            w.add_comp(0x40), w.add_fixture(0x40)),
+        "wrong round": lambda w: (w.add_comp(0x40),
+                                  w.add_fixture(0x40, rnd=0x2E)),
+        "fixture in the past": lambda w: (w.add_comp(0x40),
+                                          w.add_fixture(0x40,
+                                                        date=(2026, 2, 1))),
+        "fixture of another competition": lambda w: (
+            w.add_comp(0x40), w.add_fixture(0x41)),
+        "already armed": lambda w: (w.add_comp(0x40), w.add_fixture(0x40),
+                                    w.seed_record(0, nc.KIND_STORY, 0x40)),
+    }
+    import gc
+    for name in setups:
+        gc.collect()
+        kw = {}
+        if name == "disabled":
+            kw = dict(enable=0)
+        elif name == "mode object missing":
+            kw = dict(mode_null=True)
+        w = story_world(**kw)
+        setups[name](w)
+        before = w.read_kinds()
+        w.run()
+        assert w.read_kinds() == before, name
+
+    # the host path itself: a host club with grade 5 passes
+    w = story_world()
+    w.add_comp(0x40, host=0x1234)
+    w.add_fixture(0x40)
+    w.club_grade = 5
+    w.run()
+    assert w.read_kinds()[0] == nc.KIND_STORY, "grade-5 host must pass"
+
+    # a fixture dated exactly today is not ahead of today
+    w = story_world()
+    w.add_comp(0x40)
+    w.add_fixture(0x40, date=(2026, 3, 2))
+    w.run()
+    assert nc.KIND_STORY not in w.read_kinds(), "today is not ahead"
+
+    # 3. Two competitions -> two records, in competition order.
+    w = story_world()
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.add_comp(0x41)
+    w.add_fixture(0x41, date=(2026, 5, 1))
+    w.run()
+    kinds = w.read_kinds()
+    assert kinds[:2] == [nc.KIND_STORY, nc.KIND_STORY], kinds[:3]
+    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2)
+    assert w.read_record(1)[0x20:0x22] == struct.pack("<H", 0x41)
+
+    # 4. The story runs where vanilla's armer runs: Master League and
+    #    Business League alike (no mode-kind gate on this block).
+    w = story_world(ml_kind=0xB)
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    assert w.read_kinds()[0] == nc.KIND_STORY, "BL must arm too"
+
+    # 5. Both stories on the first of the month: the ranking record and
+    #    the story record coexist, ranking first (the cave's order).
+    w = World(fresh_game(), day=(2026, 3, 1))          # rank can arm
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    kinds = w.read_kinds()
+    assert kinds[:2] == [nc.KIND_RANK, nc.KIND_STORY], kinds[:3]
+    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2)
+
+    # 6. ENABLE = false silences the story too.
+    w = story_world(enable=0)
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    assert nc.KIND_STORY not in w.read_kinds()
+    assert w.events == ["replay"], w.events
+
+    # 7. The Python reference agrees with the cave on the arm decision.
+    assert nc.should_arm_story(True, 0x40, None, True, 1, False,
+                               [(0x40, 0x35, 0x07EA0401)], 0x07EA0301)
+    assert not nc.should_arm_story(True, 0x40, None, True, 1, False,
+                                   [(0x40, 0x35, 0x07EA0301)], 0x07EA0301)
+    assert not nc.should_arm_story(True, 0x38, None, True, 1, False,
+                                   [(0x38, 0x35, 0x07EA0401)], 0x07EA0301)
+    assert not nc.should_arm_story(True, 0x40, 9, True, 1, False,
+                                   [(0x40, 0x35, 0x07EA0401)], 0x07EA0301)
+    assert not nc.should_arm_story(True, 0x40, None, True, 1, True,
+                                   [(0x40, 0x35, 0x07EA0401)], 0x07EA0301)
+    print("ok 4: the story arms on its own gates, writes fcn_0360a350's "
+          "record, and coexists with the ranking item")
+
+
+def test_reader():
+    """The screen guarantee: the game's own InfoNewsCompe builder
+    fcn_036a91cc runs against the record this cave posted and formats
+    its line (text 0x11601cd), with the record's own fields feeding the
+    builder's day and subject filters."""
+    w = story_world()
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    assert w.read_kinds()[0] == nc.KIND_STORY
+
+    g = w.g
+    mode = w.mode
+
+    # the screen's parameter block: table start, table end, today's day
+    param = g.alloc(size=0x40)
+    start = mode + nc.OFF_NEWS
+    g.write(param + 0x10, struct.pack("<I", start))
+    g.write(param + 0x14, struct.pack("<I", start + nc.NEWS_SLOTS * nc.NEWS_REC))
+    g.write(param + 0x20, struct.pack("<I", 500))
+
+    # what the builder's helpers answer in a running career
+    g.replace(nc.FCN_REPLAY, lambda gm, arg: mode_obj_block(g, mode))
+
+    def fill_nothing(gm, arg):
+        return 0
+
+    g.replace(0x03676372, lambda gm, arg: (gm.write(arg(0), b"\0" * 4),
+                                           arg(0))[1])
+    g.replace(0x0385D79A, lambda gm, arg: 1)          # subject is in season
+    # the hash gate: any value different from the stored global passes
+    g.replace(0x0386317F,
+              lambda gm, arg: (gm.write(arg(0), struct.pack(
+                  "<I", struct.unpack("<I", gm.read(0x24FF414, 4))[0] ^ 1)),
+                  0)[1])
+    comp_rec = g.alloc(size=0x100)
+    g.write(comp_rec + 0x50, struct.pack("<h", -1))    # the +0x50 == -1 gate
+    g.replace(0x03822AB9, lambda gm, arg: comp_rec)
+    g.replace(0x03825A9B, fill_nothing)                # names: not needed
+    g.replace(0x038A5FBF, lambda gm, arg: 0)           # text variant A
+    g.replace(0x03822969, lambda gm, arg: g.alloc(size=0x100))
+    g.replace(0x03807EE4, fill_nothing)
+    def capture_text(gm, arg):
+        w.formats.append(arg(1))
+        return 0
+    g.replace(0x033A3637, capture_text)
+    def capture_feed(gm, arg):
+        w.feed.append(1)
+        return 0
+    g.replace(0x02BCC1C9, capture_feed)
+    for addr in (0x035D5070, 0x04424648, 0x03554793, 0x038E6C48):
+        g.replace(addr, fill_nothing)
+
+    g.call(0x036A91CC, args=(), ecx=param)
+    assert w.formats == [0x11601CD], [hex(x) for x in w.formats]
+    assert w.feed == [1], w.feed
+    print("ok 5: InfoNewsCompe's own builder formats the cave's record "
+          "(text 0x11601cd) -- the item lands on the Competition board")
+
+
+def mode_obj_block(g, mode):
+    blk = g.alloc(size=0x40)
+    g.write(blk + 0x30, struct.pack("<I", mode))
+    return blk
+
+
 def main():
+    import gc
     test_generator()
     test_module()
     test_cave()
+    gc.collect()
+    test_cave_story()
+    gc.collect()
+    test_reader()
     print("all MLNews tests passed")
 
 

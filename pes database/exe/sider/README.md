@@ -40,7 +40,7 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
 | [MLGrowth](MLGrowth.lua) | **v8:** the tracked squad's exp and training follow an age curve x potential x playtime; every other player gets a hash-driven season on the attributes his position is rated by, with personal ceilings and five decline families. Nothing is stored, so a reload changes nothing. Check a season transition, not just startup OVR. | [Growth mechanics, §12](../MASTER_LEAGUE.md#122-the-growth-system); `growth_cave.py`, `test_growth.py`, `growth_twin.py` |
 | [MLRanking](MLRanking.lua) | The hidden club pecking order (place, points, level - what the AI, negotiation boldness and money formulas read) moves with real results: every played match adds `result x 50 + goal difference x 10` points to both ranked clubs, weighted by the opponent's place, divided by `SCALE` (50000 puts a champion season about +19 and a mid-table season about +5 on top of the game's own event credits). With `FORM` on (the default) each fixture's credit halves for every year past the last two seasons, read from the fixture's own date against the game's day-begin call, so old seasons count less without a single stored counter. Base points are never written, vanilla still sorts the table and rewrites the places, and right after that sort the cave re-runs the game's own level-band pass, so the levels follow the new places in the same run; `SCALE = 0` switches the movement off. Check `RESULT: installed` in `sider.log`, then the table after 28 Jun / 29 Dec. | [The club ranking, §16](../MASTER_LEAGUE.md#16-the-club-ranking); `ranking_cave.py`, `test_ranking.py` |
-| [MLNews](MLNews.lua) | The ranking news arms when the place really moved: on the first of every month in Master League, if the club's place is at least `THRESHOLD` (default 3) away from the event-31 reference at `mode+0xe4c150` and no `0x44` record is already pending, the cave posts the game's **own** trigger with the vanilla armer's byte-identical arguments through the game's own poster (`fcn_031538bf`). The item therefore lands on exactly the screens vanilla puts it on - the general news feed (`InfoNewsGeneral`, `fcn_03685f6c`) and the staff report (`fcn_036d0796`) - because nothing new is routed anywhere. No counter is stored: the gap, the pending check and the day all come from the mode object each run. `ENABLE = false` leaves the game alone. Check `RESULT: installed` in `sider.log`, then the news on the first of a month after your club has moved three places. | [The news, §17](../MASTER_LEAGUE.md#17-the-news); `news_cave.py`, `test_news.py` |
+| [MLNews](MLNews.lua) | The ranking news arms when the place really moved: on the first of every month in Master League, if the club's place is at least `THRESHOLD` (default 3) away from the event-31 reference at `mode+0xe4c150` and no `0x44` record is already pending, the cave posts the game's **own** trigger with the vanilla armer's byte-identical arguments through the game's own poster (`fcn_031538bf`). The item therefore lands on exactly the screens vanilla puts it on - the general news feed (`InfoNewsGeneral`, `fcn_03685f6c`) and the staff report (`fcn_036d0796`) - because nothing new is routed anywhere. No counter is stored: the gap, the pending check and the day all come from the mode object each run. The same cave also arms the Competition board's decisive-fixture item (kind `0x19`) any day in Master League or Business League: for every competition vanilla itself would name (never ids `0x38/0x39/0x3a/0x67`, host club grade 5, the competition's flag at `+0x208` = 1) that owns a fixture whose `round & 0xfff` is `0x35` and whose date is still ahead of today, with no `0x19` record pending for that competition - posted with `fcn_0360a350`'s own eight arguments through the game's own poster, so `fcn_036a91cc` / `fcn_036a8bf7` (InfoNewsCompe) read it exactly as they read vanilla's (test_reader proves it: the builder formats text `0x11601cd` from the cave's record). `ENABLE = false` leaves the game alone. Check `RESULT: installed` in `sider.log`, then the news on the first of a month after your club has moved three places, or on any day a decisive match is coming up. | [The news, §17](../MASTER_LEAGUE.md#17-the-news); `news_cave.py`, `test_news.py` |
 
 ## Developer workflow
 
@@ -2466,14 +2466,20 @@ Read from the DLL's code and strings, not run:
   the levels with `fcn_036720d7`, so vanilla sorts and levels either way). Version 1's
   cave at `0x03fc9b70`–`0x03fc9d85` in `.trace` is free again: `0x03fc9b70`–`0x03fc9da0`
   (560 bytes, after SeasonAwards' cave, before the function at `0x03fc9da0`).
-  `MLNews.lua` takes `0x02597700`–`0x02597844` (324 bytes: the 8-byte config --
-  `ENABLE` and `THRESHOLD` -- plus 316 bytes of cave code) in the same `.code` run,
+  `MLNews.lua` takes `0x02597700`–`0x025979fc` (772 bytes: the 8-byte config --
+  `ENABLE` and `THRESHOLD` -- plus 764 bytes of cave code) in the same `.code` run,
   0x63 bytes after MLRanking's cave; it rewrites the five bytes at `0x03676021`, the
   `e8 rel32` call that opens `fcn_03676016` (the day-begin step that asks events 31
   and 45) and targets `fcn_0381c0e5`, into a call to the cave (the cave runs its
   first-of-month checks, posts the game's own `0x44` news record through
-  `fcn_031538bf` when the place moved far enough from `mode+0xe4c150`, then replays
-  that same `fcn_0381c0e5` call, so the day-begin step runs either way).
+  `fcn_031538bf` when the place moved far enough from `mode+0xe4c150`, then -- any
+  day, in Master League and Business League alike -- walks the competition records
+  and the fixture pool and posts the game's own kind-`0x19` decisive-fixture record
+  for every flagged competition whose round-`0x35` fixture is still ahead of today
+  and has no `0x19` record pending, with `fcn_0360a350`'s own eight arguments; then
+  it replays that same `fcn_0381c0e5` call, so the day-begin step runs either way).
+  The record is read by `fcn_036a91cc` / `fcn_036a8bf7` (InfoNewsCompe), proven by
+  test_reader.
   `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`
