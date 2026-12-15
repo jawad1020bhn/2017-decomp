@@ -2801,8 +2801,21 @@ hooked call each):
   on the next rumor. No counters anywhere; `test_news.py` asserts every
   gate.
 
+* **The General board's leader card (kind `0x45`, batch E).** Vanilla's
+  day-begin makes a second post next to the ranking record, with kind
+  `0x45` and the same eight arguments; its builders (`fcn_036866a1`,
+  `fcn_03686a42`, InfoNewsGeneral) never read the record's arguments --
+  they name the live leader from mode state on every render, so the
+  record is only the trigger. The cave posts it once, after the
+  competition walk, only while no `0x45` record is pending, with
+  vanilla's byte-identical pushes through the game's own poster; one
+  arm stays true forever. `should_arm_leader` is the Python mirror, and
+  `test_cave_leader` / `test_reader_general` assert the record and run
+  both real builders against it (texts `0x11601bd` / `0x11601be` reach
+  the feed).
+
 `sider/test_news.py` covers all of it (generator/Lua/site agreement,
-install and rollback for both hooked sites, every gate, the two
+install and rollback for both hooked sites, every gate, the three
 reader proofs); `sider/test_safety.py` covers the writes.
 
 ## Appendix A: steps of a day

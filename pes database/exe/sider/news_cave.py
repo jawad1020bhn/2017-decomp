@@ -116,6 +116,20 @@ next rumor. No counter, no state of ours: the decision reads the live
 queue count and the live flag; `should_retune_rumor_queue` is the Python
 mirror.
 
+The leader card (kind 0x45, batch E). `fcn_03676016` makes two posts on
+event 31's day: the ranking record this cave already mirrors, and a
+second one with kind 0x45 at the same eight arguments. Its builders,
+`fcn_036866a1` and `fcn_03686a42` (InfoNewsGeneral), do not read the
+record's arguments at all -- they name the live leader from mode state
+(the standing rows and the user's own club) on every render -- so the
+record is only the trigger: the cave posts it once, after the
+competition walk, on the first day-begin with ENABLE on and only while
+no 0x45 record is pending (`should_arm_leader` is the Python mirror),
+and one arm stays true forever. The readers prove it:
+test_reader_general runs both builders against the cave's record and
+gets texts 0x11601bd / 0x11601be into the feed. The block zeroes EAX
+before fcn_0313844f because that helper only defines AL.
+
 Sider Lua constraints: one file, one `init`, only `log`, `memory`, string /
 table / math functions; no pcall, no ffi, no bit, no require. The module
 writes ENABLE/THRESHOLD settings into the image each run and installs one
@@ -189,6 +203,7 @@ NEWS_REC = 0x24               # bytes per record
 NEWS_SLOTS = 200              # fixed slot count
 KIND_FREE = 0xFF              # a slot with any other kind is taken
 KIND_RANK = 0x44              # the ranking item's kind
+KIND_LEADER = 0x45            # the leader item's kind (batch E)
 KIND_STORY = 0x19             # the Competition board's decisive-fixture item
 
 # batch A: the competition records and the fixture pool the game's own
@@ -240,14 +255,21 @@ FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
 # two instructions replay the site's own call and return into
 # fcn_03676016, so eax carries fcn_0381c0e5's result like vanilla.
 #
-# Two independent stories share this cave:
+# Three independent stories share this cave:
 #   * the ranking item (0x44), gated on Master League and the first of
 #     the month -- v1, unchanged in its pushes;
 #   * the decisive-fixture item (0x19) for the Competition board, gated
 #     on the competition's own state only, so it can arm any day, in any
-#     mode, exactly the way fcn_0360a350 does.
+#     mode, exactly the way fcn_0360a350 does;
+#   * the leader item (0x45) for the General board -- batch E -- armed
+#     once with fcn_03676016's own second post, never gated on a day:
+#     the record is only the trigger, the readers name the live leader
+#     from mode state on every render, so one arm stays true forever.
 # Scratch is one 0x60 block: [ebp+0..0x2f] is the ranking block's region
 # (today's packed date lives at [ebp+0]), [ebp+0x30..] the story block's.
+# The leader block zeroes EAX before fcn_0313844f: that helper only
+# defines AL (xor al, al) and leaves the caller's upper EAX bytes, so the
+# comp loop's leftover mode pointer would read as "found" otherwise.
 ASM = """
     pushad
     cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
@@ -333,7 +355,7 @@ after_rank__:
     xor ebx, ebx
 comp_loop__:
     cmp ebx, dword ptr [esi + 0x{OFF_COMP_COUNT:X}]
-    jge leave__
+    jge leader_entry__
     cmp ebx, 0x12c
     jle rec_normal__
     lea edi, [esi + 0x{OFF_COMP_ALT:X}]
@@ -464,6 +486,30 @@ post_19__:
 comp_next__:
     inc ebx
     jmp comp_loop__
+leader_entry__:
+    mov dword ptr [ebp + 0x10], 0x{KIND_LEADER:X}
+    xor eax, eax
+    lea edi, [ebp + 0x10]
+    push edi
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_HAS_KIND:X}
+    test eax, eax
+    jnz leave__
+    mov dword ptr [ebp + 0x14], 0
+    mov dword ptr [ebp + 0x18], 0
+    lea eax, [ebp + 0x18]
+    lea ebx, [ebp + 0x14]
+    lea ecx, [ebp + 0x10]
+    push eax
+    push 0x{POST_ARG1C:X}
+    push 0x{POST_ARG18:X}
+    push 0x{POST_ARG14:X}
+    push 0x{POST_ARG10:X}
+    push ebx
+    push ecx
+    push 0x{POST_ARG4:X}
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
 leave__:
     add esp, 0x60
 queue_entry__:
@@ -635,6 +681,7 @@ def _asm():
         OFF_EVENT_DAY=OFF_EVENT_DAY, EVENT31=EVENT31,
         FCN_EVENT_ON_DAY=FCN_EVENT_ON_DAY, KEY_USER=KEY_USER,
         OFF_ROWS=OFF_ROWS, OFF_REF=OFF_REF, KIND_RANK=KIND_RANK,
+        KIND_LEADER=KIND_LEADER,
         OFF_QUEUE_COUNT=OFF_QUEUE_COUNT, OFF_RUMOR_FLAG=OFF_RUMOR_FLAG, OFF_NEWS_SELF=OFF_NEWS_SELF, POST_ARG4=POST_ARG4,
         POST_ARG10=POST_ARG10, POST_ARG14=POST_ARG14,
         POST_ARG18=POST_ARG18, POST_ARG1C=POST_ARG1C,
@@ -786,6 +833,19 @@ def should_retune_rumor_queue(enable, queue_count, rumor_flag):
     if queue_count != 0:
         return False
     return bool(rumor_flag & 1)
+
+
+def should_arm_leader(enable, has_45):
+    """Batch E's decision, in Python: arm the leader card once.
+
+    The record is only the trigger -- the General board's readers name
+    the live leader from mode state on every render -- so the cave arms
+    it when it is missing and never touches it again. ENABLE off or the
+    record already pending mean nothing is written.
+    """
+    if not enable:
+        return False
+    return not has_45
 
 
 # ------------------------------------------------------------------ build --
