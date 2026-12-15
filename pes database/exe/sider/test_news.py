@@ -70,10 +70,16 @@ def installed(lines):
 
 
 def test_generator():
-    assembled = nc.assemble().hex()
-    assert assembled == nc.CODE_HEX, "news_cave assemble() != CODE_HEX"
+    assembled = nc.build_code().hex()
+    assert assembled == nc.CODE_HEX, "news_cave build_code() != CODE_HEX"
+    assert nc.assemble().hex() == nc.CODE_HEX[:2 * nc.SITE1_LEN], \
+        "the day-begin block moved"
     source = open(MODULE, encoding="utf-8").read()
     assert lua_code_hex(source) == nc.CODE_HEX, "MLNews.lua CODE_HEX != news_cave"
+    m = re.search(r"local AM_OFF = (0x[0-9a-fA-F]+)", source)
+    assert m, "MLNews.lua has no AM_OFF"
+    assert int(m.group(1), 16) == nc.AM_ADDR - nc.CAVE - nc.CODE_OFF, \
+        "MLNews.lua AM_OFF != news_cave AM_ADDR"
     # The cave must sit in zeros of an executable section of the real file,
     # in the .code tail after MLRanking's cave (same verified run).
     assert nc.cave_end() <= nc.CAVE_END, "cave does not fit its zero run"
@@ -91,6 +97,9 @@ def test_generator():
     else:
         raise AssertionError("cave outside every section of the file")
     assert nc.patched_site()[0] == 0xE8
+    assert nc.patched_site2()[0] == 0xE8
+    rel2 = struct.unpack("<i", nc.patched_site2()[1:5])[0]
+    assert nc.SITE2 + 5 + rel2 == nc.AM_ADDR, hex(nc.SITE2 + 5 + rel2)
     config = nc.config_image()
     assert struct.unpack("<I", config[:4])[0] == 1, "ENABLE defaults on"
     assert struct.unpack("<I", config[4:8])[0] == nc.DEFAULT_THRESHOLD
@@ -100,7 +109,12 @@ def test_generator():
     assert blob[off:off + 5] == SITE6, blob[off:off + 5].hex()
     rel = struct.unpack("<i", SITE6[1:5])[0]
     assert SITE + 5 + rel == nc.FCN_REPLAY, hex(SITE + 5 + rel)
-    print("ok 1: generator, Lua CODE_HEX and the real site all agree")
+    # the After-match entry must still hold its own call to fcn_0381c0e5
+    off2 = layout.off(nc.SITE2)
+    assert blob[off2:off2 + 5] == nc.SITE2_BYTES, blob[off2:off2 + 5].hex()
+    rel = struct.unpack("<i", nc.SITE2_BYTES[1:5])[0]
+    assert nc.SITE2 + 5 + rel == nc.FCN_REPLAY, hex(nc.SITE2 + 5 + rel)
+    print("ok 1: generator, Lua CODE_HEX and both real sites all agree")
 
 
 def fresh_game():
@@ -112,7 +126,9 @@ def test_module():
     game, clean = fresh_game(), []
     image = nc.build_image()
     pristine_site = game.read(SITE, 5)
+    pristine_site2 = game.read(nc.SITE2, 5)
     clean.append((SITE, pristine_site))
+    clean.append((nc.SITE2, pristine_site2))
     clean.append((nc.CAVE, game.read(nc.CAVE, len(image))))
 
     def restore():
@@ -123,9 +139,11 @@ def test_module():
     lines, _, writes = tm.run(game, source)
     result = installed(lines)
     assert "ENABLE = true" in result or "gap of %d" % nc.DEFAULT_THRESHOLD in result, result
-    assert writes == [(nc.CAVE, len(image)), (SITE, 5)], writes
+    assert writes == [(nc.CAVE, len(image)), (SITE, 5), (nc.SITE2, 5)], writes
     assert game.read(nc.CAVE, len(image)) == image
     assert game.read(SITE, 5) == nc.patched_site(), game.read(SITE, 5).hex()
+    assert game.read(nc.SITE2, 5) == nc.patched_site2(), \
+        game.read(nc.SITE2, 5).hex()
 
     # 2. WRITE = false: every check, no writes.
     restore()
@@ -144,6 +162,14 @@ def test_module():
     # 4. A foreign site (not a call) writes nothing.
     restore()
     game.write(SITE, b"\x90\x90\x90\x90\x90")
+    lines, _, writes = tm.run(game, source)
+    assert not writes, writes
+    assert "does not hold what the module expects" in tm.results(lines)[0]
+    restore()
+
+    # 4b. A tampered After-match site writes nothing either.
+    restore()
+    game.write(nc.SITE2, b"\xe8\x00\x00\x00\x00")
     lines, _, writes = tm.run(game, source)
     assert not writes, writes
     assert "does not hold what the module expects" in tm.results(lines)[0]
@@ -177,6 +203,14 @@ def test_module():
     assert "already installed" in tm.results(lines)[0], lines[-1]
     restore()
 
+    # 7b. The same through the After-match site alone.
+    restore()
+    game.write(nc.SITE2, nc.patched_site2())
+    lines, _, writes = tm.run(game, source)
+    assert not writes, writes
+    assert "already installed" in tm.results(lines)[0], lines[-1]
+    restore()
+
     # 8. A failed site write restores the original bytes.
     restore()
     patched = nc.patched_site()
@@ -194,6 +228,27 @@ def test_module():
     lines, _, writes = tm.run(game, source, sticky=sticky)
     assert tm.results(lines)[-1].startswith("RESULT: a change did not go in."), lines[-1]
     assert "restored." in lines[-1]
+    assert game.read(SITE, 5) == pristine_site, game.read(SITE, 5).hex()
+    restore()
+
+    # 8b. A failed After-match site write puts both sites back to vanilla.
+    restore()
+    patched2 = nc.patched_site2()
+    failed = [False]
+
+    def sticky2(address):
+        if address != nc.SITE2:
+            return True
+        if not failed[0]:
+            failed[0] = True
+            game.write(nc.SITE2, patched2[:-1] + bytes([patched2[-1] ^ 0x80]))
+            return False
+        return True
+
+    lines, _, writes = tm.run(game, source, sticky=sticky2)
+    assert tm.results(lines)[-1].startswith("RESULT: a change did not go in."), lines[-1]
+    assert "Both sites restored." in lines[-1], lines[-1]
+    assert game.read(nc.SITE2, 5) == pristine_site2, game.read(nc.SITE2, 5).hex()
     assert game.read(SITE, 5) == pristine_site, game.read(SITE, 5).hex()
     restore()
     print("ok 2: install, settings, damaged site and rollback all behave")
@@ -243,6 +298,8 @@ class World(object):
         g.write(self.mode + nc.OFF_NEWS, bytes(table))
         g.write(self.mode + nc.OFF_REF, struct.pack("<I", ref))
         g.write(self.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 500))
+        # the match in focus: day-begin has cleared it
+        g.write(self.mode + nc.AM_CHANNEL, struct.pack("<H", 0xFFFF))
         if threshold is None:
             threshold = nc.DEFAULT_THRESHOLD
         g.write(nc.CAVE, nc.build_image(enable, threshold))
@@ -268,12 +325,21 @@ class World(object):
         self.g.write(self.mode + nc.OFF_COMP_COUNT,
                      struct.pack("<I", self.comp_n))
 
-    def add_fixture(self, cid, rnd=nc.ROUND_DECISIVE, date=(2026, 4, 1)):
-        """A fixture: comp id at +4, round at +6, packed date at +8."""
+    def add_fixture(self, cid, rnd=nc.ROUND_DECISIVE, date=(2026, 4, 1),
+                    own=None, home=0, away=0, played=False):
+        """A fixture: own number at +0, comp at +4, round at +6, date at +8,
+        teams at +0xc / +0x10; played sets round bit 14 (has a result)."""
         off = self.mode + nc.OFF_FIXTURES + self.fix_n * nc.FIXTURE_REC
+        if own is None:
+            own = self.fix_n
+        if played:
+            rnd |= nc.PLAYED_BIT
+        self.g.write(off + 0, struct.pack("<H", own))
         self.g.write(off + 4, struct.pack("<H", cid))
         self.g.write(off + 6, struct.pack("<H", rnd))
         self.g.write(off + 8, struct.pack("<HBB", *date))
+        self.g.write(off + 0xC, struct.pack("<H", home))
+        self.g.write(off + 0x10, struct.pack("<H", away))
         self.fix_n += 1
 
     def seed_record(self, slot, kind, subject):
@@ -331,6 +397,15 @@ class World(object):
     def run(self):
         self.stubs()
         return self.g.call(nc.CAVE + nc.CODE_OFF, args=(), ecx=0)
+
+    def run_am(self):
+        """Run the After-match block (site2's cave block) directly."""
+        self.stubs()
+        return self.g.call(nc.AM_ADDR, args=(), ecx=0)
+
+    def channel(self):
+        return struct.unpack("<H", self.g.read(
+            self.mode + nc.AM_CHANNEL, 2))[0]
 
 
 def golden_record(world):
@@ -646,6 +721,175 @@ def mode_obj_block(g, mode):
     return blk
 
 
+def test_cave_am():
+    # batch B: the After-match block fills the empty match-in-focus
+    # channel with yesterday's finished world match, and with nothing else
+    YDAY, TODAY_D = (2026, 3, 2), (2026, 3, 3)
+
+    def packed(day):
+        return day[0] | (day[1] << 16) | (day[2] << 24)
+
+    def world(**kw):
+        kw.setdefault("day", TODAY_D)
+        return World(fresh_game(), **kw)
+
+    cases = []
+
+    def case(name, make, want_channel, ref_fixtures=None, ref_enable=1,
+             ref_channel=0xFFFF):
+        cases.append((name, make, want_channel, ref_fixtures, ref_enable,
+                      ref_channel))
+
+    case("yesterday's finished world match fills the channel",
+         lambda: (lambda w: (w.add_fixture(100, date=YDAY, own=7,
+                                           home=2000, away=3000,
+                                           played=True), w)[1])(world()),
+         0xFFFF if False else 7,
+         [(7, 100, nc.PLAYED_BIT, packed(YDAY), 2000, 3000)])
+
+    def disabled():
+        w = world(enable=0)
+        w.add_fixture(100, date=YDAY, own=7, home=2000, away=3000,
+                      played=True)
+        return w
+    case("ENABLE = 0 leaves the channel alone", disabled, 0xFFFF,
+         [(7, 100, nc.PLAYED_BIT, packed(YDAY), 2000, 3000)], ref_enable=0)
+
+    def claimed():
+        w = world()
+        w.add_fixture(100, date=YDAY, own=7, home=2000, away=3000,
+                      played=True)
+        w.g.write(w.mode + nc.AM_CHANNEL, struct.pack("<H", 0x1234))
+        return w
+    case("a claimed channel is left alone", claimed, 0x1234,
+         [(7, 100, nc.PLAYED_BIT, packed(YDAY), 2000, 3000)],
+         ref_channel=0x1234)
+
+    def today_fixture():
+        w = world()
+        w.add_fixture(100, date=TODAY_D, own=7, home=2000, away=3000,
+                      played=True)
+        return w
+    case("today's match is not yesterday's story", today_fixture, 0xFFFF)
+
+    def unplayed():
+        w = world()
+        w.add_fixture(100, date=YDAY, own=7, home=2000, away=3000,
+                      played=False)
+        return w
+    case("an unplayed fixture has no result to show", unplayed, 0xFFFF)
+
+    def own_match():
+        w = world()
+        w.add_fixture(100, date=YDAY, own=7, home=w.user_id, away=3000,
+                      played=True)
+        w.add_fixture(100, date=YDAY, own=8, home=2000, away=3000,
+                      played=True)
+        return w
+    case("the user's own match is skipped, the next world match wins",
+         own_match, 8,
+         [(7, 100, nc.PLAYED_BIT, packed(YDAY), w_user, 3000)
+          for w_user in (0,)] and
+         [(8, 100, nc.PLAYED_BIT, packed(YDAY), 2000, 3000)])
+
+    def special():
+        w = world()
+        w.add_fixture(0x67, date=YDAY, own=7, home=2000, away=3000,
+                      played=True)
+        return w
+    case("the special competitions are never the story", special, 0xFFFF)
+
+    def rollover():
+        w = world(day=(2026, 1, 1))
+        w.add_fixture(100, date=(2025, 12, 31), own=9, home=2000,
+                      away=3000, played=True)
+        return w
+    case("new year's eve rolls back to the 31st of December",
+         rollover, 9,
+         [(9, 100, nc.PLAYED_BIT, packed((2025, 12, 31)), 2000, 3000)],
+         ref_enable=1)
+
+    for name, make, want_channel, ref_fixtures, ref_enable, ref_channel in cases:
+        w = make()
+        w.run_am()
+        got = w.channel()
+        assert got == want_channel, "%s: channel %#x != %#x" % (
+            name, got, want_channel)
+        ref = nc.should_am_fill(ref_enable, ref_channel,
+                                ref_fixtures or [],
+                                packed(w.day), w.user_id)
+        # the reference must agree with the cave: it picks the same id on
+        # the positive paths and stays quiet on every gate
+        want_ref = None if want_channel in (0xFFFF, 0x1234) else want_channel
+        if ref is None:
+            assert want_ref is None, "%s: reference stayed quiet" % name
+        else:
+            assert ref == want_ref, "%s: reference %#x != expected %#x" % (
+                name, ref, want_ref)
+        print("   am: %s" % name)
+
+    # the replay happened: the entry must continue with fcn_0381c0e5's result
+    w = world()
+    w.add_fixture(100, date=YDAY, own=7, home=2000, away=3000, played=True)
+    w.run_am()
+    assert "replay" in w.events, w.events
+    assert w.channel() == 7
+    print("ok 6: the After-match block fills only yesterday's world match")
+
+
+def test_reader_am():
+    # The game's own After-match builder (fcn_036bad39) formats the world
+    # match the block put in the channel: the AM text family comes out and
+    # the lines reach the feed. The sentence helper is answered with an
+    # empty sentence so the game's string pools are not needed; everything
+    # before it -- the channel read, fcn_03822b3f's id lookup, the gates,
+    # the sides -- runs for real.
+    from unicorn import UC_HOOK_CODE
+    YDAY, TODAY_D = (2026, 3, 2), (2026, 3, 3)
+    w = World(fresh_game(), day=TODAY_D)
+    w.add_fixture(100, date=YDAY, own=7, home=2000, away=3000, played=True)
+    w.stubs()
+    w.run_am()
+    assert w.channel() == 7, hex(w.channel())
+    g = w.g
+    g.replace(nc.FCN_REPLAY, lambda gm, arg: w.mode_obj)
+
+    formats, feeds = [], []
+    g.replace(0x033A3637, lambda gm, arg: (formats.append(
+        (gm.read(arg(0), 0x40), arg(1))), 0)[1])
+    g.replace(0x02BCC1C9, lambda gm, arg: (feeds.append(
+        gm.read(arg(0), 0x40)), 0)[1])
+    g.replace(0x03807EE4, lambda gm, arg: 0)
+    g.replace(0x03855998, lambda gm, arg: 0)
+    g.replace(0x03822969, lambda gm, arg: w.club_rec)
+    g.replace(0x03857DFB, lambda gm, arg: 1)
+    g.replace(0x03863000, lambda gm, arg: 0)
+    g.replace(0x0383826A, lambda gm, arg: 0)
+    sent = g.alloc(size=16)
+    g.replace(0x036C31F1, lambda gm, arg: sent)
+    g.replace(0x02BDDABE, lambda gm, arg: 0)
+
+    # a runaway walk fails loudly instead of hanging the suite
+    steps = [0]
+
+    def watch(uc, address, size, user_data):
+        steps[0] += 1
+        if steps[0] > 4_000_000:
+            uc.emu_stop()
+    g.mu.hook_add(UC_HOOK_CODE, watch)
+
+    g.call(0x036BAD39, args=(), ecx=w.mode_obj)
+    assert steps[0] < 4_000_000, "the builder walked past four million steps"
+    texts = [t for _, t in formats]
+    assert texts, "the After-match builder formatted nothing"
+    for t in texts:
+        assert t in (0x11400E7, 0x11400E8, 0x11400E9), hex(t)
+    assert len(feeds) >= 1, "no line reached the feed"
+    print("ok 7: fcn_036bad39 formats the cave's world match "
+          "(texts %s, %d feeds)" % (",".join(hex(t) for t in texts),
+                                    len(feeds)))
+
+
 def main():
     import gc
     test_generator()
@@ -654,7 +898,11 @@ def main():
     gc.collect()
     test_cave_story()
     gc.collect()
+    test_cave_am()
+    gc.collect()
     test_reader()
+    gc.collect()
+    test_reader_am()
     print("all MLNews tests passed")
 
 

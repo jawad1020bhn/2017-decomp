@@ -84,6 +84,24 @@ quiet after, exactly like vanilla's. The block runs in Master League and
 Business League alike (vanilla's armer has no mode gate either) and is
 independent of the ranking block's first-of-month gate.
 
+The After-match block (batch B). The After-match screen holds no
+records: its entry `fcn_036c221d` formats "the match in focus", a
+fixture id the game keeps at `mode+0xdd0600` -- day-begin clears it,
+day-end writes the user's match. The cave's second block is hooked into
+that entry's own first call (site2, `0x036c2225`), so it runs only when
+that screen builds its news: if the channel is still empty, it scans the
+fixture pool for yesterday's finished result (round bit 14 set) that is
+not one of the user's own games and not competitions `0x38/0x39/0x3a/
+0x67`, writes that fixture's own number into the channel, and replays
+the entry's call. The entry then continues exactly as vanilla and its
+own builders -- `fcn_036bad39` and the rest -- format the story with
+the game's own texts (proven: the builder emits `0x11400e7`/`0xe8`/
+`0xe9` into the feed). The write lives as long as vanilla's own match
+id lives: the next day-begin clears it, or day-end replaces it with the
+user's match. Yesterday is today minus one day with month and year
+rolling over, computed in the block itself; `should_am_fill` is the
+Python mirror of every gate.
+
 Sider Lua constraints: one file, one `init`, only `log`, `memory`, string /
 table / math functions; no pcall, no ffi, no bit, no require. The module
 writes ENABLE/THRESHOLD settings into the image each run and installs one
@@ -113,13 +131,29 @@ DEFAULT_THRESHOLD = 3         # three places off the reference = news
 
 SITE = 0x03676021             # fcn_03676016's own first call (fcn_0381c0e5)
 SITE_BYTES = bytes.fromhex("e8bf601a00")
+SITE2 = 0x036C2225            # fcn_036c221d's own first call (fcn_0381c0e5)
+SITE2_BYTES = bytes.fromhex("e8bb9e1500")
 PATCH_LEN = 5
 
 FCN_REPLAY = 0x0381C0E5       # the call the site holds; the cave calls it too
 
 MODE_OBJ = 0x026503E0         # the mode object (same one MLRanking reads)
 OFF_MODE_DATA = 0x30          # its +0x30 is the mode data
-MODE_KIND_ML = 0x0C           # fcn_038093f1: 0xb = BL, 0xc = Master League
+MODE_KIND_ML = 0x0C           # fcn_038093f1: 0xc = Master League
+MODE_KIND_BL = 0x0D           # fcn_038093f1: 0xd = Business League
+
+# batch B: the After-match entry (InfoNewsAfterMatch, fcn_036c221d) reads
+# "the match in focus" from mode+0xdd0600; day-begin clears it, day-end
+# writes the user's match. The cave fills it with yesterday's world match
+# when nothing else claims it, and the game's own builders do the rest.
+AM_CHANNEL = 0xDD0600         # u16 slot0 = the match id the builders read
+FX_OWN = 0x00                 # fixture word: its own number (the id space)
+FX_COMP = 0x04                # fixture word: competition id
+FX_ROUND = 0x06               # fixture word: round, bit 14 = has been played
+FX_DATE = 0x08                # fixture dword: packed date (year|month|day)
+FX_HOME = 0x0C                # fixture word: first team
+FX_AWAY = 0x10                # fixture word: second team
+PLAYED_BIT = 0x4000           # round bit 14: the score is a real result
 
 OFF_EVENT_DAY = 0xC2CBB0      # u16 career day counter fcn_038558cc checks
 OFF_REF = 0xE4C150            # u32 the vanilla armer stores the place into
@@ -415,6 +449,151 @@ replay__:
     ret
 """
 
+# ---- block 2: the After-match entry (site2), assembled separately ----
+# Entered from fcn_036c221d's first call, so it runs only when the
+# After-match screen builds its news. If nothing claims the match in
+# focus (day-begin cleared mode+0xdd0600 and no user match was played),
+# it looks for yesterday's finished world match -- never one of the
+# user's own fixtures, never a special competition -- and writes that
+# fixture's own number into the channel; the entry then continues
+# exactly as vanilla and its own builders format the story. The write
+# lives only until the next day-begin clear or day-end overwrite, the
+# same life vanilla gives the user's match.
+ASM_AM = """
+    pushad
+    cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
+    je am_replay__
+    mov eax, [0x{MODE_OBJ:X}]
+    test eax, eax
+    je am_replay__
+    mov esi, [eax + 0x{OFF_MODE_DATA:X}]
+    test esi, esi
+    je am_replay__
+    sub esp, 0x40
+    mov ebp, esp
+    cmp word ptr [esi + 0x{AM_CHANNEL:X}], 0xffff
+    jne am_leave__
+    lea eax, [ebp]
+    push eax
+    call 0x{FCN_TODAY:X}
+    add esp, 4
+    mov eax, [ebp]
+    mov ebx, eax
+    and ebx, 0xffff
+    mov ecx, eax
+    shr ecx, 0x10
+    and ecx, 0xff
+    mov edx, eax
+    shr edx, 0x18
+    dec edx
+    jnz am_pack__
+    dec ecx
+    jnz am_month__
+    mov ecx, 0xc
+    dec ebx
+am_month__:
+    mov eax, ecx
+    dec eax
+    movzx edx, byte ptr [am_dim__ + eax]
+    cmp ecx, 2
+    jne am_pack__
+    mov eax, ebx
+    and eax, 3
+    jnz am_pack__
+    mov eax, ebx
+    mov [ebp + 8], ecx
+    mov ecx, 0x64
+    xor edx, edx
+    div ecx
+    test edx, edx
+    jnz am_leap__
+    mov eax, ebx
+    mov ecx, 0x190
+    xor edx, edx
+    div ecx
+    test edx, edx
+    jnz am_noleap__
+am_leap__:
+    mov edx, 0x1d
+    mov ecx, [ebp + 8]
+    jmp am_pack__
+am_noleap__:
+    mov edx, 0x1c
+    mov ecx, [ebp + 8]
+am_pack__:
+    mov eax, ebx
+    shl ecx, 0x10
+    or eax, ecx
+    shl edx, 0x18
+    or eax, edx
+    mov [ebp + 4], eax
+    mov dword ptr [ebp + 0x18], 0
+    lea edi, [ebp + 0x1c]
+    lea ebx, [ebp + 0x18]
+    push ebx
+    push 0x{KEY_USER:X}
+    push edi
+    mov ecx, esi
+    call 0x{FCN_LOOKUP:X}
+    movzx edi, word ptr [ebp + 0x1c]
+    test edi, edi
+    jz am_leave__
+    xor ebx, ebx
+am_loop__:
+    cmp ebx, 0x{FIXTURES:X}
+    jge am_leave__
+    imul eax, ebx, 0x{FIXTURE_REC:X}
+    add eax, esi
+    add eax, 0x{OFF_FIXTURES:X}
+    movzx edx, word ptr [eax + 0x{FX_OWN:X}]
+    cmp edx, 0xffff
+    je am_next__
+    test word ptr [eax + 0x{FX_ROUND:X}], 0x{PLAYED_BIT:X}
+    jz am_next__
+    movzx ecx, word ptr [eax + 0x{FX_COMP:X}]
+    cmp ecx, 0x38
+    je am_next__
+    cmp ecx, 0x39
+    je am_next__
+    cmp ecx, 0x3a
+    je am_next__
+    cmp ecx, 0x67
+    je am_next__
+    mov ecx, [eax + 0x{FX_DATE:X}]
+    cmp ecx, [ebp + 4]
+    jne am_next__
+    movzx ecx, word ptr [eax + 0x{FX_HOME:X}]
+    cmp ecx, edi
+    je am_next__
+    movzx ecx, word ptr [eax + 0x{FX_AWAY:X}]
+    cmp ecx, edi
+    je am_next__
+    mov [esi + 0x{AM_CHANNEL:X}], dx
+    jmp am_leave__
+am_next__:
+    inc ebx
+    jmp am_loop__
+am_leave__:
+    add esp, 0x40
+am_replay__:
+    popad
+    call 0x{FCN_REPLAY:X}
+    ret
+am_dim__:
+    .byte 0x1f, 0x1c, 0x1f, 0x1e, 0x1f, 0x1e, 0x1f, 0x1f, 0x1e, 0x1f, 0x1e, 0x1f
+"""
+
+
+def _asm_am():
+    return ASM_AM.format(
+        CAVE=CAVE, OFF_ENABLE=OFF_ENABLE, MODE_OBJ=MODE_OBJ,
+        OFF_MODE_DATA=OFF_MODE_DATA, FCN_TODAY=FCN_TODAY, KEY_USER=KEY_USER,
+        FCN_LOOKUP=FCN_LOOKUP, FCN_REPLAY=FCN_REPLAY,
+        AM_CHANNEL=AM_CHANNEL, FIXTURES=FIXTURES, FIXTURE_REC=FIXTURE_REC,
+        OFF_FIXTURES=OFF_FIXTURES, FX_OWN=FX_OWN, FX_COMP=FX_COMP,
+        FX_ROUND=FX_ROUND, FX_DATE=FX_DATE, FX_HOME=FX_HOME, FX_AWAY=FX_AWAY,
+        PLAYED_BIT=PLAYED_BIT)
+
 
 def _asm():
     return ASM.format(
@@ -441,17 +620,24 @@ def _asm():
         FCN_CLUB_REC=FCN_CLUB_REC, FCN_NORM_ID=FCN_NORM_ID)
 
 
-def assemble(text=None):
+def assemble(text=None, addr=None):
     if text is None:
         text = _asm()
+    if addr is None:
+        addr = CAVE + CODE_OFF
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     ks.syntax = _SYNTAX_INTEL
-    addr, _ = ks.asm(text, addr=CAVE + CODE_OFF)
+    addr, _ = ks.asm(text, addr=addr)
     return bytes(addr)
 
 
+SITE1_LEN = len(assemble(_asm()))
+AM_ADDR = CAVE + CODE_OFF + SITE1_LEN
+
+
 def build_code():
-    return assemble(_asm())
+    return (assemble(_asm())
+            + assemble(_asm_am(), addr=AM_ADDR))
 
 
 # the exact bytes the module writes; the tests and MLNews.lua compare
@@ -509,6 +695,53 @@ def should_arm_story(enable, comp_id, host_grade, valid, flag, already_armed,
                for c, rnd, date in fixtures)
 
 
+def should_am_fill(enable, channel, fixtures, today, user_id):
+    """The block-2 decision, in Python: which fixture id to write (or None).
+
+    `fixtures` is the list of (own, comp, round, packed_date, home, away)
+    for the whole pool; the cave scans all 9000 the same way. The gates
+    are the After-match entry's own world -- it has no mode gate either:
+    the match in focus still empty (day-begin cleared it), and a finished
+    (round bit 14) fixture of yesterday that is not one of the user's
+    own games and not one of the four special competitions. Yesterday is
+    today's packed date minus one day, month and year rolling over.
+    """
+    if not enable:
+        return None
+    if channel != 0xFFFF:
+        return None
+    yesterday = _day_before(today)
+    for own, comp, rnd, date, home, away in fixtures:
+        if own == 0xFFFF:
+            continue
+        if not (rnd & PLAYED_BIT):
+            continue
+        if comp in EXCLUDED:
+            continue
+        if date != yesterday:
+            continue
+        if user_id is not None and user_id not in (home, away):
+            return own
+        if user_id is None:
+            return own
+    return None
+
+
+def _day_before(packed):
+    """packed date (year u16 | month u8<<16 | day u8<<24) minus one day."""
+    year, month, day = packed & 0xFFFF, (packed >> 16) & 0xFF, packed >> 24
+    day -= 1
+    if day == 0:
+        month -= 1
+        if month == 0:
+            month, year = 12, year - 1
+        dim = (31, 29 if (year % 4 == 0 and (year % 100 != 0 or
+                                              year % 400 == 0)) else 28,
+               31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[month - 1]
+        day = dim
+    return year | (month << 16) | (day << 24)
+
+
 # ------------------------------------------------------------------ build --
 def config_image(enable=1, threshold=DEFAULT_THRESHOLD):
     return (int(enable).to_bytes(4, "little")
@@ -525,6 +758,12 @@ def patched_site():
     return b"\xe8" + rel.to_bytes(4, "little", signed=True)
 
 
+def patched_site2():
+    rel = AM_ADDR - (SITE2 + PATCH_LEN)
+    assert -2 ** 31 <= rel < 2 ** 31, "cave out of rel32 range of site2"
+    return b"\xe8" + rel.to_bytes(4, "little", signed=True)
+
+
 def cave_end():
     return CAVE + CODE_OFF + len(build_code())
 
@@ -537,6 +776,8 @@ def main():
     assert cave_end() <= CAVE_END, "cave does not fit its zero run"
     print("site:  %#x  %s" % (SITE, SITE_BYTES.hex()))
     print("patch: %s" % patched_site().hex())
+    print("site2: %#x  %s" % (SITE2, SITE2_BYTES.hex()))
+    print("patch2: %s -> block2 @ %#x" % (patched_site2().hex(), AM_ADDR))
     code = build_code()
     print("code:  %d bytes" % len(code))
     if len(sys.argv) > 1 and sys.argv[1] == "build":
