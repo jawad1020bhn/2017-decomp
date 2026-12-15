@@ -149,6 +149,23 @@ into the feed. One delta: the vanilla marker gate (club +0x328 bits
 context the day-begin step does not carry -- so the reader's own gates
 (state nibble 6, the <=10 count, the user-club skip) decide display.
 
+The deadline-day card (kind 0x36, batch G). The Competition board's
+"deadline day" item: vanilla arms it from day_end (fcn_0360bf0c) only
+on the window's own last day -- 31 Jan / 31 Aug, the packed date's
+month byte in {1, 8} and day byte 0x1f -- in Master League or Business
+League, with the day's news skip flag (mode + 0xddcf04) clear and no
+kind-0x36 record pending. The cave mirrors day_end's own post at
+0x0360c4e2: fcn_031538bf with the window's eight arguments, all
+constants (pair 0x24fbb38, subject 0x2624040, the two record globals
+0x24fbb78 / 0x24fbb68, the two zero locals). The reader proves it:
+test_reader_window runs the Competition board's own builder
+fcn_036acbc2 against the cave's record and gets texts 0x11402c7
+(team, goals, team), 0x114035d (the names) and 0x114035e (the
+mode_random tail) into the feed. One note for the reader: its card
+branch keys on the focus match's round (+6 & 0xfff == 0x36), not on
+the news kind -- the record is the board's trigger, the round is the
+card's subject.
+
 Sider Lua constraints: one file, one `init`, only `log`, `memory`, string /
 table / math functions; no pcall, no ffi, no bit, no require. The module
 writes ENABLE/THRESHOLD settings into the image each run and installs one
@@ -240,6 +257,7 @@ KIND_FREE = 0xFF              # a slot with any other kind is taken
 KIND_RANK = 0x44              # the ranking item's kind
 KIND_LEADER = 0x45            # the leader item's kind (batch E)
 KIND_DEAL = 0x2C              # the Transfer board's signing item (batch F)
+KIND_WINDOW = 0x36            # the deadline-day match card (batch G)
 KIND_STORY = 0x19             # the Competition board's decisive-fixture item
 
 # batch A: the competition records and the fixture pool the game's own
@@ -272,6 +290,15 @@ POST_ARG1C = 0x24FEEC4        # record +0x20 (masked 0x3fff)
 POST_A_ARG4 = 0x24FBA78       # record +4/+8
 POST_A_ARG18 = 0x24FBAB8      # record +0x10 (u16) / +0x14 (u32 at +4)
 POST_A_ARG1C = 0x24FBAA8      # record +0xc (the poster's read-modify-write)
+
+# batch G: the deadline-day armer's own pushes, from day_end's post at
+# 0x0360c4e2 (the window's own pair, kind, subject, two globals, zeros)
+WINDOW_ARG1 = 0x24FBB38       # record +4/+8: the focus pair read from here
+WINDOW_ARG4 = 0x2624040       # record +0x1c
+WINDOW_ARG5 = 0x20E6FE4       # record +0x20 (masked 0x3fff)
+WINDOW_ARG6 = 0x24FBB78       # record +0x10 (u16) / +0x14 (u32 at +4)
+WINDOW_ARG7 = 0x24FBB68       # record +0xc (the buyer slot)
+OFF_SKIP_FLAG = 0xDDCF04      # u32 in mode data: the day's news skip flag
 
 FCN_MODEINFO = 0x03808865     # cdecl, no args, returns the mode-kind object
 FCN_MODEKIND = 0x038093F1     # ecx = that object, returns the kind in eax
@@ -307,11 +334,19 @@ FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
 #     is unreliable in the emulator: the cave pushes the out-pointer
 #     itself). Steps1/0x18/0x19 only, user pair skipped, kind+pair dedup
 #     inline; the vanilla marker gate is left to the reader.
+#   * the deadline-day card (0x36) for the Competition board -- batch G
+#     -- armed only on31 Jan / 31 Aug in Master League / Business League
+#     with day_end's own eight pushes (all constants, no call mid-push):
+#     the window's pair global, kind, subject, two globals and the two
+#     zero locals. The day's skip flag (mode+0xddcf04) and a pending
+#     kind-0x36 record each stop the arm, so the card lands once and
+#     vanilla's own reader (fcn_036acbc2) picks it up from the board.
 # Scratch is one 0x60 block shared by the sequential blocks: the ranking
 # block keeps today's packed date at [ebp+0] and works in [ebp+0..0x2f],
 # the story block in [ebp+0x3c..0x54], the leader block reuses
-# [ebp+0x10..0x18] after the ranking post is done, and the deal walk
-# takes [ebp+0x20..0x34] last (its date scratch at [ebp+0x34]).
+# [ebp+0x10..0x18] after the ranking post is done, the deal walk takes
+# [ebp+0x20..0x34] (its date scratch at [ebp+0x34]), and the window
+# block reuses [ebp+0x20..0x28] after the deal loop is done.
 # The leader block zeroes EAX before fcn_0313844f: that helper only
 # defines AL (xor al, al) and leaves the caller's upper EAX bytes, so the
 # comp loop's leftover mode pointer would read as "found" otherwise.
@@ -629,6 +664,51 @@ deal_next__:
     inc ebx
     cmp ebx, 0x{DEAL_COUNT:X}
     jb deal_loop__
+window_entry__:
+    call 0x{FCN_MODEINFO:X}
+    mov ecx, eax
+    call 0x{FCN_MODEKIND:X}
+    cmp eax, 0x{MODE_KIND_ML:X}
+    je window_mode_ok__
+    cmp eax, 0x{MODE_KIND_BL:X}
+    jne leave__
+window_mode_ok__:
+    cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
+    jne leave__
+    mov eax, dword ptr [ebp]
+    mov ecx, eax
+    shr ecx, 0x10
+    and ecx, 0xff
+    cmp ecx, 1
+    je window_day_ok__
+    cmp ecx, 8
+    jne leave__
+window_day_ok__:
+    shr eax, 0x18
+    cmp eax, 0x1f
+    jne leave__
+    mov dword ptr [ebp + 0x20], 0x{KIND_WINDOW:X}
+    xor eax, eax
+    lea edi, [ebp + 0x20]
+    push edi
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_HAS_KIND:X}
+    test eax, eax
+    jnz leave__
+    mov dword ptr [ebp + 0x24], 0
+    mov dword ptr [ebp + 0x28], 0
+    lea eax, [ebp + 0x28]
+    push eax
+    push 0x{WINDOW_ARG7:X}
+    push 0x{WINDOW_ARG6:X}
+    push 0x{WINDOW_ARG5:X}
+    push 0x{WINDOW_ARG4:X}
+    lea eax, [ebp + 0x24]
+    push eax
+    push edi
+    push 0x{WINDOW_ARG1:X}
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
 leave__:
     add esp, 0x60
 queue_entry__:
@@ -795,7 +875,12 @@ def _asm():
     return ASM.format(
         CAVE=CAVE, OFF_ENABLE=OFF_ENABLE, OFF_THRESHOLD=OFF_THRESHOLD,
         MODE_OBJ=MODE_OBJ, OFF_MODE_DATA=OFF_MODE_DATA,
-        MODE_KIND_ML=MODE_KIND_ML, FCN_MODEINFO=FCN_MODEINFO,
+        MODE_KIND_ML=MODE_KIND_ML, MODE_KIND_BL=MODE_KIND_BL,
+        KIND_WINDOW=KIND_WINDOW, OFF_SKIP_FLAG=OFF_SKIP_FLAG,
+        WINDOW_ARG1=WINDOW_ARG1, WINDOW_ARG4=WINDOW_ARG4,
+        WINDOW_ARG5=WINDOW_ARG5, WINDOW_ARG6=WINDOW_ARG6,
+        WINDOW_ARG7=WINDOW_ARG7,
+        FCN_MODEINFO=FCN_MODEINFO,
         FCN_MODEKIND=FCN_MODEKIND, FCN_TODAY=FCN_TODAY,
         OFF_EVENT_DAY=OFF_EVENT_DAY, EVENT31=EVENT31,
         FCN_EVENT_ON_DAY=FCN_EVENT_ON_DAY, KEY_USER=KEY_USER,
@@ -995,6 +1080,30 @@ def should_arm_deal(enable, step, pair_lo, pair_hi, user_pair_lo,
     if step not in (1, 0x18, 0x19):
         return False
     return not pending_same_pair
+
+
+def should_arm_window(enable, mode_kind, packed_date, skip_flag,
+                      has_window):
+    """Batch G's decision, in Python: post one deadline-day record.
+
+    Mirrors the vanilla armer's gates the cave can evaluate from the
+    mode state alone: Master League or Business League, the window's
+    own last day (31 Jan / 31 Aug -- the packed date's month and day
+    bytes, year | month << 16 | day << 24), the day's news skip flag
+    at OFF_SKIP_FLAG clear, and no kind-0x36 record already pending.
+    The board and the reader pick the record up from there.
+    """
+    if not enable:
+        return False
+    if mode_kind not in (MODE_KIND_ML, MODE_KIND_BL):
+        return False
+    if skip_flag:
+        return False
+    month = (packed_date >> 16) & 0xff
+    day = (packed_date >> 24) & 0xff
+    if month not in (1, 8) or day != 0x1F:
+        return False
+    return not has_window
 
 
 # ------------------------------------------------------------------ build --

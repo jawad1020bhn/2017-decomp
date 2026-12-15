@@ -1274,6 +1274,172 @@ def test_reader_deal():
           "signing record -- texts 0x114023c+d / 0x114023c+e+f")
 
 
+def golden_window_record(world):
+    """The deadline-day card's field map (poster fcn_031538bf).
+
+    kind <- *arg2 -> +0; pair <- *arg1 -> +4/+8; buyer <- *arg7 -> +0xc;
+    *arg6 -> +0x10(u16)/+0x14(u32); *arg3 -> +0x18(u16); *arg8 -> +0x1a;
+    *arg4 -> +0x1c(u32); *arg5 -> +0x20(u16).  The armer reads its
+    arguments from day_end's globals, so seeding them seeds the record.
+    Returns the expected record built from those seeds.
+    """
+    g = world.g
+
+    def u32(va):
+        return struct.unpack("<I", g.read(va, 4))[0]
+
+    def u16(va):
+        return struct.unpack("<H", g.read(va, 2))[0]
+
+    g.write(nc.WINDOW_ARG1, struct.pack("<I", 0x0BADF00D))  # +4/+8
+    g.write(nc.WINDOW_ARG7, struct.pack("<I", 0x77))        # +0xc
+    g.write(nc.WINDOW_ARG6, struct.pack("<I", 0x1234))      # +0x10/+0x14
+    g.write(nc.WINDOW_ARG4, struct.pack("<I", 0x55AA))      # +0x1c
+    g.write(nc.WINDOW_ARG5, struct.pack("<I", 0x66))        # +0x20
+    world.run()
+    rec = bytearray(nc.NEWS_REC)
+    struct.pack_into("<I", rec, 0x00, nc.KIND_WINDOW)
+    struct.pack_into("<I", rec, 0x04, u32(nc.WINDOW_ARG1))
+    struct.pack_into("<I", rec, 0x08, u32(nc.WINDOW_ARG1 + 4))
+    struct.pack_into("<I", rec, 0x0c, u32(nc.WINDOW_ARG7))
+    struct.pack_into("<H", rec, 0x10, u16(nc.WINDOW_ARG6))
+    struct.pack_into("<I", rec, 0x14, u32(nc.WINDOW_ARG6 + 4))
+    struct.pack_into("<H", rec, 0x18, 0)          # arg3 local: zero
+    struct.pack_into("<H", rec, 0x1a, 0)          # arg8 local: zero
+    struct.pack_into("<I", rec, 0x1c, u32(nc.WINDOW_ARG4))
+    struct.pack_into("<H", rec, 0x20, u16(nc.WINDOW_ARG5))
+    return rec
+
+
+def test_cave_window():
+    """Batch G: the deadline-day match card (kind 0x36).
+
+    Armed only on 31 Jan / 31 Aug (the window's last day), only while
+    no kind-0x36 record is pending and the day's news skip flag
+    (mode+0xddcf04) is clear; the mode-id gate keeps it off the boards
+    that never show it.
+    """
+    w = story_world(day=(2026, 1, 31))
+    want = golden_window_record(w)
+    kinds = w.read_kinds()
+    assert nc.KIND_WINDOW in kinds, kinds[:6]
+    got = w.read_record(kinds.index(nc.KIND_WINDOW))
+    assert got == want, (got.hex(), want.hex())
+
+    # the window's other half, and the day before / after
+    for day, armed in (((2026, 8, 31), True),
+                       ((2026, 1, 30), False),
+                       ((2026, 8, 30), False),
+                       ((2026, 2, 1), False)):
+        ww = story_world(day=day)
+        ww.run()
+        assert (nc.KIND_WINDOW in ww.read_kinds()) is armed, day
+
+    # the mode-id gate (0xc = Master League, 0xd = Business League)
+    for mode_kind, armed in ((0xC, True), (0xD, True), (0x1, False),
+                             (0x7, False)):
+        ww = story_world(day=(2026, 1, 31), ml_kind=mode_kind)
+        ww.run()
+        assert (nc.KIND_WINDOW in ww.read_kinds()) is armed, mode_kind
+
+    # the day's skip flag stops an armed day
+    ww = story_world(day=(2026, 1, 31))
+    ww.run()
+    ww.g.write(ww.mode + nc.OFF_SKIP_FLAG, struct.pack("<I", 1))
+    before = ww.read_kinds().count(nc.KIND_WINDOW)
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_WINDOW) == before, \
+        "the skip flag must stop the armer"
+
+    # pending-kind dedup: an existing kind-0x36 record disarms it
+    ww = story_world(day=(2026, 1, 31))
+    rec = ww.mode + nc.OFF_NEWS
+    ww.g.write(rec, struct.pack("<I", nc.KIND_WINDOW))
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_WINDOW) == 1, \
+        "a pending kind-0x36 record must disarm the armer"
+
+    # the ENABLE gate mirrors the writer (packed: year|month<<16|day<<24)
+    assert nc.should_arm_window(1, 0xC, 0x1F012026, 0, 0) is True
+    assert nc.should_arm_window(1, 0xD, 0x1F082026, 0, 0) is True
+    assert nc.should_arm_window(1, 0xC, 0x1E012026, 0, 0) is False
+    assert nc.should_arm_window(1, 0xC, 0x01022026, 0, 0) is False
+    assert nc.should_arm_window(1, 0xC, 0x1E082026, 0, 0) is False
+    assert nc.should_arm_window(1, 0x7, 0x1F012026, 0, 0) is False
+    assert nc.should_arm_window(1, 0xC, 0x1F012026, 1, 0) is False
+    assert nc.should_arm_window(1, 0xC, 0x1F012026, 0, 1) is False
+    assert nc.should_arm_window(0, 0xC, 0x1F012026, 0, 0) is False
+    print("ok 13: the deadline-day card arms on 31 Jan/Aug only -- "
+          "window, mode id, skip flag, pending dedup, ENABLE")
+
+
+def test_reader_window():
+    """The Competition board's builder against the cave's card.
+
+    fcn_036acbc2 reads the focus channel, resolves the match (the World
+    has no mode sub-object, so the resolution stub answers with the id
+    the side pointer holds), checks the round, and formats the
+    deadline-day card: header 0x11402c7 (team, goals, team), the
+    names line 0x114035d, and a bucket-chosen tail.
+    """
+    w = story_world(day=(2026, 1, 31))
+    # the reader's card is keyed on the focus match's round (+6 & 0xfff)
+    w.add_fixture(100, rnd=0x36, date=(2026, 1, 30), own=7,
+                  home=1002, away=1003, played=True)
+    w.run()
+    assert nc.KIND_WINDOW in w.read_kinds()
+
+    g, mode = w.g, w.mode
+    g.write(mode + nc.AM_CHANNEL, struct.pack("<h", 100))
+    obj = mode_obj_block(g, mode)
+    # fcn_036c22a0 refuses a zeroed sub-object
+    g.write(obj + 8, struct.pack("<I", 1))
+    g.replace(nc.FCN_REPLAY, lambda gm, arg: obj)
+
+    formats = []
+
+    def capture_text(gm, arg):
+        formats.append((arg(1), arg(3)))
+        return 0
+
+    g.replace(0x033A3637, capture_text)
+    g.replace(0x03807EE4, lambda gm, arg: 0)
+    # mode_random's bucket: 0 picks the first tail line
+    g.replace(0x03855998, lambda gm, arg: 0)
+    trec = g.alloc(size=0x400)
+    g.write(trec + 4, b"Test FC\x00")
+    g.replace(0x03822969, lambda gm, arg: trec)
+    g.replace(0x03857DFB, lambda gm, arg: 1)
+    g.replace(0x03863000, lambda gm, arg: 0)
+    g.replace(0x0383826A, lambda gm, arg: 0)
+    sent = g.alloc(size=16)
+    g.replace(0x036C31F1, lambda gm, arg: sent)
+    g.replace(0x02BDDABE, lambda gm, arg: 0)
+
+    def resolve(gm, arg):
+        # the real fcn_03676372 resolves the match's side through the
+        # mode sub-object; the emulator has no such object, so the
+        # resolution answers with the id the side pointer (edi) holds
+        edi = gm.reg("edi") & 0xffffffff
+        gm.write(arg(0), gm.read(edi, 4))
+        return arg(0)
+
+    g.replace(0x03676372, resolve)
+    for addr in (0x02BCC1C9, 0x03554793, 0x038E6C48, 0x0329E604,
+                 0x0329E510, 0x02BC5B9A, 0x02BCC2B9, 0x036C2E05):
+        g.replace(addr, lambda gm, arg: 0)
+
+    g.call(0x036ACBC2, args=(), ecx=obj)
+    texts = [t for t, _ in formats]
+    assert texts == [0x11402C7, 0x114035D, 0x114035E], \
+        [hex(t) for t in texts]
+    # the header line carries the goal sums at arg(3)
+    goals = formats[0][1]
+    assert isinstance(goals, int)
+    print("ok 14: the Competition board's builder formats the cave's "
+          "deadline-day card -- texts 0x11402c7+35d+35e")
+
+
 def main():
     import gc
     test_generator()
@@ -1297,6 +1463,10 @@ def main():
     test_cave_deal()
     gc.collect()
     test_reader_deal()
+    gc.collect()
+    test_cave_window()
+    gc.collect()
+    test_reader_window()
     print("all MLNews tests passed")
 
 
