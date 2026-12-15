@@ -39,6 +39,8 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLTeamSpirit](MLTeamSpirit.lua) | **v6:** updates form at **played match setup** when exactly one controller-slot-0 record matches either participant. An unrelated marked club no longer blocks it. If ownership is unclear, it keeps the previous value. Check the matchup, form and final 90–99 value in the log. | [Rules, examples and native reader](#mlteamspiritlua-version-6-team-spirit-follows-the-form-of-your-club); `test_spirit.py` |
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
 | [MLGrowth](MLGrowth.lua) | **v8:** the tracked squad's exp and training follow an age curve x potential x playtime; every other player gets a hash-driven season on the attributes his position is rated by, with personal ceilings and five decline families. Nothing is stored, so a reload changes nothing. Check a season transition, not just startup OVR. | [Growth mechanics, §12](../MASTER_LEAGUE.md#122-the-growth-system); `growth_cave.py`, `test_growth.py`, `growth_twin.py` |
+| [MLRanking](MLRanking.lua) | The hidden club pecking order (place, points, level - what the AI, negotiation boldness and money formulas read) moves with real results: every played match adds `result x 50 + goal difference x 10` points to both ranked clubs, weighted by the opponent's place, divided by `SCALE` (50000 puts a champion season about +19 and a mid-table season about +5 on top of the game's own event credits). With `FORM` on (the default) each fixture's credit halves for every year past the last two seasons, read from the fixture's own date against the game's day-begin call, so old seasons count less without a single stored counter. Base points are never written, vanilla still sorts the table and rewrites the places, and right after that sort the cave re-runs the game's own level-band pass, so the levels follow the new places in the same run; `SCALE = 0` switches the movement off. Check `RESULT: installed` in `sider.log`, then the table after 28 Jun / 29 Dec. | [The club ranking, §16](../MASTER_LEAGUE.md#16-the-club-ranking); `ranking_cave.py`, `test_ranking.py` |
+| [MLNews](MLNews.lua) | The ranking news arms when the place really moved: on the first of every month in Master League, if the club's place is at least `THRESHOLD` (default 3) away from the event-31 reference at `mode+0xe4c150` and no `0x44` record is already pending, the cave posts the game's **own** trigger with the vanilla armer's byte-identical arguments through the game's own poster (`fcn_031538bf`). The item therefore lands on exactly the screens vanilla puts it on - the general news feed (`InfoNewsGeneral`, `fcn_03685f6c`) and the staff report (`fcn_036d0796`) - because nothing new is routed anywhere. No counter is stored: the gap, the pending check and the day all come from the mode object each run. The same cave also arms the Competition board's decisive-fixture item (kind `0x19`) any day in Master League or Business League: for every competition vanilla itself would name (never ids `0x38/0x39/0x3a/0x67`, host club grade 5, the competition's flag at `+0x208` = 1) that owns a fixture whose `round & 0xfff` is `0x35` and whose date is still ahead of today, with no `0x19` record pending for that competition - posted with `fcn_0360a350`'s own eight arguments through the game's own poster, so `fcn_036a91cc` / `fcn_036a8bf7` (InfoNewsCompe) read it exactly as they read vanilla's (test_reader proves it: the builder formats text `0x11601cd` from the cave's record). And the After-match screen gets a world story on the morning after a matchday: the cave's second block, hooked into that entry's own first call, fills the empty match-in-focus channel (`mode+0xdd0600`) with yesterday's finished world match -- never the user's own fixtures, never competitions `0x38/0x39/0x3a/0x67` -- and the game's own builders format it (test_reader_am: texts `0x11400e7`-`0xe9` reach the feed); the write lives only until the next day-begin clear or day-end overwrite, exactly like vanilla's own. The same day-begin path also keeps the rumor queue fed: the rumor poster `fcn_03624b9b` appends to the entry queue at `mode+0xd5f9f4` only while bit 0 of `mode+0xd604e8` is clear, and nothing in the game ever clears that bit, so after the first rumor entry of a save the queue dried up; the cave clears bit 0 (never bit 1, the training step's) only while the queue holds nothing pending, and the game's own poster feeds it again -- the staff-report and detail lines come back with the game's own texts (test_cave_queue). `ENABLE = false` leaves the game alone. Check `RESULT: installed` in `sider.log`, then the news on the first of a month after your club has moved three places, or on any day a decisive match is coming up. | [The news, §17](../MASTER_LEAGUE.md#17-the-news); `news_cave.py`, `test_news.py` |
 
 ## Developer workflow
 
@@ -2455,6 +2457,36 @@ Read from the DLL's code and strings, not run:
   in the same run, 12 bytes after MatchRatings' cave and ending before `0x03fc9da0`; it
   rewrites the five bytes at `0x03669c92`, the `55 89 E5 83 EC` prologue of the award
   stager `fcn_03669c92` (the `1C` at `0x03669c97` stays, the cave replays it).
+  `MLRanking.lua` version 2 takes `0x02597400`–`0x0259769d` (669 bytes: the 12-byte
+  config -- `SCALE`, `FORM` and the packed today dword -- plus 657 bytes of cave code)
+  in the tail of `.code`, 4.1 MB of zeros from `0x025973d8` that no other module uses
+  (`.trace` and `.xcode` are fully claimed); it rewrites the five bytes at `0x03675fb3`,
+  the `e8 rel32` call from `fcn_03675b95` to the ranking sorter `fcn_03673ef9`, into a
+  call to the cave (the cave credits the fixtures, runs that same sorter, then re-bands
+  the levels with `fcn_036720d7`, so vanilla sorts and levels either way). Version 1's
+  cave at `0x03fc9b70`–`0x03fc9d85` in `.trace` is free again: `0x03fc9b70`–`0x03fc9da0`
+  (560 bytes, after SeasonAwards' cave, before the function at `0x03fc9da0`).
+  `MLNews.lua` takes `0x02597700`–`0x02597b8c` (1164 bytes: the 8-byte config --
+  `ENABLE` and `THRESHOLD` -- plus 1156 bytes of cave code in two blocks) in the
+  same `.code` run, 0x63 bytes after MLRanking's cave; it rewrites the five bytes
+  at `0x03676021`, the `e8 rel32` call that opens `fcn_03676016` (the day-begin
+  step that asks events 31 and 45) and targets `fcn_0381c0e5`, into a call to the
+  cave (the cave runs its first-of-month checks, posts the game's own `0x44` news
+  record through `fcn_031538bf` when the place moved far enough from
+  `mode+0xe4c150`, then -- any day -- walks the competition records and the
+  fixture pool and posts the game's own kind-`0x19` decisive-fixture record for
+  every flagged competition whose round-`0x35` fixture is still ahead of today and
+  has no `0x19` record pending, with `fcn_0360a350`'s own eight arguments; then it
+  replays that same `fcn_0381c0e5` call, so the day-begin step runs either way).
+  The record is read by `fcn_036a91cc` / `fcn_036a8bf7` (InfoNewsCompe), proven by
+  test_reader. The same cave's second block is hooked into the After-match entry
+  `fcn_036c221d`'s own first call at `0x036c2225` (the module patches that site
+  too): when the match in focus (`mode+0xdd0600`) is still empty, the block
+  writes yesterday's finished world match -- never one of the user's own games,
+  never competitions `0x38/0x39/0x3a/0x67` -- into the channel and replays the
+  entry's call, so the game's own After-match builders format the story with the
+  game's own texts (proven by test_reader_am: `fcn_036bad39` emits
+  `0x11400e7`/`0xe8`/`0xe9` into the feed).
   `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`

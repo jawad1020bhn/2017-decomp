@@ -12,7 +12,7 @@ The section numbers used in code comments and older notes are unchanged. Jump to
 | 3–5 | [Day loop](#3-how-a-day-is-processed) · [Calendar](#4-the-year-plan-calendar) · [Fixtures](#5-fixtures-and-match-days) | Day loop vs Skip Match, event dates, match-day links, scores and league pairing algorithm |
 | 6 | [Money](#6-money-salary-fee-wage-bill) | Salary, transfer fee, popularity, wage bill, prize tables and yearly budget step |
 | 7–9 | [Negotiations](#7-negotiations-of-the-users-club) · [Scouts](#8-scouts) · [AI transfers](#9-transfers-of-the-computer-clubs) | User negotiations and contract years, scouts, AI squad plans, candidate filters, offers and deal completion |
-| 10–13 | [Strength](#10-team-strength) · [Roles](#11-team-roles) · [Growth and Team Spirit](#12-growth-team-spirit-youth-retirement) · [Save layout](#13-the-master-league-save-file) | Team strength and roles, Team Spirit (§12.1), growth (§12.2), save container and packed players (§13) |
+| 10–13 | [Strength](#10-team-strength) · [Roles](#11-team-roles) · [Growth and Team Spirit](#12-growth-team-spirit-youth-retirement) · [Save layout](#13-the-master-league-save-file) | Team strength and roles, Team Spirit (§12.1), growth (§12.2), contracts and willingness (§12.4), save container and packed players (§13) |
 | 14–15 | [Open questions](#14-not-found-not-read) · [Investigation commands](#15-how-to-go-on) | Unresolved meanings, candidate routines and how to follow a call |
 | A–G | [Day steps](#appendix-a-steps-of-a-day) · [Career classes](#appendix-b-classes-of-the-career-modes) · [January calendar](#appendix-c-the-year-for-a-league-with-a-january-season) · [Season kinds](#appendix-d-season-kind-by-league-id) · [Role table](#appendix-e-role-table) · [Event callers](#appendix-f-who-asks-for-each-event) · [20-team rounds](#appendix-g-rounds-of-a-league-of-20-teams) | Day steps, career classes, January calendar, season kinds, roles, event callers and a full 20-team schedule |
 
@@ -84,7 +84,7 @@ negotiations, scouts and club accounts, and kind 13 reads one player id at
 | `0xbfd52c` | 365 × `0x214` | **calendar**: one record per day of the year (section 4) |
 | `0xc2cbb0` | u16 | today, as day number of the year, 0 to 364 |
 | `0xc2cbb2` | u16 | the year (the first one comes from the set-up, section 2.5) |
-| `0xcc84cc` | | club ranking: rows of `0x10` bytes, count at `+0x28a0`; `fcn_03138333(club)` returns the number stored for the club (taken to be its place) |
+| `0xcc84cc` | | club ranking: rows of `0x10` bytes, count at `+0x28a0`; `fcn_03138333(club)` returns the number stored for the club (taken to be its place) — the table, its build and its update: section 16 |
 | `0xccb80c` | 851 × `0x118` | squad plan of each club (section 9); count at `0xd06434` |
 | `0xd06438` | 70 × `0x1dc` | **deal records** of the user's club (section 7) |
 | `0xd0f154` | 3 × `0x1e4` | three search slots with 16 results each; taken to be the scouts (section 8) |
@@ -92,8 +92,10 @@ negotiations, scouts and club accounts, and kind 13 reads one player id at
 | `0xddce6d` | byte | when set, most Master League steps of the day are skipped (meaning ?) |
 | `0xddcf02` | u16 | **seed of the mode's random numbers** |
 | `0xddcf04` | u32 | when not 0, the transfer and report steps are skipped (meaning ?) |
-| `0xdddef0` … `0xddf74c` | | club accounts; `0xddf74c` low 24 bits = a money figure set each day from `fcn_03878855` |
+| `0xdddef0` … `0xddf74c` | | club accounts; `0xddf74c` low 24 bits = a money figure set each day from `fcn_03878855`. Also `fcn_031538bf`'s base: the news records sit at its `+0x6c640`, see section 17 |
 | `0xe4a528` | id | the Become a Legend player |
+| `0xe4a530` | 200 × `0x24` | **news records**: kind u32 at `+0`, `0xff` = free; one poster writes them (`fcn_031538bf`), one builder per screen reads them (section 17) |
+| `0xe4c150` | u32 | the place the ranking news compares against, stored by the event-31 armer `fcn_03676016` (section 17) |
 | `0xed3620` | | empty player record |
 
 A date is four bytes: year (u16), month, day. `today` (`fcn_038ae451`) builds it from
@@ -256,7 +258,7 @@ Master League (kind 12), in the order of the code:
    `fcn_0387585e(1)` when the test at `0x03671c55` says so (section 5).
 4. On events 3 and 6 (a window opens): `fcn_0382e072`.
 5. `fcn_03664a3d`; `negotiation_day_begin` (`fcn_0365c89a`) which on events 3 and 6
-   runs the negotiation step once for all records; `fcn_03661f6b`; `fcn_036e20d2`;
+   runs the negotiation step once for all records; `fcn_03661f6b`; `fcn_036e20d2` (12.4);
    `fcn_036dfd10`; `fcn_03656fa5` (449 lines, uses random numbers, rating, salary,
    team strength); `fcn_0364b81c` (event 11).
 6. On events 31 and 45: `fcn_03676016`.
@@ -276,7 +278,8 @@ Master League (kind 12), in the order of the code:
    random numbers). What the 13 numbers stand for: not read.
 5. `negotiation_day_end` (`fcn_0365cbbc`): on event 9 (a window day) the negotiation
    step runs (section 7). Then `fcn_036e2d84` (event 9) → `fcn_036e2557`.
-6. `fcn_0365df66`, `fcn_036e1568`, `fcn_036e067a`, `fcn_0364c065`, `fcn_0366f4bb`.
+6. `fcn_0365df66`, `fcn_036e1568`, `fcn_036e067a` (12.4), `fcn_0364c065`,
+   `fcn_0366f4bb`.
 7. `fcn_0366d620`, `fcn_03640686`, `scout_step` (`fcn_03652198`, section 8).
 8. On event 8 (second window closes): `fcn_0385e248` builds a list for team **4971**
    and `move_players` (`fcn_0389734b`) runs on it. Team 4971 is the empty slot
@@ -401,7 +404,7 @@ Event 9 is on every day of July, August and January.
 |---|---|---|
 | 1.7. | 1 | first day of the season: the year plan is written |
 | 1.7. | 3 | first transfer window opens |
-| 26.7. | 45 | asked by fcn_03676016 (not read) |
+| 26.7. | 45 | asked by fcn_03676016 (section 16) |
 | 4.8. | 10 | asked by fcn_0364c065 and the staff report (not read) |
 | 20.8. | 19 | taken to be a national team day (six a year) |
 | 21.8. | 20 | the day after event 19 |
@@ -409,7 +412,7 @@ Event 9 is on every day of July, August and January.
 | 27.8. | 32 | draw day (process::ProcessCmnLotCheck) |
 | 27.8. | 27 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.8. | 4 | day before the first window closes (the daily scout step is left out) |
-| 31.8. | 5 | first transfer window closes |
+| 31.8. | 5 | first transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.9. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 21.9. | 19 | taken to be a national team day (six a year) |
 | 22.9. | 20 | the day after event 19 |
@@ -422,19 +425,19 @@ Event 9 is on every day of July, August and January.
 | 12.12. | 11 | asked by fcn_0364b81c (not read) |
 | 28.12. | 44 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
 | 29.12. | 43 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
-| 29.12. | 31 | asked by fcn_03676016 (not read) |
+| 29.12. | 31 | asked by fcn_03676016 (section 16) |
 | 29.12. | 11 | asked by fcn_0364b81c (not read) |
 | 30.12. | 28 | asked by fcn_0366f4bb and news functions (not read) |
-| 31.12. | 12 | half-year step of fcn_036e1665 (not read) |
+| 31.12. | 12 | half-year step of fcn_036e1665 (section 12.4) |
 | 31.12. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 31.12. | 22 | asked by fcn_0314910f only (not read) |
 | 1.1. | 25 | money step fcn_03640d19; asked by process::ProcessCmnFinanceReportCheck |
 | 1.1. | 6 | second transfer window opens |
 | 8.1. | 41 | title step of fcn_0362eb70, fcn_036696e1 (process::SpecialTitle, not read) |
 | 11.1. | 26 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.1. | 7 | day before the second window closes (the daily scout step is left out) |
-| 31.1. | 8 | second transfer window closes |
+| 31.1. | 8 | second transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.2. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 6.3. | 17 | asked by fcn_036f5728 (not read) |
 | 7.3. | 16 | asked by the staff report and a transfer news function (not read) |
@@ -453,11 +456,11 @@ Event 9 is on every day of July, August and January.
 | 23.6. | 20 | the day after event 19 |
 | 25.6. | 48 | report step fcn_0363beba (writes a staff report; not read) |
 | 28.6. | 11 | asked by fcn_0364b81c (not read) |
-| 28.6. | 31 | asked by fcn_03676016 (not read) |
+| 28.6. | 31 | asked by fcn_03676016 (section 16) |
 | 28.6. | 49 | money step fcn_03640d19 |
-| 30.6. | 14 | half-year step of fcn_036e1665 (not read) |
+| 30.6. | 14 | half-year step of fcn_036e1665 (section 12.4) |
 | 30.6. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 30.6. | 23 | last day of the season: season-end processing |
 
 For a league with a January season the two halves change places: the first window is
@@ -471,9 +474,9 @@ For a league with a January season the two halves change places: the first windo
 - **1 September and 1 February** (event 30), and the first day of the season
   (event 1): the computer clubs plan their squads and choose players (section 9.2).
   The deals close on window days.
-- **30 June and 31 December** (events 12 to 15, 24): half-year steps. Contract ends,
-  loan returns and the closing of the accounts are expected here; the functions are
-  located, not read.
+- **30 June and 31 December** (events 12 to 15, 24): half-year steps. The marking,
+  execution and renewal of contracts are read here (section 12.4); the closing of
+  the accounts (event 24) is located, not read.
 - **Six dates with a day after** (events 19, 20), dropped in May and June every
   fourth year: taken to be the national team days.
 - **Eight draw days** (events 32 to 39, asked by `process::ProcessCmnLotCheck`) and
@@ -1025,8 +1028,8 @@ Then a switch on the state (13 cases). For state 2, when the answer date is reac
    first figure is cut to **70 %**.
 5. Two scores from 0 to 100 are computed (`fcn_0389b3f8`, 352 lines, and
    `fcn_0389bd94`, 276 lines; both use rating, the squad and `fcn_0389a28a`); the
-   lower one counts. Below 100 it raises the first figure by
-   `(100 - score) / 100` of something (operands lost).
+   lower one counts; both scores read in section 12.4. Below 100 it raises the
+   first figure by `(100 - score) / 100` (the operand, read in section 12.4).
 6. Unless the player's status is 2: three draws of `rand(100)` against
    `fcn_03896290`, `fcn_03896c26` and `fcn_0389675b` (three functions of 169 lines
    each; not read) decide whether the three extra figures are asked.
@@ -1629,7 +1632,9 @@ part):
   `fcn_038b1433`). On success the salary is the larger of the `salary` formula and
   the record's figure. The rest is not read.
 - `fcn_036e2d84` → `fcn_036e2557` (320 lines; event 8; salary, `complete_transfer`)
-  and `fcn_036e067a` (232 lines; events 5, 13, 15): not read.
+  and `fcn_036e067a` (232 lines; runs every day-end; tests events 5, 13 and 15
+  inside): read in part — section 12.4
+  (the renewal write, the offer states 1 and 5).
 - `move_players` (`fcn_0389734b`, 466 lines) is the only function found that writes
   the squad count of a team record together with the squad list. It has two callers:
   the day end (event 8, team 4971) and `fcn_0387585e`.
@@ -1919,7 +1924,8 @@ What the factor is applied to (one caller, `fcn_038b4368`) is not read. Roles al
 ## 12 Growth, team spirit, youth, retirement
 
 Level: the growth system **read and run in the emulator** (November 2026, section
-12.2); whether the game keeps a potential for a player **read** (below).
+12.2); whether the game keeps a potential for a player **read** (below);
+contracts and willingness **read** (section 12.4).
 
 **No potential was found.** The player record of the edit file has no such field
 (`output/edit_fields.tsv`); field `0x2e` of the mode's record is a status band. Age is
@@ -1940,9 +1946,9 @@ read far enough to see that they are not the growth arithmetic (nor is
 | team spirit | read: section 12.1 |
 | youth | strings `PlayerList::CreateObjectYouth` (`0x01f69540`), `ML/MLYouthMemberList` (`0x01f69560`); no class of its own in the type records; the rule that makes youth players is not found |
 | retirement, new players | string `RETIREMENT_PLAYER` (`0x01f21500`); on the first day of a season the Become a Legend branch of the day begin sets a mark on the user's player from age 37 (from 36 with a condition); the Master League rule is not found |
-| contracts | events 12 to 15 on 30 June and 31 December: `fcn_036e1665` (405 lines), `fcn_036e20d2`, `fcn_036e067a`, `fcn_036e1568`; string `PlayerList::CreateObjectUpdateContract`; years of a deal: `fcn_0388a1be` (96 lines, 9 callers) |
+| contracts | **read: section 12.4**; events 12 to 15 on 30 June and 31 December: `fcn_036e1665` (405 lines), `fcn_036e20d2`, `fcn_036e067a`, `fcn_036e1568`; string `PlayerList::CreateObjectUpdateContract`; years of a deal: `fcn_0388a1be` (96 lines, 9 callers) |
 | draws, titles, awards | draws, events 32 to 39: `process::ProcessCmnLotCheck` (`fcn_035e6c9a`), `fcn_036cdb49`; titles, events 41 to 44: `fcn_0362eb70`, `fcn_036696e1`, `process::SpecialTitle…`; award holders: `fcn_0318c209` (12 callers); the player-of-the-year decision itself is staged by `fcn_03669c92` and widened to the user squad by `sider/SeasonAwards.lua` |
-| news, staff reports | `process::InfoNews…`, `process::InfoStaffReportML`, `process::InfoEventML`; `fcn_038551f2(&kind, &value)` posts a news item, `fcn_031538bf(…)` a staff report |
+| news, staff reports | `process::InfoNews…`, `process::InfoStaffReportML`, `process::InfoEventML`; `fcn_031538bf(…)` posts a news record (section 17); `fcn_038551f2(&kind, &value)` was earlier called a news poster here — it is an 85-case career-stats counter switch, not news |
 
 ### 12.1 Team spirit
 
@@ -2155,6 +2161,192 @@ the day step `0x02e8b198`-`0x02e8b9b8` (the hash chain, the season walk and its
 tables), and the `.text` page tail `0x0298c200`-`0x0298c2eb` (236 bytes of tables),
 all zero-checked first; see the memory map in `sider/README.md`.
 
+### 12.4 Contracts: renewal and willingness
+
+Level: **read** in the C of `fcn_036e1665`, `fcn_036e20d2`, `fcn_036e1568`,
+`fcn_036e0e1d`, `fcn_036e067a`, `fcn_036e2557`, `fcn_03664a3d`, `fcn_03663219`,
+`fcn_03662f63`, `fcn_036623d3`, `fcn_038ace2a`, `fcn_0389b3f8`, `fcn_0389bd94`,
+`fcn_0389c563` and `fcn_036e23e7`; not run. What sits behind `complete_transfer`
+(`fcn_0389840a` → `fcn_038913b5`) is not read, so the kinds 1, 7, 8, 9 and 16
+below are names only.
+
+**Two fields this section uses.**
+
+- **Bit 31 of `player + 0xb4`**: "leaves at the coming season end". Written only by
+  `fcn_036e0db7` (41 bytes: `in_ECX` = player; the bit takes the argument). It ends
+  deals at once (7.2 step 1), takes the player out of the pool of 9.5 and out of the
+  squad counts, and is consumed at the next season end below.
+- **The phase of a deal: `deal + 0x74`, low 5 bits.** Setter `fcn_03154619(&n)`;
+  values seen 0, 2, 3, 4, 7, 9, 10; related marks at `deal + 0x1cf`, `deal + 0x98`,
+  bit 22 of the same dword and bits 4-5 of the player's `+0xb4`. (`fcn_031545c9(&n)`
+  writes a different field: the state in dword 5.) Phase 7 is "agreed" and is what
+  `fcn_03649f1f` acts on.
+
+**Marking, day begin, events 12 (31 December) and 14 (30 June): `fcn_036e1665`
+(405 lines).** `fcn_036e20d2` calls it when one of the two events falls on the day
+(date test `fcn_038ae7ca`); it re-tests the date per player. The walk covers every
+player (stride `0xe0`, count at mode `+0x5fecdc`, the empty record at `+0xed3620`)
+and skips a player whose bit 31 is already set. Two paths:
+
+- **The age path.** Taken by the player whose id matches the pair at mode
+  `+0xe4a528` (section 2.2: the Become a Legend player; section 9.5 meets the same
+  pair in the pool test and leaves it not understood) and by entries with an id-high
+  of 0 behind the sentinel branch. Which date applies comes from bits 23-25 of
+  `+0xb8` — the season kind `fcn_0385506f` of the team at the signing
+  (`career_contracts`): **0 → event 12, anything else → event 14**, so each
+  player is tested on his own mid-season date. On that day: field `0x2b` (age) above
+  **35** (event 12) or above **36** (event 14) → `fcn_036e0db7` sets bit 31 and
+  a staff report follows (`fcn_031538bf`).
+- **Everyone else.** Status (`+0xb4` bits 0-3) **0, 1 or 2** and age above **25**
+  → the same date choice → then:
+  - **In a deal** (`fcn_03662383`, record via `fcn_03120721`) whose state (dword 5,
+    low 4 bits) is not 0, 7 or 8: the player is skipped. (A write of state 7,
+    `fcn_031545c9(&7)`, sits in the same branch behind a bit-31 test the outer gate
+    has already excluded; not read further.)
+  - **Otherwise** (no deal, or deal state 0, 7 or 8), **not on loan** (bit 28 of
+    `+0xb8` clear): age **below 45** leads to the draw; age 45 or more marks the
+    player directly (`fcn_036e0db7(1)` plus the report below).
+  - **The draw** (`code_r0x036e1d88`): field `0xd` read as a byte and clamped to at
+    least 70; chance = `(2 × age + 20 − max(field 0xd, 70)) × 2`,
+    raised to `× 10` when the context team's id matches the constant
+    `0x042a4000` in its high bits and `fcn_02c7d227` passes; when the id tests allow
+    (against the team fetched from key `0x21048b6`), `fcn_0389a28a` adjusts it and
+    `−(30 + rand)` is added. `rand(100)` below the chance →
+    `fcn_036e0db7(1)` — bit 31 set — and, when the same id tests pass, a
+    staff report, news kind `0x15` when the mode is Master League
+    (`fcn_038093f1() == 0xc`), and the day noted as `0x14`
+    (`fcn_0382cc64(&id, 0x14)`). The path to the draw is gated by pair-equality id
+    tests (`fcn_02c7d1f7`, `fcn_02c7d227`, section 2) and the word at mode
+    `+0xc2cbb2`; a club-copy branch needs a count above 22 (`0x2c00` in a shifted
+    field) and more than two countable players (`fcn_03117d0f`, not read) to reach
+    it too. On loan (bit 28 set): nothing here — loan returns are event 10.
+
+**Execution, day end, events 13 (30 June) and 15 (31 December): `fcn_036e1568`
+(246 bytes) → `fcn_036e0e1d(half)`.** The half argument selects the leagues:
+per player the season kind of the context team is `fcn_0385506f`, and the gate is
+`kind == 6` or `fcn_03855172(&kind) == half` where `fcn_03855172` returns `kind != 0`
+— so **event 13 processes season kinds 0 and 6, event 15 every kind but 0
+(kind 6 in both)**. Then, per player:
+
+- **status 3** with a field read by `fcn_038278b0` at least `0x14` (20): in no deal,
+  or the deal's state is not 9 or 10 → `complete_transfer(kind 16)`; deal state
+  9 or 10 → bit 30 of `+0xb4` is cleared and the player id is stored at the
+  context's `+0x5c` / `+0x60` (when empty).
+- **bit 31 set**: the player matching the id at mode `+0xe4a528` gets status bits 0-3
+  set to **4** (the status that ends deals in 7.2 step 1); every other marked player
+  goes through `complete_transfer` — **kind 9** when the context id equals the
+  pair at `0x24ffb54`, else **kind 8** — with a staff report and
+  `fcn_03618cc1(player, 1)` when an id test against the team of key `0x21048b6` passes
+  (or the player is on loan to it).
+
+**The renewal write, on 31 January and 31 August: `fcn_036e067a`.** The function
+runs at every Master League day-end (the skip byte `+0xddce6d` clear) and gates its
+walk on `window_last_day` (`fcn_03889a55`: true on 31 January and 31 August) and mode
+`+0xddcf04 == 0` — the exact two dates every contract end in the saves of section 13
+falls on, so that is when renewals happen in practice. For a player whose **contract end
+`player + 0xb0` falls on today** (the first three bytes of the date, from
+`fcn_038ae451`) and whose club passes — not on loan: a 7-bit field around bits
+7-14 of `club + 0x314` is not all ones (the same dword `fcn_03649f1f` writes with
+`0x7f80`); on loan: the pair test `fcn_02c7d1f7` against the team of key
+`0x2104766` — with a deal record behind it (`fcn_03120721`):
+
+```
+player + 0xcc = deal + 0x7c                   -- the agreed salary
+player + 0xb0 += ((deal + 0x74) >> 9) & 0xf   -- the agreed years, added to the year
+fcn_036df404(deal)                            -- deal + 0x80 .. +0x8c move to
+                                               -- +0xdc .. +0xe8 and are cleared
+fcn_03662323(deal)                            -- state, years, figures and the date
+                                               -- at +0xd8 are reset
+```
+
+The date matching with the club test failing → `complete_transfer(kind 7)` with
+the key `0x24ffae8`. What happens to a contract that ends with no deal behind it:
+not read. On **event 5's** day the same walk clears status bits 4-5 when both are
+set, and — when the context team differs from the id at `0x24ffae8` — sets
+bits 6-10 of `+0xb4` to `fcn_0364c9f7(today) + 1` (the years-at-club counter) and
+sends news kind `0x51` with that value for the player matching `+0xe4a528` (or an
+entry with an id-high of 0). The walk also drops stale deal records with
+`fcn_03652562`.
+
+**The same write, earlier: phase 7 in `fcn_03649f1f`.** The day-end step of 7.4
+walks the deal records and, when `deal + 0x74` low 5 bits is 7, writes the same two
+fields (`+0xcc` from `deal + 0x7c`, `+0xb0` extended by bits 9-12) and clears bits
+4-5 of `+0xb4` when they read `0x20`. Which of the two sites runs first, and how a
+second application is avoided, is not read.
+
+**Where the agreed terms come from.**
+
+- On the first day of the season (event 1) `fcn_03664a3d` → `fcn_03663219`: for
+  every player whose contract ends within 366 days (`fcn_03135cea(&end, &today)`) and
+  who is in a deal whose phase is not 1, 2, 5, 7, 8, 10 or 11, `fcn_03662f63(deal,
+  …)` runs:
+  - `years = fcn_0388a1be(…)` → `deal + 0x74` bits 9-12;
+  - `deal + 0x7c = money_clamp(fcn_038ace2a(player))`, where
+    `fcn_038ace2a = salary formula × (1 + (60 − value) / 200)` for a value
+    (`+0xb4` bits 23-29, section 9.8) below 60;
+  - the phase becomes 2, or 3 with bit 22 set; a player with bit 31 sends the deal
+    to phase 9 and stops; deal state 9 or 10 gives phase 10;
+  - **the candidacy test** `fcn_036623d3`: not bit 31, deal state not 9 or 10, and
+    — when the club's count at `club + 0x328` bits 9-15 is above 16 — a
+    value of at least 20 on event-3 days and at least 30 otherwise; a squad of 16 or
+    fewer passes without the value test. Failure parks the deal in phase 4 (only when
+    bit 31 is clear);
+  - `+0xb4` bits 4-5 become `0x20`, `deal + 0x1cf` is set, and the terms archived at
+    `+0xdc …` are restored into `+0x80 …`.
+- `user_deal_step` (9.8) sets **phase 7** at its deadline (four places); the
+  negotiation dialog `fcn_03898af6` sets phases too (values not read).
+
+**Willingness: `fcn_0389b3f8` and `fcn_0389bd94`** (`names.tsv` `willingness_a` /
+`willingness_b`; scores 0 to 100). Both take `(&club, &player, &out, &flag)`, leave
+the score in the return register (the C shows void; the callers read it), and exit
+early without one for the empty player `0x2521164` / `0x2521168`, the empty club
+`0x2521194`, status 6, and `fcn_038583ac`. Both end with the same two tails:
+
+1. in one of the 3 × 16 result lists at `mode + 0xd0f154` (section 8) → the
+   score becomes `max(160 − field 0xd, score + 20)`;
+2. in a deal record whose `+0x1cd` is not 0 → field `0xd` is read
+   (`fcn_03853b42`; the value is dropped in the C).
+
+`fcn_0389b3f8` sums: the fit `fcn_0389a28a × 100` (below 101 → −50,
+above 249 → +35, else a draw), age below 24 → +20, mark 29 of `+0xb8`
+→ +30, status 1 → +15 or a draw of −10 / −5 / +20 / +50,
+`fcn_038b1433(club)` 2 → +30 or +40 by age (36), 1 → −10, else age
+below 21 → −20, 21 to 23 → −10, older → a draw,
+`fcn_0388cf3d` → +20, band `fcn_0385400e` 6 → −5, 7 and above
+→ −15, team role `+0xc4` 1 or `0x13` → −20, `0x12`
+→ −50, the user's own club → +15; a config test at `0x2521194` adds
+the fit branch.
+
+`fcn_0389bd94` starts from **50** and adds: two `fcn_0389a28a` fits (target club and
+current club) with a draw difference scaled by `/10` and doubled below 131 (status 1
+fixes the first draw at 150), the two wage tests `fcn_038897ed(player + 0xbc,
+club + 0x310)` for target and current club (+10 / −5), the club byte at
+`fcn_031b1c34(club) + 0xe` against `fcn_0388a05a(player)` —
+`(difference × 10) < −19` costs a draw of 13, status 1 → +20 or
+`50 − value` for a value below 51 (value = `+0xb4` bits 23-29), a loan under the
+key `0x216a716` → `(deal + 0x18) / 2 − 10`, the target club being that key
+→ the low 2 bits of mode `+0xbf` give +20 (3) or +5 (2), and the same team-role
+penalties.
+
+**Use.** `negotiation_step` takes the lower of the two scores (7.2 step 5). The
+wrappers `fcn_0389c7cb`, `fcn_0389d135` and `fcn_0389d9d2` call them from
+`user_deal_step`, from case 3 of the negotiation step (`fcn_03658371`) and from the
+AI deal steps (`fcn_0389e053`, `fcn_0389e1e5`, `fcn_0389ec18`, `fcn_038a2b31`,
+`fcn_03155e08`, `fcn_0389e2da`, `fcn_03291daa`).
+
+**A separate chance: `fcn_036e23e7`.** It returns true when `fcn_0389c563(&club)`
+is above 99, else when `rand(100)` is not above it. `fcn_0389c563` = fit
+`fcn_0389a28a(user club, target)` + a draw (+50 up to 100, +30 up to 200, else 0) +
+`fcn_038b1433(user club)` (kind 2 → −30 below age 36, −50 from it;
+kind 1 → +10). `fcn_036e2557` (320 lines; event 8 through `fcn_036e2d84`,
+window days; the offer records at mode `+0xd0e660`) uses it in case 1: the date
+(`fcn_03889a55`) and window (`fcn_03889282 < 0x20`) gates, age below 37
+(`fcn_03120473()`) and the chance true → state 4, with the figure from
+`fcn_038ac66e` and the years from `fcn_0388a1be` in the record; otherwise state 2.
+Case 5 closes with `complete_transfer(kind 1)` and writes the figure from the
+record's `+4` into `+0xcc` of a record fetched with `fcn_03822663` (which record:
+not read).
+
 ## 13 The Master League save file
 
 Level: the table **read**; the content **seen in two saves of one career** (see below).
@@ -2187,7 +2379,9 @@ block ends with the data). All numbers of the block are big-endian:
 | per chunk: one dword | a running offset; not used |
 | per chunk | a zlib stream (`78 da`) |
 
-18 chunks. `player_block` in `sider/window_report.py` unpacks it. This is why a search
+18 chunks. `player_block` in `sider/window_report.py` unpacks it; `tools/season_outlook.py`
+reads one save's season outlook from it (today, the bit-31 leavers, the contract
+ends, the next `window_last_day`). This is why a search
 of the data for player names or club ids finds nothing. The order and the offsets of
 a record are those of the running game (`+0x2c` is the number of the record, `+0x30`
 and `+0x34` the player id, the name from `+0x38`), so the game's own rating function
@@ -2231,17 +2425,19 @@ career only where the mode reads the database again; where that happens is not f
   whether a budget limits a club; the years of the contract (`fcn_0388a1be`); the
   two tests `fcn_0388bce3` and `fcn_0388f107`; what tells mark 29 from mark 30;
   where a slot gets "loan" and the state 9; how often the choosing step is repeated
-  on its days; the rest of `user_deal_step`, `fcn_036e2557`, `fcn_036e067a`
-  (section 9).
-- Growth, youth, retirement, new players, contracts (section 12); of team spirit the
-  Master League bonuses and the six places of the match AI (12.1).
+  on its days; the rest of `user_deal_step` and of `fcn_036e2557` (sections 9 and
+  12.4).
+- Growth, youth, retirement, new players (section 12); of team spirit the Master
+  League bonuses and the six places of the match AI (12.1); of contracts (12.4) the
+  kinds of `complete_transfer`, the cases of `fcn_036e2557` after 1 and 5, and the
+  meaning of the id at `+0xe4a528` in Master League.
 - What the screens call each amount of the account (sections 6.4, 6.7); the grade of
   28 June and the two sums taken off the yearly transfer money (6.7); `fcn_03649f1f`
   (event 24); where the screens multiply amounts by 100.
 - What moves `x` during a career (section 6.5); the meaning of field `0x2e`, of the fee
   formula's `kind`, of the 13 deal states and of `day_state`.
-- The other twelve cases of the negotiation step, and the lost fraction arithmetic in
-  the one that was read.
+- The other twelve cases of the negotiation step (in the one that was read, the
+  willingness fraction raises the figure — section 12.4).
 - Season end (`fcn_035feb08` and the event-23 block).
 - Calls through tables of function pointers are not resolved in `calls.tsv.xz`.
   `output/classes.tsv.xz` (9,814 tables of 6,932 classes) gives the class and
@@ -2269,6 +2465,345 @@ order of what they would explain: `fcn_0385400e` (band), `fcn_038ab5ea`,
 (money of a deal), `fcn_0377661c` (knock-out fixtures), `fcn_038b9827` (growth).
 
 Use the before/after career snapshots in `ML saves/` to compare candidate fields with known players. To confirm a screen label, obtain the matching in-game observation as well.
+
+## 16 The club ranking
+
+The **classement** of clubs: a table of every ranked club with its place, its points
+and a level. The money formulas (section 6), the negotiations (section 7), the AI's
+choice of slots (section 9) and the strength worked out for the two elevens (end of
+section 9) all read it. Level: the table and the build and the update are read; the
+combination behind the points and the display steps are not.
+
+### The table
+
+`mode + 0xcc84cc`, count at `+ 0xccad6c` (the save's file `0x92262c`, section 13),
+rows of `0x10` bytes:
+
+| offset | |
+|---|---|
+| `+0x00` | club id |
+| `+0x04` | place, 1 to the count; `fcn_03138333(club)` returns it (300 when the club is not in the table) |
+| `+0x08` | points, the base (u16) |
+| `+0x0a` | points, the working value the sort uses (u16) |
+| `+0x0c` | the last amount added (u16) |
+| `+0x0e` | level (byte) |
+
+### The build: career setup
+
+`career_setup` (`fcn_035f445b`) calls `fcn_03675042` once. For every team that passes
+its gates — not the empty key, byte `(team + 0x31e) & 7` 0, league field
+`(team + 0x314) & 0x7f` not `0x52` (one team in each sample save is out), up to 650
+rows — it writes a row with **both point fields = `fcn_03674dbf(team)`**: a walk over
+the squad (count at `team + 0x328` bits 9-15, players from `+0xf8`), so the starting
+score is the club's **squad strength** (the exact combination: read in part). Then:
+
+- **Sort** — `fcn_03673ef9` copies the rows and calls `std::sort` with the comparator
+  at `0x03672087`: a **signed compare of the high word of the dword at `+8`, that is
+  the working points at `+0x0a`, greater first** (disassembly). The place becomes the
+  row's index + 1.
+- **Level from the place** — `fcn_036720d7`: place below 11 → 9, 21 → 8, 51 → 7,
+  81 → 6, 121 → 5, 171 → 4, 221 → 3, 261 → 2, 301 → 1, else 0. The sample saves show
+  exactly the levels 0 to 9, with 9 on the top ten. The same pass computes a second
+  figure by place (40 to 90) and hands it to `fcn_03822723` (not read).
+
+### The update: event 31, 28 June and 29 December
+
+Day begin (`fcn_0360a350`) asks event 31 (section 4.3, "asked by `fcn_03676016`") and
+`fcn_03676016` runs (both of its mode branches):
+
+1. A snapshot first: for up to 32 clubs (and on the else-path the club of key
+   `0x21017c6`) the place and the working points are stored, for the movement display
+   — the per-club `fcn_03672359` and the six `fcn_03674460` calls: not read.
+2. `fcn_03675b95(0)`:
+   - every row: `+0x0c := 0`; the one team whose league marker
+     `((team + 0x314) >> 7) & 0xff` is not `0xff` also gets `+0x0a := 0xffff` (the
+     marker is `0xff` for 625 of the 626 teams in the saves — 127 is the normal case);
+   - a list of (club, value) is gathered from the **competitions** (`+0x552e80`,
+     section 9.1's records): kind 3 with the word at `+0x4e` equal `0xffff` → the two
+     clubs `fcn_03863437` / `fcn_03863542` return (which two: not read) get the values
+     of the **static table `0x2101890`** for kinds 1 and 2; leagues passing
+     `fcn_0381e26b` and `fcn_038a4e3b(comp, 1)` → each slot of `fcn_0381e21b(comp)`
+     (count `+0x844`, `0xc` bytes from `+0x34`) whose `(slot + 4) & 0x3f` is below 4
+     gets the table's value for that kind. The table holds fixed numbers out of the
+     exe — the first entries: kind 1 → 50, kind 2 → 40;
+   - for each listed club: **`+0x0a := (+0x08 base) + value`** and `+0x0c := value`
+     (the gate, in the C and in the disassembly: the team's league marker is `0xff` —
+     the normal case);
+   - `fcn_03673ef9` sorts again, so the places become the new order;
+     `fcn_03674a22(0)` runs next (levels again? not read).
+3. Event 45 is asked after (not read).
+
+### What does not happen
+
+- **The base at `+0x08` is written only by the build** — nothing in the day loop
+  writes it. Transfers, growth and match results never change it, and the additions at
+  event 31 are fixed numbers from the exe's table: the same for every career and every
+  year, not depending on scores, opponents or goal difference.
+- The four sample saves — all before the first event 31 of their careers — show
+  `+0x0a == +0x08` on all 499 rows, `+0x0c == 0`, and **the same top rows in both
+  careers**: the table exactly as career setup left it.
+
+### Implemented
+
+`sider/MLRanking.lua` adds a movement on top of this: the five bytes at
+`0x03675fb3` (the `call fcn_03673ef9` at the end of `fcn_03675b95`, so only
+event 31 is hooked) become a call to a cave in the tail of `.code` at
+`0x02597400`. The cave credits every played fixture for both ranked clubs
+(`result x 50 + goal difference x 10`, goal difference clamped to +/-3,
+weighted by the opponent's place, divided by `SCALE`), writes `+0x0a` only -
+the base at `+0x08` is never touched - and then runs that same vanilla sort,
+so the places are still rewritten by the game. With `FORM` on (the default)
+the cave reads today from the game's own day-begin call and halves each
+fixture's credit for every year past the last two seasons, so old seasons
+count less while the number stays a function of the fixtures - a reload
+changes nothing, and a fixture with no date counts full weight. Right after
+the sort the cave calls `fcn_036720d7` itself, so the levels follow the new
+places in the same run: the AI's transfers, negotiations and money read the
+cave's table, not last season's. Read and design notes in
+`sider/ranking_cave.py`, tests in `sider/test_ranking.py`.
+
+### Not read
+
+`fcn_03674dbf`'s exact combination; which clubs `fcn_03863437` / `fcn_03863542`
+return; the word `+0x4e` of a competition; `fcn_03674a22`, `fcn_03672359`,
+`fcn_03674460`; the second figure of `fcn_036720d7` and `fcn_03822723`; the values of
+the whole table `0x2101890`.
+
+## 17 The news
+
+Every item of news is a **record**, not text: two hundred slots of `0x24` bytes at
+`0xe4a530` in the mode data, kind u32 at `+0`, `0xff` = the slot is free (so a fresh
+table is filled `0xff`, not zeroed — a zeroed kind can never be posted into). One
+function writes records: `fcn_031538bf` (stdcall, eight stack arguments, `ecx` =
+`0xdddef0`, the table at its `+0x6c640`;30 callers across the game). One builder per
+screen reads them: the builder scans for its kind, formats a text id with the
+record's arguments (`fcn_033a3637(&buf, text_id, args)`) and posts the line to that
+screen's feed. **The kind is the routing** — a record is seen only by the builders
+that look for its kind, and each of those builders runs in exactly one screen
+process.
+
+### The ranking item (kind `0x44`)
+
+Vanilla arms it in `fcn_03676016` (the day-begin step that asks events 31 and 45):
+on event 31's day (`fcn_038558cc` against the day counter at `0xc2cbb0`, mode kind
+≠ `0xb`) it posts kind `0x44` with eight fixed arguments — the id pair read from
+`0x24fee94`, the kind, two zero locals, and the constants `0x262b1b8`, `0x21017c4`,
+`0x24feed4`, `0x24feec4` — then stores the club's place at `0xe4c150` and rebuilds
+the ranking. Two builders read `0x44`, and only two:
+
+| builder | screen |
+|---|---|
+| `fcn_03685f6c` — only caller `fcn_0368e696`, the builder chain of **InfoNewsGeneral** | the daily news feed: compares the place now with `0xe4c150`, texts `0x11401c4`–`0x11401cb` (improved / worse / first / unchanged) with the two places as arguments |
+| `fcn_036d0796` — callers `fcn_03682f42` (**InfoStaffReportML**) and `fcn_036d9140` (**InfoStaffReportBL**) | the staff-report side of the same item |
+
+So a `0x44` record posted with the vanilla arguments lands on exactly the screens
+vanilla puts it on — the general news feed and the staff report — because it *is*
+vanilla's record, written by vanilla's poster, read by vanilla's builders.
+
+### The boards (phase-1 catalog)
+
+The news menu is seven screens; the class records name each one and its entry
+method (from `output/classes.tsv.xz`), and each entry dispatches to its own
+builders:
+
+| screen (process::) | entry | builders | how it reads |
+|---|---|---|---|
+| InfoNewsGeneral | `fcn_0368e696` | 15 + finalizer | scans `0xe4a530` directly (`0x44`, `0x45`, one unidentified) + 11 state builders |
+| InfoNewsCompe | `fcn_036b6a3a` | 14 | records of stride `0x24` through a pointer at `process+0x10`; kinds `0x16`, `0x17`, `0x18`, `0x19`, `0x20`, `0x35`, `0x36`. The poster caps `0x35` at ten entries, which only makes sense if this table is `0xe4a530` (confirmed by test in batch A) |
+| InfoNewsGrowth | `fcn_036933f4` | 10 | kinds `0x30`, `0x31`, `0x37` (+ `0x32`/`0x33` candidates) + state builders |
+| InfoNewsTransfer | `fcn_036a7949` | 29 | kinds `0x14`, `0x1a`, `0x1b`, `0x2b`, `0x2c`, `0x2e`, `0x2f` (+ `0x2d` candidate) + state builders |
+| InfoNewsAfterMatch | `fcn_036c221d` | 7 | **state only** — walks recent results (source offset still to trace), no table scan |
+| InfoNewsBeforeMatch | `fcn_036cd7f4` | 12 | state only (previews) |
+| InfoStaffReportML / BL | `fcn_03682f42` / `fcn_036d9140` | — | kinds `0x38`, `0x31`, `0x44`, `0x45`, `0x42` and feed `0x4d` |
+
+Also present, not yet walked: InfoNewsAfterMatchDetail (`fcn_036ba046`), the four
+InfoEvent screens, and the menu-side readers in `.trace` (kind `0x15` is read at
+`0x02a036cd` and friends).
+
+### The record layout and the day tag (read in the builders)
+
+The Compe builders receive the table through their parameter: `param+0x10` =
+first record, `param+0x14` = end (count = (end−start)/`0x24`), `param+0x20` =
+today's day counter — so a builder knows the same day the poster wrote. From
+`fcn_036a91cc` and `fcn_036b0014`, the record fields are:
+
+| offset | size | field |
+|---|---|---|
+| `+0` | u32 | kind (`0xff` = free) |
+| `+4` | u16 | id pair low, from the poster's first argument (a global) |
+| `+8` | u16 | id pair high, same global +4 |
+| `+0xc` | u16 | poster arg1c (global) **& `0x3fff`** |
+| `+0x10` | u16 | poster arg18 (global, low word) |
+| `+0x14` | u32 | poster arg18 (global +4) |
+| `+0x18` | u16 | **day-of-year tag = the day the item was armed** — `fcn_036a91cc` keeps a record only when `record+0x18 == param+0x20` (today), so every table item lives on exactly the day it was posted; a stale record is invisible, not deleted |
+| `+0x1a` | u16 | poster arg20 (local, usually 0) |
+| `+0x1c` | u32 | poster arg10 = today's packed date from `fcn_038ae451` |
+| `+0x20` | u16 | **subject id** — poster arg14, resolved by the builder through `fcn_038e0ab4(&id, 0x33)` / club records, i.e. the id of the club/competition the sentence is about |
+
+Two consequences for arming: (1) an item armed today shows today (the day tag
+*is* the display condition — no clearer is needed for display, only for slot
+reuse); (2) the subject id makes every kind world-capable — the record itself
+carries which club/competition the story names.
+
+### Kind → armer map (read in the C; every armer is a caller of `fcn_031538bf`)
+
+| kind | posted by | board(s) reading it |
+|---|---|---|
+| `0x11` | `fcn_036fe37a` (kind arg unresolved) | Competition (candidate) |
+| `0x14` | `fcn_0389a95a`, `fcn_036e1665` (arg check pending) | Transfer (`fcn_036960cc`) |
+| `0x15` | contract marking, `fcn_036e1665` region | menu-side `.trace` readers |
+| `0x16`, `0x18` | **no poster caller posts them** — every `fcn_031538bf` caller was checked arg-precisely; open: the computed-kind callers (`fcn_03627a64`, `fcn_036365e6`, `fcn_0367affd`, `fcn_036e0e1d`, `fcn_036e1665`, `fcn_036fe37a`, `fcn_03705515`, `fcn_0388c8e7`) | Competition |
+| `0x17` | **retracted** — `fcn_03634e91` does *not* post `0x17` (the `0x17` in it is an RNG bound for `fcn_03855998`, not the kind; it is a training-family poster, kind still unresolved); armer unknown | Competition (`fcn_036b4f6c`, `fcn_036b5ad8`) |
+| `0x19` | `fcn_0360a350` (day begin) — **full recipe below** | Competition (`fcn_036a8bf7`, `fcn_036a91cc`) |
+| `0x13`, `0x3b`, `0x3f` | negotiation steps `fcn_03659b50` (three calls) | readers to find |
+| `0x1a` | `fcn_0388aeed` (three calls) | Transfer (`fcn_03697c5b`) |
+| `0x1c` | `fcn_036dfd95` | reader to find |
+| `0x20` | `fcn_0366365b`, `fcn_036e067a` | Competition (`fcn_036a94d5`) |
+| `0x22`, `0x2d` | `fcn_0364f2ca` | readers to find |
+| `0x23`, `0x24` | training focus `fcn_036225f8` / `fcn_0362274d` | Growth (candidates) |
+| `0x25` | `fcn_0366365b` | reader to find |
+| `0x26` | `fcn_036e2557` | reader to find |
+| `0x28` | `fcn_0388aeed` (second branch) | reader to find |
+| `0x2b` | `fcn_03649f1f` | Transfer (`fcn_03696e16`) |
+| `0x2c` | `fcn_03658eda`, `fcn_03652df0` | Transfer (`fcn_0369f8bc`, `fcn_036a06b0`) |
+| `0x2e` | `fcn_03649f1f`, `fcn_0364b1b6`, `fcn_0364b81c` | Transfer (`fcn_036a5bee`) |
+| `0x2f` | `fcn_0364b1b6` | Transfer (`fcn_03697308`) |
+| `0x30`, `0x31` | appearance/training steps `fcn_03626f8d`, `fcn_0362752f`, `fcn_0362299a` | Growth (`fcn_0368e749`, `fcn_0368eb03`) + staff (`fcn_03627a64`) |
+| `0x32`, `0x33` | rumor poster `fcn_03624b9b` | Growth candidate `fcn_0368fac5` (to verify) |
+| `0x34` | deal step `fcn_0388c8e7` (poster caps it at 16) | reader to find |
+| `0x35` | `fcn_031539af` (poster wrapper, cap 10) — **dead code**: the function has no callers and its address appears nowhere, so vanilla never posts `0x35`; waking it needs the `this` object its arg4 reads | Competition (`fcn_036aa085`) |
+| `0x36` | `fcn_0360bf0c` | Competition (`fcn_036acbc2`) |
+| `0x37` | `fcn_03629107` | Growth (`fcn_03692729`) |
+| `0x38` | report day `fcn_0363beba` | staff (`fcn_0367bc76`) |
+| `0x39`, `0x3a` | `fcn_036497b5`, `fcn_03649f1f` | readers to find |
+| `0x3b` | negotiation `fcn_03659b50` | reader to find |
+| `0x3d`, `0x3e` | `fcn_036582ac`, `fcn_0366365b` | readers to find |
+| `0x40`, `0x41`, `0x1d` | contract `fcn_038913b5` (eight calls; `0x1d` seven times) | reader to find |
+| `0x42` | `fcn_036838c8` | staff (candidate) |
+| `0x43` | day begin `fcn_0364b81c` | reader to find |
+| `0x44`, `0x45` | event 31 / event 45 branches of `fcn_03676016` | General + staff (above) |
+| `0x4d` | staff feed via `fcn_035d5060` | InfoStaffReportML |
+
+The `0x45` armer being `fcn_03676016`'s second event branch matches its reader
+texts (`0x11601bd`/`0x11601be`, the rank-1 walk): the game arms the "leader"
+item on a different event day than the user club's `0x44`.
+
+### The kind `0x19` recipe (batch A's first mirror)
+
+`fcn_0360a350` is the day-begin master; for each competition (records of stride
+`0x224`, count at `[mode+0x5fece8]`) it posts `0x19` when **the competition's
+decisive fixture is still in the future**:
+
+* the competition's word at `+0x208` equals 1 (writers of this flag not yet
+  found — treat it as vanilla's eligibility gate);
+* a fixture scan of all 9000 fixtures (stride `0x24c`): `(u16+6) & 0xfff ==
+  0x35` (the decisive round code) **and** the fixture belongs to this
+  competition (`fcn_0385662c` on both ids) **and** the fixture date
+  (`u16+8`) is later than the cutoff `var_24h` (a `fcn_03135c6a(&30)`
+  window — day±30 family, exact origin open).
+
+The post (disassembly at `0x0360ac35`–`0x0360ac90`, pushes right-to-left):
+
+| push | value | lands in |
+|---|---|---|
+| 8th | `0x24fba78` (global id pair) | `+4`, `+8` |
+| 7th | `&local = 0x19` | `+0` kind |
+| 6th | `&local = mode+0xc2cbb0` (day of year) | `+0x18` day tag |
+| 5th | `eax` = `fcn_038ae451` return (today) | `+0x1c` packed date |
+| 4th | `&local = competition id` | `+0x20` subject |
+| 3rd | `0x24fbab8` (global) | `+0x10` / `+0x14` |
+| 2nd | `0x24fbaa8` (global) | `+0xc` (masked) |
+| 1st | `&local = 0` | `+0x1a` |
+
+with `ecx = mode+0xdddef0`. Mirroring these eight pushes under a condition we
+compute ourselves (same fixture scan, our own cutoff) arms a story the game's
+own builder `fcn_036a91cc` will show on the Competition board on the day it is
+armed — the day tag and subject id both come from vanilla's own convention.
+
+**State-built boards need a different technique.** InfoNewsAfterMatch and
+InfoNewsBeforeMatch never consult the table — their builders format sentences
+straight from result/fixture state. Adding a story there means adjusting a
+condition inside the builder (the vanilla-first delta pattern), and the screen
+guarantee comes from the builder running only inside its own process.
+
+### Second channel: the entry queue at `0xd5f9f4`
+
+A separate list (count at `0xd5f9f4`, entries from `0xd5f9f8`, stride `0x1c`,
+cap 100, states 1/2/3/4/7) feeds detail lines: `fcn_038b2fc4`'s growth award
+asks it for an entry, the training step and the rumor poster `fcn_03624b9b`
+write it, and readers sit in `CmnStaffReportCheck` (`fcn_03606cfd`),
+`MonthlyBestElevenCheck` (`fcn_0360f0fc`) and `fcn_03621fab`. It is not the
+record table; batch D reads it before anything touches it.
+
+### Still open (phase-1 remainder)
+
+Armers for `0x16`, `0x17`, `0x18` (no literal-kind poster found — computed-kind
+callers pending) and for `fcn_03634e91`'s training post; the full reader set of
+every kind (each `== 0xNN` scan across all C files, including `.trace` menu
+code); **who clears records** (no clear found — but the day tag means an item
+shows only on its armed day, so batch A v1 can arm with dedup-if-present, the
+same spam-proof strategy MLNews v1 uses); the result list InfoNewsAfterMatch
+walks; text-id meanings (the language file); the InfoEvent screens and
+AfterMatchDetail; the queue's display path; the flag at competition `+0x208`
+and the exact cutoff `var_24h` of the `0x19` condition.
+
+### Implemented
+
+`sider/MLNews.lua` posts the ranking trigger when it is news. Its cave sits in the
+`.code` tail at `0x02597700` (0x63 bytes after MLRanking's cave), installed by
+rewriting the five bytes at `0x03676021` — `fcn_03676016`'s own first call,
+`call fcn_0381c0e5` — into a call to the cave; the cave runs its checks, then
+replays that same call and returns into `fcn_03676016`, so the day-begin step runs
+either way. Every run it checks, in order: `ENABLE`; a mode object; Master League
+(`fcn_038093f1` = `0xc`); the first of the month (`fcn_038ae451`, day byte);
+**not** event 31's day (`fcn_038558cc` — that day vanilla arms `0x44` itself, and
+two records would be two items); a set reference at `0xe4c150`; a gap of at least
+`THRESHOLD` (default 3) between the place now (`fcn_0381e2eb`, key `0x21017c6` →
+`fcn_03138333` over `0xcc84cc`) and that reference; and no `0x44` record already
+pending (`fcn_0313844f` over the table). Only then does it call `fcn_031538bf` with
+the vanilla arguments — the record is byte for byte the record the event-31 armer
+writes, asserted in `sider/test_news.py` against the constants read back from the
+executable. Nothing is stored anywhere: the gap, the day and the pending check are
+recomputed from the mode object each run, so the same save arms the same news, and
+once the game drops the record the next qualifying first-of-month arms again.
+`ENABLE = false` writes nothing. Design and addresses: `sider/news_cave.py`.
+
+Three more stories ride the same cave (same file, same `ENABLE`, one
+hooked call each):
+
+* **The Competition board's decisive-fixture item (kind `0x19`, batch A).**
+  Any day, in any mode with a mode object: for every competition the game
+  itself would name — never ids `0x38/0x39/0x3a/0x67`, host club grade 5
+  when a host is named, `fcn_038a7cf9`, the flag at `+0x208` = 1 — whose
+  round-`0x35` fixture is still ahead of today (packed dates compared
+  chronologically) and which has no `0x19` record pending for that subject
+  (the dedup `fcn_0360a350` itself performs), the cave posts the record
+  with `fcn_0360a350`'s own eight pushes at `0x0360ac35`, through the
+  game's own poster — so `fcn_036a91cc` / `fcn_036a8bf7`
+  (InfoNewsCompe) read it exactly as they read vanilla's. Test proof:
+  the real builder formats text `0x11601cd` from the cave's record.
+* **The After-match screen's world story (batch B).** The entry
+  `fcn_036c221d` formats the match in focus at `mode+0xdd0600`
+  (day-begin clears it, day-end writes the user's match). The cave's
+  second block hangs on that entry's own first call at `0x036c2225`: if
+  the channel is empty it writes yesterday's finished world match —
+  never one of the user's own fixtures, never the four excluded
+  competitions — into the channel and replays the call, and the game's
+  own builders format it (test proof: `fcn_036bad39` emits
+  `0x11400e7`/`0xe8`/`0xe9` into the feed). The write lives exactly as
+  long as vanilla's own: the next day-begin clear or day-end overwrite.
+* **The rumor queue (batch D).** The rumor poster `fcn_03624b9b`
+  appends to the entry queue at `mode+0xd5f9f4` only while bit 0 of
+  `mode+0xd604e8` is clear, and nothing in the game clears that bit —
+  after the first rumor entry of a save the queue dried up. On day
+  begin, when the queue count is 0, the cave clears bit 0 (never bit 1,
+  the training step's) and the game's own poster feeds the queue again
+  on the next rumor. No counters anywhere; `test_news.py` asserts every
+  gate.
+
+`sider/test_news.py` covers all of it (generator/Lua/site agreement,
+install and rollback for both hooked sites, every gate, the two
+reader proofs); `sider/test_safety.py` covers the writes.
 
 ## Appendix A: steps of a day
 
@@ -2536,7 +3071,7 @@ usually the destructor.
 | 8.1. | 41 | title step of fcn_0362eb70, fcn_036696e1 (process::SpecialTitle, not read) |
 | 11.1. | 26 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.1. | 4 | day before the first window closes (the daily scout step is left out) |
-| 31.1. | 5 | first transfer window closes |
+| 31.1. | 5 | first transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.2. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 15.2. | 48 | report step fcn_0363beba (writes a staff report; not read) |
 | 15.3. | 19 | taken to be a national team day (six a year) |
@@ -2553,14 +3088,14 @@ usually the destructor.
 | 22.6. | 19 | taken to be a national team day (six a year) |
 | 23.6. | 20 | the day after event 19 |
 | 28.6. | 11 | asked by fcn_0364b81c (not read) |
-| 28.6. | 31 | asked by fcn_03676016 (not read) |
-| 30.6. | 14 | half-year step of fcn_036e1665 (not read) |
+| 28.6. | 31 | asked by fcn_03676016 (section 16) |
+| 30.6. | 14 | half-year step of fcn_036e1665 (section 12.4) |
 | 30.6. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 30.6. | 13 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 30.6. | 22 | asked by fcn_0314910f only (not read) |
 | 1.7. | 25 | money step fcn_03640d19; asked by process::ProcessCmnFinanceReportCheck |
 | 1.7. | 6 | second transfer window opens |
-| 26.7. | 45 | asked by fcn_03676016 (not read) |
+| 26.7. | 45 | asked by fcn_03676016 (section 16) |
 | 4.8. | 10 | asked by fcn_0364c065 and the staff report (not read) |
 | 20.8. | 19 | taken to be a national team day (six a year) |
 | 21.8. | 20 | the day after event 19 |
@@ -2568,7 +3103,7 @@ usually the destructor.
 | 27.8. | 32 | draw day (process::ProcessCmnLotCheck) |
 | 27.8. | 27 | asked by fcn_0366f4bb and news functions (not read) |
 | 30.8. | 7 | day before the second window closes (the daily scout step is left out) |
-| 31.8. | 8 | second transfer window closes |
+| 31.8. | 8 | second transfer window closes; renewals: `fcn_036e067a` (12.4) |
 | 1.9. | 30 | day after a window closes: computer clubs plan their squads (fcn_036602e5) |
 | 18.9. | 17 | asked by fcn_036f5728 (not read) |
 | 19.9. | 16 | asked by the staff report and a transfer news function (not read) |
@@ -2584,12 +3119,12 @@ usually the destructor.
 | 24.12. | 48 | report step fcn_0363beba (writes a staff report; not read) |
 | 28.12. | 44 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
 | 29.12. | 43 | title step of fcn_0362eb70, fcn_036696e1 (not read) |
-| 29.12. | 31 | asked by fcn_03676016 (not read) |
+| 29.12. | 31 | asked by fcn_03676016 (section 16) |
 | 29.12. | 11 | asked by fcn_0364b81c (not read) |
 | 30.12. | 28 | asked by fcn_0366f4bb and news functions (not read) |
-| 31.12. | 12 | half-year step of fcn_036e1665 (not read) |
+| 31.12. | 12 | half-year step of fcn_036e1665 (section 12.4) |
 | 31.12. | 24 | asked by fcn_03649f1f, 616 lines (taken to be the closing of the accounts) |
-| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (not read) |
+| 31.12. | 15 | half-year step of fcn_036e067a, fcn_036e1568 (section 12.4) |
 | 31.12. | 23 | last day of the season: season-end processing |
 
 ## Appendix D: season kind by league id

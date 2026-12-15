@@ -88,8 +88,8 @@ address	name	topic	note
 0x0365c89a	negotiation_day_begin	master league	on events 3 and 6 runs negotiation_step
 0x0365cbbc	negotiation_day_end	master league	on event 9 runs negotiation_step
 0x03659b50	negotiation_step	master league	walks the 70 deal records at mode data + 0xd06438; switch on 13 states; case 2 read
-0x0389b3f8	willingness_a	master league	score 0..100 used by negotiation_step; not read
-0x0389bd94	willingness_b	master league	score 0..100 used by negotiation_step; not read
+0x0389b3f8	willingness_a	master league	score 0..100 used by negotiation_step, user_deal_step and the AI deal steps; read (MASTER_LEAGUE.md 12.4)
+0x0389bd94	willingness_b	master league	score 0..100 used by negotiation_step; read (MASTER_LEAGUE.md 12.4)
 0x0388a1be	deal_years	master league	(&player, club, &flag) -> years of a contract, 1 to 5, from a 7-bit number of the player and the age; read (MASTER_LEAGUE.md 7.3)
 0x03887f5d	years_limit	master league	(&player) -> longest contract by age: 1 from 35, 2 from 32, 3 up to 23, else 5; run in the emulator (sider/test_money.py; MASTER_LEAGUE.md 7.3)
 0x03652198	scout_step	master league	day end: rand(1000) < 30 / slots in use -> scout_search; read
