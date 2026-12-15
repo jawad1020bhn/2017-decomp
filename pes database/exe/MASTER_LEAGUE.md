@@ -2620,6 +2620,31 @@ Also present, not yet walked: InfoNewsAfterMatchDetail (`fcn_036ba046`), the fou
 InfoEvent screens, and the menu-side readers in `.trace` (kind `0x15` is read at
 `0x02a036cd` and friends).
 
+### The record layout and the day tag (read in the builders)
+
+The Compe builders receive the table through their parameter: `param+0x10` =
+first record, `param+0x14` = end (count = (end−start)/`0x24`), `param+0x20` =
+today's day counter — so a builder knows the same day the poster wrote. From
+`fcn_036a91cc` and `fcn_036b0014`, the record fields are:
+
+| offset | size | field |
+|---|---|---|
+| `+0` | u32 | kind (`0xff` = free) |
+| `+4` | u16 | id pair low, from the poster's first argument (a global) |
+| `+8` | u16 | id pair high, same global +4 |
+| `+0xc` | u16 | poster arg1c (global) **& `0x3fff`** |
+| `+0x10` | u16 | poster arg18 (global, low word) |
+| `+0x14` | u32 | poster arg18 (global +4) |
+| `+0x18` | u16 | **day-of-year tag = the day the item was armed** — `fcn_036a91cc` keeps a record only when `record+0x18 == param+0x20` (today), so every table item lives on exactly the day it was posted; a stale record is invisible, not deleted |
+| `+0x1a` | u16 | poster arg20 (local, usually 0) |
+| `+0x1c` | u32 | poster arg10 = today's packed date from `fcn_038ae451` |
+| `+0x20` | u16 | **subject id** — poster arg14, resolved by the builder through `fcn_038e0ab4(&id, 0x33)` / club records, i.e. the id of the club/competition the sentence is about |
+
+Two consequences for arming: (1) an item armed today shows today (the day tag
+*is* the display condition — no clearer is needed for display, only for slot
+reuse); (2) the subject id makes every kind world-capable — the record itself
+carries which club/competition the story names.
+
 ### Kind → armer map (read in the C; every armer is a caller of `fcn_031538bf`)
 
 | kind | posted by | board(s) reading it |
@@ -2627,10 +2652,11 @@ InfoEvent screens, and the menu-side readers in `.trace` (kind `0x15` is read at
 | `0x11` | `fcn_036fe37a` (kind arg unresolved) | Competition (candidate) |
 | `0x14` | `fcn_0389a95a`, `fcn_036e1665` (arg check pending) | Transfer (`fcn_036960cc`) |
 | `0x15` | contract marking, `fcn_036e1665` region | menu-side `.trace` readers |
-| `0x16`, `0x18` | armers not yet pinned | Competition |
-| `0x17` | `fcn_03634e91` | Competition (`fcn_036b4f6c`, `fcn_036b5ad8`) |
-| `0x19` | `fcn_0360a350` (day begin) | Competition (`fcn_036a8bf7`, `fcn_036a91cc`) |
-| `0x1a` | `fcn_0388aeed` | Transfer (`fcn_03697c5b`) |
+| `0x16`, `0x18` | **no poster caller posts them** — every `fcn_031538bf` caller was checked arg-precisely; open: the computed-kind callers (`fcn_03627a64`, `fcn_036365e6`, `fcn_0367affd`, `fcn_036e0e1d`, `fcn_036e1665`, `fcn_036fe37a`, `fcn_03705515`, `fcn_0388c8e7`) | Competition |
+| `0x17` | **retracted** — `fcn_03634e91` does *not* post `0x17` (the `0x17` in it is an RNG bound for `fcn_03855998`, not the kind; it is a training-family poster, kind still unresolved); armer unknown | Competition (`fcn_036b4f6c`, `fcn_036b5ad8`) |
+| `0x19` | `fcn_0360a350` (day begin) — **full recipe below** | Competition (`fcn_036a8bf7`, `fcn_036a91cc`) |
+| `0x13`, `0x3b`, `0x3f` | negotiation steps `fcn_03659b50` (three calls) | readers to find |
+| `0x1a` | `fcn_0388aeed` (three calls) | Transfer (`fcn_03697c5b`) |
 | `0x1c` | `fcn_036dfd95` | reader to find |
 | `0x20` | `fcn_0366365b`, `fcn_036e067a` | Competition (`fcn_036a94d5`) |
 | `0x22`, `0x2d` | `fcn_0364f2ca` | readers to find |
@@ -2645,14 +2671,14 @@ InfoEvent screens, and the menu-side readers in `.trace` (kind `0x15` is read at
 | `0x30`, `0x31` | appearance/training steps `fcn_03626f8d`, `fcn_0362752f`, `fcn_0362299a` | Growth (`fcn_0368e749`, `fcn_0368eb03`) + staff (`fcn_03627a64`) |
 | `0x32`, `0x33` | rumor poster `fcn_03624b9b` | Growth candidate `fcn_0368fac5` (to verify) |
 | `0x34` | deal step `fcn_0388c8e7` (poster caps it at 16) | reader to find |
-| `0x35` | `fcn_031539af` (poster wrapper, cap 10) | Competition (`fcn_036aa085`) |
+| `0x35` | `fcn_031539af` (poster wrapper, cap 10) — **dead code**: the function has no callers and its address appears nowhere, so vanilla never posts `0x35`; waking it needs the `this` object its arg4 reads | Competition (`fcn_036aa085`) |
 | `0x36` | `fcn_0360bf0c` | Competition (`fcn_036acbc2`) |
 | `0x37` | `fcn_03629107` | Growth (`fcn_03692729`) |
 | `0x38` | report day `fcn_0363beba` | staff (`fcn_0367bc76`) |
 | `0x39`, `0x3a` | `fcn_036497b5`, `fcn_03649f1f` | readers to find |
 | `0x3b` | negotiation `fcn_03659b50` | reader to find |
 | `0x3d`, `0x3e` | `fcn_036582ac`, `fcn_0366365b` | readers to find |
-| `0x40` | contract `fcn_038913b5` | reader to find |
+| `0x40`, `0x41`, `0x1d` | contract `fcn_038913b5` (eight calls; `0x1d` seven times) | reader to find |
 | `0x42` | `fcn_036838c8` | staff (candidate) |
 | `0x43` | day begin `fcn_0364b81c` | reader to find |
 | `0x44`, `0x45` | event 31 / event 45 branches of `fcn_03676016` | General + staff (above) |
@@ -2661,6 +2687,38 @@ InfoEvent screens, and the menu-side readers in `.trace` (kind `0x15` is read at
 The `0x45` armer being `fcn_03676016`'s second event branch matches its reader
 texts (`0x11601bd`/`0x11601be`, the rank-1 walk): the game arms the "leader"
 item on a different event day than the user club's `0x44`.
+
+### The kind `0x19` recipe (batch A's first mirror)
+
+`fcn_0360a350` is the day-begin master; for each competition (records of stride
+`0x224`, count at `[mode+0x5fece8]`) it posts `0x19` when **the competition's
+decisive fixture is still in the future**:
+
+* the competition's word at `+0x208` equals 1 (writers of this flag not yet
+  found — treat it as vanilla's eligibility gate);
+* a fixture scan of all 9000 fixtures (stride `0x24c`): `(u16+6) & 0xfff ==
+  0x35` (the decisive round code) **and** the fixture belongs to this
+  competition (`fcn_0385662c` on both ids) **and** the fixture date
+  (`u16+8`) is later than the cutoff `var_24h` (a `fcn_03135c6a(&30)`
+  window — day±30 family, exact origin open).
+
+The post (disassembly at `0x0360ac35`–`0x0360ac90`, pushes right-to-left):
+
+| push | value | lands in |
+|---|---|---|
+| 8th | `0x24fba78` (global id pair) | `+4`, `+8` |
+| 7th | `&local = 0x19` | `+0` kind |
+| 6th | `&local = mode+0xc2cbb0` (day of year) | `+0x18` day tag |
+| 5th | `eax` = `fcn_038ae451` return (today) | `+0x1c` packed date |
+| 4th | `&local = competition id` | `+0x20` subject |
+| 3rd | `0x24fbab8` (global) | `+0x10` / `+0x14` |
+| 2nd | `0x24fbaa8` (global) | `+0xc` (masked) |
+| 1st | `&local = 0` | `+0x1a` |
+
+with `ecx = mode+0xdddef0`. Mirroring these eight pushes under a condition we
+compute ourselves (same fixture scan, our own cutoff) arms a story the game's
+own builder `fcn_036a91cc` will show on the Competition board on the day it is
+armed — the day tag and subject id both come from vanilla's own convention.
 
 **State-built boards need a different technique.** InfoNewsAfterMatch and
 InfoNewsBeforeMatch never consult the table — their builders format sentences
@@ -2679,13 +2737,15 @@ record table; batch D reads it before anything touches it.
 
 ### Still open (phase-1 remainder)
 
-Arg-precise kinds for the armers marked pending (the kind is the local whose
-*address* is the poster's second argument); the full reader set of every kind
-(each `== 0xNN` scan across all C files, including `.trace` menu code); who
-clears records (the spam question — the pending-kind check already makes
-re-arming safe); the result list InfoNewsAfterMatch walks; text-id meanings
-(the language file); the InfoEvent screens and AfterMatchDetail; the queue's
-display path.
+Armers for `0x16`, `0x17`, `0x18` (no literal-kind poster found — computed-kind
+callers pending) and for `fcn_03634e91`'s training post; the full reader set of
+every kind (each `== 0xNN` scan across all C files, including `.trace` menu
+code); **who clears records** (no clear found — but the day tag means an item
+shows only on its armed day, so batch A v1 can arm with dedup-if-present, the
+same spam-proof strategy MLNews v1 uses); the result list InfoNewsAfterMatch
+walks; text-id meanings (the language file); the InfoEvent screens and
+AfterMatchDetail; the queue's display path; the flag at competition `+0x208`
+and the exact cutoff `var_24h` of the `0x19` condition.
 
 ### Implemented
 
