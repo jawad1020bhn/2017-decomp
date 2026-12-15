@@ -130,6 +130,25 @@ test_reader_general runs both builders against the cave's record and
 gets texts 0x11601bd / 0x11601be into the feed. The block zeroes EAX
 before fcn_0313844f because that helper only defines AL.
 
+The signing card (kind 0x2c, batch F). The Transfer board's item is the
+"club X signed player Y" news: vanilla's armer is fcn_03652df0, called
+from the user's own deal step with the pair, the buyer and the packed
+date (fcn_03658eda, once thought the armer, posts kind 0x21). The cave
+mirrors that recipe over the70 deal records negotiation_step walks
+(mode data + 0xd06438, stride 0x1dc): for every deal whose step is
+1, 0x18 or 0x19 and whose pair is not the configured user pair
+(0x24fea30 / 0x24fea2c), it pushes fcn_03652df0's own eight arguments
+-- pair, kind, buyer, the two record constants and the packed date from
+fcn_038ae451 -- through fcn_031538bf. Dedup is inline: a pending
+kind+pair record is skipped, so one arm stays one card. The reader
+proves it: test_reader_deal runs the Transfer board's own builder
+fcn_036a06b0 against the cave's record and gets texts 0x114023c +
+0x114023d (or + 0x114023e/0x114023f, the other mode_random bucket)
+into the feed. One delta: the vanilla marker gate (club +0x328 bits
+9-15 through fcn_0381e2eb) is not mirrored -- it needs the event
+context the day-begin step does not carry -- so the reader's own gates
+(state nibble 6, the <=10 count, the user-club skip) decide display.
+
 Sider Lua constraints: one file, one `init`, only `log`, `memory`, string /
 table / math functions; no pcall, no ffi, no bit, no require. The module
 writes ENABLE/THRESHOLD settings into the image each run and installs one
@@ -192,6 +211,22 @@ PLAYED_BIT = 0x4000           # round bit 14: the score is a real result
 OFF_QUEUE_COUNT = 0xD5F9F4   # i32: entries live from +4, stride 0x1c, cap 100
 OFF_RUMOR_FLAG = 0xD604E8    # bit 0 = poster's once-flag, bit 1 = training's
 
+# batch F: the70 deal records negotiation_step walks (mode data + 0xd06438,
+# stride 0x1dc). The step at +0x1c is what fcn_03655628 writes just before
+# its fcn_03652df0 call -- the values1, 0x18 and 0x19 are the ones that
+# post kind 0x2c (the Transfer board's "club X signed player Y").
+OFF_DEALS = 0xD06438        # the deal records' base in mode data
+DEAL_REC = 0x1DC            # bytes per deal record
+DEAL_COUNT = 70              # entries0..0x45 (negotiation_step's bound)
+OFF_DEAL_PAIR_LO = 0         # u32 low dword of the player id pair
+OFF_DEAL_PAIR_HI = 4         # u32 high dword of the player id pair
+OFF_DEAL_BUYER = 0xC         # the buying club (record +0xc takes it & 0x3fff)
+OFF_DEAL_STEP = 0x1C          # the step fcn_03655628 stored
+DEAL_ARG5 = 0x2100A64        # fcn_03652df0's arg5 (record +0x20's source)
+DEAL_ARG6 = 0x24FEA6C        # fcn_03652df0's arg6 (record +0x10/+0x14)
+USER_PAIR_LO = 0x24FEA2C     # fcn_03652df0's skipped pair, low u16
+USER_PAIR_HI = 0x24FEA30     # ... high u32;0 means "only skip empty pairs"
+
 OFF_EVENT_DAY = 0xC2CBB0      # u16 career day counter fcn_038558cc checks
 OFF_REF = 0xE4C150            # u32 the vanilla armer stores the place into
 OFF_ROWS = 0xCC84CC           # the ranking rows (club_rank's ecx base)
@@ -204,6 +239,7 @@ NEWS_SLOTS = 200              # fixed slot count
 KIND_FREE = 0xFF              # a slot with any other kind is taken
 KIND_RANK = 0x44              # the ranking item's kind
 KIND_LEADER = 0x45            # the leader item's kind (batch E)
+KIND_DEAL = 0x2C              # the Transfer board's signing item (batch F)
 KIND_STORY = 0x19             # the Competition board's decisive-fixture item
 
 # batch A: the competition records and the fixture pool the game's own
@@ -265,8 +301,17 @@ FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
 #     once with fcn_03676016's own second post, never gated on a day:
 #     the record is only the trigger, the readers name the live leader
 #     from mode state on every render, so one arm stays true forever.
-# Scratch is one 0x60 block: [ebp+0..0x2f] is the ranking block's region
-# (today's packed date lives at [ebp+0]), [ebp+0x30..] the story block's.
+#   * the signing item (0x2c) for the Transfer board -- batch F -- armed
+#     over the70 deal records with fcn_03652df0's own eight pushes (the
+#     packed date comes from a mid-push fcn_038ae451 call, whose return
+#     is unreliable in the emulator: the cave pushes the out-pointer
+#     itself). Steps1/0x18/0x19 only, user pair skipped, kind+pair dedup
+#     inline; the vanilla marker gate is left to the reader.
+# Scratch is one 0x60 block shared by the sequential blocks: the ranking
+# block keeps today's packed date at [ebp+0] and works in [ebp+0..0x2f],
+# the story block in [ebp+0x3c..0x54], the leader block reuses
+# [ebp+0x10..0x18] after the ranking post is done, and the deal walk
+# takes [ebp+0x20..0x34] last (its date scratch at [ebp+0x34]).
 # The leader block zeroes EAX before fcn_0313844f: that helper only
 # defines AL (xor al, al) and leaves the caller's upper EAX bytes, so the
 # comp loop's leftover mode pointer would read as "found" otherwise.
@@ -494,7 +539,7 @@ leader_entry__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_HAS_KIND:X}
     test eax, eax
-    jnz leave__
+    jnz deal_entry__
     mov dword ptr [ebp + 0x14], 0
     mov dword ptr [ebp + 0x18], 0
     lea eax, [ebp + 0x18]
@@ -510,6 +555,80 @@ leader_entry__:
     push 0x{POST_ARG4:X}
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
+deal_entry__:
+    xor ebx, ebx
+deal_loop__:
+    lea eax, [esi + 0x{OFF_DEALS:X}]
+    imul ecx, ebx, 0x{DEAL_REC:X}
+    add eax, ecx
+    cmp dword ptr [0x{USER_PAIR_HI:X}], 0
+    jne deal_check_user__
+    cmp dword ptr [eax + 0x{OFF_DEAL_PAIR_HI:X}], 0
+    je deal_next__
+    jmp deal_step__
+deal_check_user__:
+    movzx edx, word ptr [eax + 0x{OFF_DEAL_PAIR_LO:X}]
+    cmp dx, word ptr [0x{USER_PAIR_LO:X}]
+    jne deal_step__
+    mov edx, dword ptr [eax + 0x{OFF_DEAL_PAIR_HI:X}]
+    cmp edx, dword ptr [0x{USER_PAIR_HI:X}]
+    je deal_next__
+deal_step__:
+    mov ecx, dword ptr [eax + 0x{OFF_DEAL_STEP:X}]
+    cmp ecx, 1
+    je deal_post__
+    cmp ecx, 0x18
+    je deal_post__
+    cmp ecx, 0x19
+    jne deal_next__
+deal_post__:
+    mov edi, eax
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+deal_dedup__:
+    cmp dword ptr [eax], 0x{KIND_DEAL:X}
+    jne deal_dedup_next__
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_LO:X}]
+    cmp dword ptr [eax + 4], edx
+    jne deal_dedup_next__
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}]
+    cmp dword ptr [eax + 8], edx
+    je deal_next__
+deal_dedup_next__:
+    add eax, 0x24
+    dec ecx
+    jnz deal_dedup__
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_LO:X}]
+    mov dword ptr [ebp + 0x20], edx
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}]
+    mov dword ptr [ebp + 0x24], edx
+    mov dword ptr [ebp + 0x28], 0x{KIND_DEAL:X}
+    mov dword ptr [ebp + 0x2c], 0
+    mov dword ptr [ebp + 0x30], 0
+    lea eax, [ebp + 0x30]
+    push eax
+    lea eax, [edi + 0x{OFF_DEAL_BUYER:X}]
+    push eax
+    push 0x{DEAL_ARG6:X}
+    push 0x{DEAL_ARG5:X}
+    lea eax, [ebp + 0x34]
+    push eax
+    call 0x{FCN_TODAY:X}
+    add esp, 4
+    lea eax, [ebp + 0x34]
+    push eax
+    lea eax, [ebp + 0x2c]
+    push eax
+    lea eax, [ebp + 0x28]
+    push eax
+    lea eax, [ebp + 0x20]
+    push eax
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
+deal_next__:
+    inc ebx
+    cmp ebx, 0x{DEAL_COUNT:X}
+    jb deal_loop__
 leave__:
     add esp, 0x60
 queue_entry__:
@@ -681,7 +800,12 @@ def _asm():
         OFF_EVENT_DAY=OFF_EVENT_DAY, EVENT31=EVENT31,
         FCN_EVENT_ON_DAY=FCN_EVENT_ON_DAY, KEY_USER=KEY_USER,
         OFF_ROWS=OFF_ROWS, OFF_REF=OFF_REF, KIND_RANK=KIND_RANK,
-        KIND_LEADER=KIND_LEADER,
+        KIND_LEADER=KIND_LEADER, KIND_DEAL=KIND_DEAL,
+        OFF_DEALS=OFF_DEALS, DEAL_REC=DEAL_REC, DEAL_COUNT=DEAL_COUNT,
+        OFF_DEAL_PAIR_LO=OFF_DEAL_PAIR_LO, OFF_DEAL_PAIR_HI=OFF_DEAL_PAIR_HI,
+        OFF_DEAL_BUYER=OFF_DEAL_BUYER, OFF_DEAL_STEP=OFF_DEAL_STEP,
+        DEAL_ARG5=DEAL_ARG5, DEAL_ARG6=DEAL_ARG6,
+        USER_PAIR_LO=USER_PAIR_LO, USER_PAIR_HI=USER_PAIR_HI,
         OFF_QUEUE_COUNT=OFF_QUEUE_COUNT, OFF_RUMOR_FLAG=OFF_RUMOR_FLAG, OFF_NEWS_SELF=OFF_NEWS_SELF, POST_ARG4=POST_ARG4,
         POST_ARG10=POST_ARG10, POST_ARG14=POST_ARG14,
         POST_ARG18=POST_ARG18, POST_ARG1C=POST_ARG1C,
@@ -846,6 +970,31 @@ def should_arm_leader(enable, has_45):
     if not enable:
         return False
     return not has_45
+
+
+def should_arm_deal(enable, step, pair_lo, pair_hi, user_pair_lo,
+                   user_pair_hi, pending_same_pair):
+    """Batch F's decision, in Python: post one rival-signing record.
+
+    Mirrors the two vanilla gates the cave can evaluate from the deal
+    record alone: fcn_03652df0's pair returns (an empty pair when no
+    user pair is configured, the configured pair never) and
+    fcn_03655628's step values 1, 0x18 and 0x19 -- the ones whose
+    fcn_03652df0 call posts kind 0x2c. `user_pair_lo/hi` are the values
+    of the globals at USER_PAIR_LO/HI; a record with the same player
+    pair already pending means this deal has been posted.
+    """
+    if not enable:
+        return False
+    if user_pair_hi == 0:
+        if pair_hi == 0:
+            return False
+    elif (pair_lo & 0xffff) == (user_pair_lo & 0xffff) and \
+            pair_hi == user_pair_hi:
+        return False
+    if step not in (1, 0x18, 0x19):
+        return False
+    return not pending_same_pair
 
 
 # ------------------------------------------------------------------ build --
