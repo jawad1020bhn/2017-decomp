@@ -1948,7 +1948,7 @@ read far enough to see that they are not the growth arithmetic (nor is
 | retirement, new players | string `RETIREMENT_PLAYER` (`0x01f21500`); on the first day of a season the Become a Legend branch of the day begin sets a mark on the user's player from age 37 (from 36 with a condition); the Master League rule is not found |
 | contracts | **read: section 12.4**; events 12 to 15 on 30 June and 31 December: `fcn_036e1665` (405 lines), `fcn_036e20d2`, `fcn_036e067a`, `fcn_036e1568`; string `PlayerList::CreateObjectUpdateContract`; years of a deal: `fcn_0388a1be` (96 lines, 9 callers) |
 | draws, titles, awards | draws, events 32 to 39: `process::ProcessCmnLotCheck` (`fcn_035e6c9a`), `fcn_036cdb49`; titles, events 41 to 44: `fcn_0362eb70`, `fcn_036696e1`, `process::SpecialTitle…`; award holders: `fcn_0318c209` (12 callers); the player-of-the-year decision itself is staged by `fcn_03669c92` and widened to the user squad by `sider/SeasonAwards.lua` |
-| news, staff reports | `process::InfoNews…`, `process::InfoStaffReportML`, `process::InfoEventML`; `fcn_038551f2(&kind, &value)` posts a news item, `fcn_031538bf(…)` a staff report |
+| news, staff reports | `process::InfoNews…`, `process::InfoStaffReportML`, `process::InfoEventML`; `fcn_031538bf(…)` posts a news record (section 17); `fcn_038551f2(&kind, &value)` was earlier called a news poster here — it is an 85-case career-stats counter switch, not news |
 
 ### 12.1 Team spirit
 
@@ -2600,15 +2600,92 @@ So a `0x44` record posted with the vanilla arguments lands on exactly the screen
 vanilla puts it on — the general news feed and the staff report — because it *is*
 vanilla's record, written by vanilla's poster, read by vanilla's builders.
 
-Other kinds found so far, each with its reader: `0x38` → `fcn_0367bc76` (staff
-report; the report-day armer `fcn_0363beba` posts it), `0x45` → `fcn_036866a1` /
-`fcn_03686a42` (InfoNewsGeneral) and `fcn_03682f42` (InfoStaffReportML),
-`0x31` → `fcn_03627a64`, `0x2b` → `fcn_03696e16`, `0x2c` → `fcn_0369f8bc`,
-`0x3c` → `fcn_03606928`. **InfoNewsAfterMatch** (`fcn_036c221d`) runs its seven
-sub-builders from match state directly, with no table scan. The transfer-rumor
-queue (`0xd5f9f4`, stride `0x1c`, cap 100) is a different system: its entries are
-armed by the offer pipeline, so tuning it would touch negotiation behaviour, not
-just a screen — it was studied and left alone.
+### The boards (phase-1 catalog)
+
+The news menu is seven screens; the class records name each one and its entry
+method (from `output/classes.tsv.xz`), and each entry dispatches to its own
+builders:
+
+| screen (process::) | entry | builders | how it reads |
+|---|---|---|---|
+| InfoNewsGeneral | `fcn_0368e696` | 15 + finalizer | scans `0xe4a530` directly (`0x44`, `0x45`, one unidentified) + 11 state builders |
+| InfoNewsCompe | `fcn_036b6a3a` | 14 | records of stride `0x24` through a pointer at `process+0x10`; kinds `0x16`, `0x17`, `0x18`, `0x19`, `0x20`, `0x35`, `0x36`. The poster caps `0x35` at ten entries, which only makes sense if this table is `0xe4a530` (confirmed by test in batch A) |
+| InfoNewsGrowth | `fcn_036933f4` | 10 | kinds `0x30`, `0x31`, `0x37` (+ `0x32`/`0x33` candidates) + state builders |
+| InfoNewsTransfer | `fcn_036a7949` | 29 | kinds `0x14`, `0x1a`, `0x1b`, `0x2b`, `0x2c`, `0x2e`, `0x2f` (+ `0x2d` candidate) + state builders |
+| InfoNewsAfterMatch | `fcn_036c221d` | 7 | **state only** — walks recent results (source offset still to trace), no table scan |
+| InfoNewsBeforeMatch | `fcn_036cd7f4` | 12 | state only (previews) |
+| InfoStaffReportML / BL | `fcn_03682f42` / `fcn_036d9140` | — | kinds `0x38`, `0x31`, `0x44`, `0x45`, `0x42` and feed `0x4d` |
+
+Also present, not yet walked: InfoNewsAfterMatchDetail (`fcn_036ba046`), the four
+InfoEvent screens, and the menu-side readers in `.trace` (kind `0x15` is read at
+`0x02a036cd` and friends).
+
+### Kind → armer map (read in the C; every armer is a caller of `fcn_031538bf`)
+
+| kind | posted by | board(s) reading it |
+|---|---|---|
+| `0x11` | `fcn_036fe37a` (kind arg unresolved) | Competition (candidate) |
+| `0x14` | `fcn_0389a95a`, `fcn_036e1665` (arg check pending) | Transfer (`fcn_036960cc`) |
+| `0x15` | contract marking, `fcn_036e1665` region | menu-side `.trace` readers |
+| `0x16`, `0x18` | armers not yet pinned | Competition |
+| `0x17` | `fcn_03634e91` | Competition (`fcn_036b4f6c`, `fcn_036b5ad8`) |
+| `0x19` | `fcn_0360a350` (day begin) | Competition (`fcn_036a8bf7`, `fcn_036a91cc`) |
+| `0x1a` | `fcn_0388aeed` | Transfer (`fcn_03697c5b`) |
+| `0x1c` | `fcn_036dfd95` | reader to find |
+| `0x20` | `fcn_0366365b`, `fcn_036e067a` | Competition (`fcn_036a94d5`) |
+| `0x22`, `0x2d` | `fcn_0364f2ca` | readers to find |
+| `0x23`, `0x24` | training focus `fcn_036225f8` / `fcn_0362274d` | Growth (candidates) |
+| `0x25` | `fcn_0366365b` | reader to find |
+| `0x26` | `fcn_036e2557` | reader to find |
+| `0x28` | `fcn_0388aeed` (second branch) | reader to find |
+| `0x2b` | `fcn_03649f1f` | Transfer (`fcn_03696e16`) |
+| `0x2c` | `fcn_03658eda`, `fcn_03652df0` | Transfer (`fcn_0369f8bc`, `fcn_036a06b0`) |
+| `0x2e` | `fcn_03649f1f`, `fcn_0364b1b6`, `fcn_0364b81c` | Transfer (`fcn_036a5bee`) |
+| `0x2f` | `fcn_0364b1b6` | Transfer (`fcn_03697308`) |
+| `0x30`, `0x31` | appearance/training steps `fcn_03626f8d`, `fcn_0362752f`, `fcn_0362299a` | Growth (`fcn_0368e749`, `fcn_0368eb03`) + staff (`fcn_03627a64`) |
+| `0x32`, `0x33` | rumor poster `fcn_03624b9b` | Growth candidate `fcn_0368fac5` (to verify) |
+| `0x34` | deal step `fcn_0388c8e7` (poster caps it at 16) | reader to find |
+| `0x35` | `fcn_031539af` (poster wrapper, cap 10) | Competition (`fcn_036aa085`) |
+| `0x36` | `fcn_0360bf0c` | Competition (`fcn_036acbc2`) |
+| `0x37` | `fcn_03629107` | Growth (`fcn_03692729`) |
+| `0x38` | report day `fcn_0363beba` | staff (`fcn_0367bc76`) |
+| `0x39`, `0x3a` | `fcn_036497b5`, `fcn_03649f1f` | readers to find |
+| `0x3b` | negotiation `fcn_03659b50` | reader to find |
+| `0x3d`, `0x3e` | `fcn_036582ac`, `fcn_0366365b` | readers to find |
+| `0x40` | contract `fcn_038913b5` | reader to find |
+| `0x42` | `fcn_036838c8` | staff (candidate) |
+| `0x43` | day begin `fcn_0364b81c` | reader to find |
+| `0x44`, `0x45` | event 31 / event 45 branches of `fcn_03676016` | General + staff (above) |
+| `0x4d` | staff feed via `fcn_035d5060` | InfoStaffReportML |
+
+The `0x45` armer being `fcn_03676016`'s second event branch matches its reader
+texts (`0x11601bd`/`0x11601be`, the rank-1 walk): the game arms the "leader"
+item on a different event day than the user club's `0x44`.
+
+**State-built boards need a different technique.** InfoNewsAfterMatch and
+InfoNewsBeforeMatch never consult the table — their builders format sentences
+straight from result/fixture state. Adding a story there means adjusting a
+condition inside the builder (the vanilla-first delta pattern), and the screen
+guarantee comes from the builder running only inside its own process.
+
+### Second channel: the entry queue at `0xd5f9f4`
+
+A separate list (count at `0xd5f9f4`, entries from `0xd5f9f8`, stride `0x1c`,
+cap 100, states 1/2/3/4/7) feeds detail lines: `fcn_038b2fc4`'s growth award
+asks it for an entry, the training step and the rumor poster `fcn_03624b9b`
+write it, and readers sit in `CmnStaffReportCheck` (`fcn_03606cfd`),
+`MonthlyBestElevenCheck` (`fcn_0360f0fc`) and `fcn_03621fab`. It is not the
+record table; batch D reads it before anything touches it.
+
+### Still open (phase-1 remainder)
+
+Arg-precise kinds for the armers marked pending (the kind is the local whose
+*address* is the poster's second argument); the full reader set of every kind
+(each `== 0xNN` scan across all C files, including `.trace` menu code); who
+clears records (the spam question — the pending-kind check already makes
+re-arming safe); the result list InfoNewsAfterMatch walks; text-id meanings
+(the language file); the InfoEvent screens and AfterMatchDetail; the queue's
+display path.
 
 ### Implemented
 
