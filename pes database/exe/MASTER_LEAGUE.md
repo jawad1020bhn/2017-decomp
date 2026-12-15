@@ -2834,8 +2834,28 @@ hooked call each):
   `+0x114023e`/`0x114023f` under the other `mode_random` bucket, reach
   the feed).
 
+* **The Competition board's deadline-day card (kind `0x36`, batch G).**
+  Vanilla arms it from day_end (`fcn_0360bf0c`, post at `0x0360c4e2`)
+  only on the window's own last day — the packed date's month byte in
+  `{1, 8}` and day byte `0x1f` (31 Jan / 31 Aug) — in Master League or
+  Business League, with the day's news skip flag (`mode+0xddcf04`)
+  clear and no `0x36` record pending. The cave mirrors that post
+  through the game's own poster with day_end's own eight constant
+  arguments (pair `0x24fbb38`, subject `0x2624040`, the record
+  globals `0x24fbb78`/`0x24fbb68`, two zero locals). One nuance for
+  the reader: `fcn_036acbc2`'s card branch keys on the focus match's
+  round (`+6 & 0xfff == 0x36`), not on the news kind — the record is
+  the board's trigger, the round is the card's subject. Its gates
+  (focus channel `mode+0xdd0600`, the round, the played bit, the
+  team-extraction chain through `fcn_036c22a0`) decide display, and
+  it formats `0x11402c7` (team, goal sums, team), `0x114035d` (the
+  two names) and a `mode_random`-bucketed tail `0x114035e`-`0x60`.
+  `should_arm_window` is the Python mirror; `test_cave_window` /
+  `test_reader_window` assert the record byte-for-byte and run the
+  real Competition builder against it.
+
 `sider/test_news.py` covers all of it (generator/Lua/site agreement,
-install and rollback for both hooked sites, every gate, the three
+install and rollback for both hooked sites, every gate, the four
 reader proofs); `sider/test_safety.py` covers the writes.
 
 ## Appendix A: steps of a day
