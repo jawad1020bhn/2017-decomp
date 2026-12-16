@@ -1,0 +1,68 @@
+# String ids to decode FIRST when the game's text file arrives.
+# Columns: text_id	kind	context	why
+# The kind column is the news kind whose reader produced/could produce
+# the id; resolving these says what each candidate card WOULD READ --
+# that decides which unposted kinds are safe to arm (batch L).
+#
+# --- reference: cards we already post (sanity-check the mapping) ---
+0x11601BB	0x44	ranking header	General fcn_03685f6c header
+0x11401C4	0x44	ranking line	place vs reference (improved)
+0x11401C5	0x44	ranking line	place vs reference (other variant)
+0x11401C6	0x44	ranking line	known family, unused by the two readers
+0x11401C7	0x44	ranking line	known family, unused
+0x11401C8	0x44	ranking line	known family, unused
+0x11401C9	0x44	ranking line	known family, unused
+0x11401CA	0x44	ranking line	known family, unused
+0x11401CB	0x44	ranking line	known family, unused
+0x11601BD	0x45	leader header	fcn_036866a1
+0x11601BE	0x45	leader header	fcn_03686a42
+0x11401CC	0x45	leader line	fcn_03686a42
+0x11401CD	0x45	leader line	fcn_03686a42
+0x11601F1	0x16	digest	header family, day_end
+0x11601F4	0x17	digest	cup card text
+0x11601F5	0x18	digest	continental final text
+0x11601CD	0x19	story	InfoNewsCompe card line
+0x1D020B	0x27	staff	staff card line (-> wrapper 0x1120382)
+0x1120382	0x27	staff	staff wrapper
+0x19024C	0x28	staff	class-switch card (unknown until decoded)
+0x28100B4	0x29	staff	class-switch card (unknown until decoded)
+0x114023C	0x2c	deal	Transfer signing header
+0x114023D	0x2c	deal	Transfer signing line
+0x114023E	0x2c	deal	Transfer signing line
+0x114023F	0x2c	deal	Transfer signing line
+0x11402C7	0x36	window	deadline-day header
+0x114035D	0x36	window	deadline-day name line
+0x114035E	0x36	window	deadline-day bucket tail
+0x114035F	0x36	window	deadline-day bucket tail
+0x1140360	0x36	window	deadline-day bucket tail
+0x11400E7	--	aftermatch	AM builder text
+0x11400E8	--	aftermatch	AM builder text
+0x11400E9	--	aftermatch	AM builder text
+0x11601CE	0x20	general	header captured by the 0x20 probe
+# --- candidates: unposted kinds, decode to judge safety ---
+0x11601DE	0x2b	transfer	probe text
+0x114026B	0x2b	transfer	probe text
+0x114026C	0x2b	transfer	probe text
+0x114026D	0x2f	transfer	probe text
+0x114026E	0x2f	transfer	probe text
+0x11402AE	0x37	growth	probe text
+0x11402B7	0x37	growth	probe text
+0x11402B8	0x37	growth	probe text
+0x1140317	0x37	growth	probe text
+0x1140318	0x37	growth	probe text
+0x11601E1	0x30	growth	probe text (crashed reader)
+0x11601E2	0x31	growth	probe text (crashed reader)
+0x1160220	0x30	growth	bucket word
+0x1160221	0x30	growth	bucket word
+0x1160222	0x30	growth	bucket word
+0x1160223	0x30	growth	bucket word
+0x1160224	0x30	growth	bucket word
+0x1160225	0x30	growth	bucket word
+0x11100C9	0x3a	staff	verified reader text (fcn_036814d5)
+0x11601BA	0x14	transfer	rejected (fake transfers) - decode anyway
+0x1140275	0x14	transfer	rejected - decode anyway
+0x1140276	0x14	transfer	rejected - decode anyway
+# --- to capture: readers not yet probed (add after reader probes) ---
+# 0x1c staff fcn_036811ea | 0x25 staff fcn_03681900 | 0x22/0x2d/9/0x12
+# staff fcn_0367e16c | 0x39 staff fcn_036823b8 | 0x1a transfer
+# fcn_03697c5b | 0x20 competition fcn_036a94d5 | 0x4d InfoStaffReportML
