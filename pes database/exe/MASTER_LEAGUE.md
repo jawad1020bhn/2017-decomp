@@ -2270,7 +2270,14 @@ bumps it via `fcn_038281b0`, and only the overflow branch resets the counter to
 with `(pair, &0, 0x2629c48, 0x20feb54, 0x24fe770, 0x24fe760, &0)`. The parent
 step `fcn_036365e6` has its own POST in the same function — the `0x27`–`0x2a`
 staff family (table row `0x27`), same text quartet, dedup on the kind-`0x5f`
-counter. What happens
+counter. The same function has a second post path: mode ML/BL, the loop count
+`var_20h < 5`, the kind-`0x5f` counter below 100, then a roll of
+`fcn_03855998` against `(3 − stat0x27) × ((100 − stat0x5f)/10 + arg)` — on a
+pass it posts **kind 4** with the player pair from `+0x2c/+0x30`, texts
+`0x20feb54`/`0x24fe770`, subject from `fcn_03676372` and the date from
+`fcn_038ae451`; when the looked-up pair matches the configured key the same
+path posts **kind 6** identically. The `0x17` visible here is the RNG bound
+passed to `fcn_03855998`, not a kind. What happens
 to a contract that ends with no deal behind it: not read. On **event 5's** day the same walk clears status bits 4-5 when both are
 set, and — when the context team differs from the id at `0x24ffae8` — sets
 bits 6-10 of `+0xb4` to `fcn_0364c9f7(today) + 1` (the years-at-club counter) and
@@ -2662,8 +2669,8 @@ carries which club/competition the story names.
 | `0x11` | `fcn_036fe37a` (kind arg unresolved) | Competition (candidate) |
 | `0x14` | `fcn_0389a95a` only — the "arg check pending" on `fcn_036e1665` is resolved: all four of its sites push kind `1`, not `0x14` | Transfer (`fcn_036960cc`) |
 | `0x15` | contract marking, `fcn_036e1665` region | menu-side `.trace` readers |
-| `0x16`, `0x18` | **no poster posts them** — the previously open computed-kind callers are now all decoded: `fcn_03627a64`→`0x31`, `fcn_036365e6`→`0x27`/`0x28`/`0x29`/`0x2a`, `fcn_0367affd`→`3`, `fcn_036e0e1d`→`0`, `fcn_036e1665`→`1`, `fcn_036fe37a`→`0x0f`/`0x11`, `fcn_03705515`→the incoming event's `*(obj+0xc)` (echo), `fcn_0388c8e7`→`0x34` — none yields `0x16`/`0x18`; only the dynamic echo could ever match | Competition |
-| `0x17` | **retracted** — `fcn_03634e91` does *not* post `0x17` (the `0x17` in it is an RNG bound for `fcn_03855998`, not the kind; it is a training-family poster, kind still unresolved); armer unknown | Competition (`fcn_036b4f6c`, `fcn_036b5ad8`) |
+| `0x16`, `0x18` | **day end** `fcn_0360bf0c`, inside its skip-flag + ML/BL block: the calendar walk (`mode+0xbfd52c`, §4 — day index, 200 int16 slots) → `match_record` copy, fixture date == today (the `window_last_day` out), competition gates (`competition_record` of the `+4` id: full word `+0x5c` == 3, low word `+0x4e` == −1, `+0x214 & 0x1f80000 ≠ 0x80000`), stage word `(id >> 16) & 0xfff`: `0x33`→`0x16`, `0x34`→`0x17`, `0x35`→`0x18`; dedup on kind + `news+0x20` == id low word; posted with the pair global `0x24fbb38`, the kind local, the day index (the `+0x18` day tag) and today's date. The earlier "no poster" verdict decoded only the computed-kind callers (`fcn_03627a64`→`0x31`, `fcn_0367affd`→`3`, `fcn_036fe37a`→`0x0f`/`0x11`, `fcn_03705515`→echo, …) and missed this if/else chain | Competition (`fcn_036b0014` → `0x16`, `fcn_036b0ae8` → `0x18`, driven by the feed driver `fcn_036b6a3a`) |
+| `0x17` | day end `fcn_0360bf0c`, stage word `0x34` of the same calendar walk as `0x16`/`0x18` (same gates and dedup); `fcn_03634e91` still does not post it — its `0x17` is an RNG bound for `fcn_03855998`, and its training posts are kinds `7`, `4`, `6` | Competition (`fcn_036b040e`, `fcn_036b4f6c`, `fcn_036b5ad8`, feed `fcn_036b6a3a`; the `0x17` card formats text `0x11601f4`) |
 | `0x19` | `fcn_0360a350` (day begin) — **full recipe below** | Competition (`fcn_036a8bf7`, `fcn_036a91cc`) |
 | `0x13`, `0x3b`, `0x3f` | negotiation steps `fcn_03659b50` (three calls) | still to find in the board chains — no news-stride `== 0x13`/`== 0x3f` reads exist; likely the negotiation dialog reads them menu-side |
 | `0x1a` | `fcn_0388aeed` (three calls) | Transfer (`fcn_03697c5b`) |
@@ -2720,10 +2727,15 @@ slipped through.
 - `0x34`: the armers can post it, but every candidate reader is a false
   positive — the `0x036c` detail screens (`fcn_036c1494`, `fcn_036c8068`)
   dispatch on fixture `+4` fields (competition/round), not news kinds; no
-  stride-`0x24` walk anywhere compares a record kind to `0x34`.
+  stride-`0x24` walk anywhere compares a record kind to `0x34`. The
+  menu-side greps agree: the `0x02xxxxxx` hits read record `+0x574` type
+  fields and category sets, not news records.
 - `0x43`: likewise dormant — the candidates resolve to the club comp-id field
   (`club+0x314 & 0x7f` in `fcn_035ee135`), mode-id checks (`*(obj+0x20)`), and
-  dead code (`fcn_035e369f` has no callers).
+  dead code (`fcn_035e369f` has no callers). The `case 0x43` hits outside the
+  board region are competition-id screen maps (`fcn_03613863`,
+  `fcn_036216e9`), a bit-field state step (`fcn_036218eb`) and a masked flag
+  byte in menu code — none walks the news table.
 
 Waking `0x34`/`0x43` would need a *reader* hook (a board-builder patch that
 formats an unrecognized kind), which is a different instrument from the cave's
@@ -2799,15 +2811,13 @@ record table; batch D reads it before anything touches it.
 
 ### Still open (phase-1 remainder)
 
-Armers for `0x16`, `0x17`, `0x18` (no literal-kind poster found — computed-kind
-callers pending) and for `fcn_03634e91`'s training post; the full reader set of
-every kind (each `== 0xNN` scan across all C files, including `.trace` menu
-code); **who clears records** (no clear found — but the day tag means an item
-shows only on its armed day, so batch A v1 can arm with dedup-if-present, the
-same spam-proof strategy MLNews v1 uses); the result list InfoNewsAfterMatch
-walks; text-id meanings (the language file); the InfoEvent screens and
-AfterMatchDetail; the queue's display path; the flag at competition `+0x208`
-and the exact cutoff `var_24h` of the `0x19` condition.
+The full reader set of every kind (each `== 0xNN` scan across all C files,
+including `.trace` menu code); **who clears records** (no clear found — but the
+day tag means an item shows only on its armed day, so batch A v1 can arm with
+dedup-if-present, the same spam-proof strategy MLNews v1 uses); the result list
+InfoNewsAfterMatch walks; text-id meanings (the language file); the InfoEvent
+screens and AfterMatchDetail; the queue's display path; the flag at
+competition `+0x208` and the exact cutoff `var_24h` of the `0x19` condition.
 
 ### Implemented
 
