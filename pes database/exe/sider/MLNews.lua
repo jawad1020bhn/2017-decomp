@@ -1,4 +1,5 @@
--- MLNews.lua: the ranking news, armed when the place really moved (Sider Lua module).
+-- MLNews.lua: the news cave - the ranking trigger plus six more stories,
+-- all armed through the game's own posters (Sider Lua module).
 -- Made for PES2017.exe sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f.
 --
 -- What it changes, in the running game only (no file is touched):
@@ -33,6 +34,32 @@
 -- per competition until the game removes it: the kind+subject pending
 -- check is the same dedup fcn_0360a350 itself performs.
 --
+-- Four cards ride the same day-begin arm, each with the vanilla armer's
+-- own arguments and its own gates (news_cave.py has the full read):
+--   * the General board's leader item (kind 0x45) - a single arm with
+--     fcn_03676016's own second post, never gated on a day: the record
+--     is only the trigger, the readers name the live leader from mode
+--     state on every render, so one arm stays true forever;
+--   * the Transfer board's signing item (kind 0x2c) - over the game's
+--     own 70 deal records (mode data +0xd06438, stride 0x1dc), steps
+--     1/0x18/0x19 only, the configured user pair skipped, one card per
+--     pair (inline kind+pair dedup), the packed date pushed as
+--     fcn_038ae451's out-pointer because its return is unreliable
+--     mid-push;
+--   * the Competition board's deadline-day card (kind 0x36) - only on
+--     31 January / 31 August in Master League or Business League, the
+--     day's news skip flag (mode+0xddcf04) and a pending kind-0x36
+--     record each stopping it;
+--   * the staff report's daily card (kind 0x27) - every day in Master
+--     League only (its reader fcn_0367c341 lives on that board alone),
+--     skip flag clear and no kind-0x27 record pending, the record
+--     carrying today's packed date at +0x1c so the reader shows it
+--     only on the day it was armed.
+-- One step posts nothing: while the rumor queue is empty the cave
+-- clears bit 0 of mode+0xd604e8, the gate on the poster fcn_03624b9b's
+-- queue feed that nothing in the game ever clears, so the game's own
+-- poster keeps feeding it (bit 1, the training step's, is untouched).
+--
 -- The After-match screen is state, not records: its entry fcn_036c221d
 -- formats the match in focus (mode+0xdd0600, cleared at day-begin and
 -- set to the user's match at day-end). The cave's second block runs from
@@ -58,7 +85,7 @@
 --     bytes at 0x03676021): a plain call whose target moves to the cave,
 --     which does its checks, calls the very same fcn_0381c0e5 and returns
 --     into fcn_03676016, so the day-begin step runs exactly as before.
---   * The cave checks, in order: ENABLE, a mode object, Master League
+--   * The ranking arm checks, in order: ENABLE, a mode object, Master League
 --     (fcn_038093f1 == 0xc), the first of the month (fcn_038ae451), not
 --     event 31's day (fcn_038558cc - vanilla arms 0x44 itself that day),
 --     a set reference (mode+0xe4c150), a gap of at least THRESHOLD between
@@ -87,8 +114,10 @@ local m = {}
 local WRITE = true
 
 -- Master League only for the ranking item; the decisive-fixture stories
--- (0x19) run in Master League and BL alike. true arms both, false leaves
--- the game alone.
+-- (0x19) run in Master League and BL alike. true arms every story the
+-- cave carries (ranking, decisive fixture, world story, leader,
+-- signing, window, staff card, queue re-arm); false leaves the game
+-- alone. The per-story gates live in the cave itself (news_cave.py).
 local ENABLE = true
 
 -- How far the club's place must be from the event-31 reference before the
@@ -252,8 +281,8 @@ local function check_bytes(name, address, expected)
 end
 
 function m.init(ctx)
-    log("MLNews: the ranking news arms on the first of the month when the "
-        .. "place moved, with the game's own trigger and poster")
+    log("MLNews: the cave arms the ranking, fixture, leader, signing, "
+        .. "window and staff news through the game's own posters")
 
     local fault = settings_fault()
     if fault then
