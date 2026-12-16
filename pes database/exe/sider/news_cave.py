@@ -271,6 +271,7 @@ KIND_RANK = 0x44              # the ranking item's kind
 KIND_LEADER = 0x45            # the leader item's kind (batch E)
 KIND_DEAL = 0x2C              # the Transfer board's signing item (batch F)
 KIND_WINDOW = 0x36            # the deadline-day match card (batch G)
+KIND_STAFF = 0x27             # the staff board's daily card (batch H)
 KIND_STORY = 0x19             # the Competition board's decisive-fixture item
 
 # batch A: the competition records and the fixture pool the game's own
@@ -311,6 +312,12 @@ WINDOW_ARG4 = 0x2624040       # record +0x1c
 WINDOW_ARG5 = 0x20E6FE4       # record +0x20 (masked 0x3fff)
 WINDOW_ARG6 = 0x24FBB78       # record +0x10 (u16) / +0x14 (u32 at +4)
 WINDOW_ARG7 = 0x24FBB68       # record +0xc (the buyer slot)
+STAFF_ARG1 = 0x24FE730        # record +4/+8: the pair fcn_036365e6 posts
+STAFF_ARG5 = 0x20FEB54        # record +0x20 (masked 0x3fff)
+STAFF_ARG6 = 0x24FE770        # record +0x10 (u16) / +0x14 (u32 at +4)
+STAFF_ARG7 = 0x24FE760        # record +0xc (the buyer slot)
+# staff arg4 is &[ebp+0], the packed today -- not a global like the
+# window's arg4 (fcn_036365e6 passes its date out-param there)
 OFF_SKIP_FLAG = 0xDDCF04      # u32 in mode data: the day's news skip flag
 
 FCN_MODEINFO = 0x03808865     # cdecl, no args, returns the mode-kind object
@@ -358,8 +365,10 @@ FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
 # block keeps today's packed date at [ebp+0] and works in [ebp+0..0x2f],
 # the story block in [ebp+0x3c..0x54], the leader block reuses
 # [ebp+0x10..0x18] after the ranking post is done, the deal walk takes
-# [ebp+0x20..0x34] (its date scratch at [ebp+0x34]), and the window
-# block reuses [ebp+0x20..0x28] after the deal loop is done.
+# [ebp+0x20..0x34] (its date scratch at [ebp+0x34]), the staff block
+# reuses [ebp+0x20..0x28] after the deal loop is done (kind local at
+# [ebp+0x20], text locals at +0x24/+0x28), and the window block
+# reuses [ebp+0x20..0x28] after the staff block is done.
 # The leader block zeroes EAX before fcn_0313844f: that helper only
 # defines AL (xor al, al) and leaves the caller's upper EAX bytes, so the
 # comp loop's leftover mode pointer would read as "found" otherwise.
@@ -677,6 +686,42 @@ deal_next__:
     inc ebx
     cmp ebx, 0x{DEAL_COUNT:X}
     jb deal_loop__
+staff_entry__:
+    # batch H: the staff board's daily card (kind 0x27) -- armed every
+    # day in Master League only, unlike the window card: the reader
+    # fcn_0367c341 lives on that board alone.  arg4 points at the
+    # packed today in [ebp+0], so the record's +0x1c date field
+    # stamps it with the day it was armed.
+    call 0x{FCN_MODEINFO:X}
+    mov ecx, eax
+    call 0x{FCN_MODEKIND:X}
+    cmp eax, 0x{MODE_KIND_ML:X}
+    jne window_entry__
+    cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
+    jne window_entry__
+    mov dword ptr [ebp + 0x20], 0x{KIND_STAFF:X}
+    xor eax, eax
+    lea edi, [ebp + 0x20]
+    push edi
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_HAS_KIND:X}
+    test eax, eax
+    jne window_entry__
+    mov dword ptr [ebp + 0x24], 0
+    mov dword ptr [ebp + 0x28], 0
+    lea eax, [ebp + 0x28]
+    push eax
+    push 0x{STAFF_ARG7:X}
+    push 0x{STAFF_ARG6:X}
+    push 0x{STAFF_ARG5:X}
+    lea eax, [ebp]
+    push eax
+    lea eax, [ebp + 0x24]
+    push eax
+    push edi
+    push 0x{STAFF_ARG1:X}
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
 window_entry__:
     call 0x{FCN_MODEINFO:X}
     mov ecx, eax
@@ -910,6 +955,9 @@ def _asm():
         WINDOW_ARG1=WINDOW_ARG1, WINDOW_ARG4=WINDOW_ARG4,
         WINDOW_ARG5=WINDOW_ARG5, WINDOW_ARG6=WINDOW_ARG6,
         WINDOW_ARG7=WINDOW_ARG7,
+        KIND_STAFF=KIND_STAFF,
+        STAFF_ARG1=STAFF_ARG1, STAFF_ARG5=STAFF_ARG5,
+        STAFF_ARG6=STAFF_ARG6, STAFF_ARG7=STAFF_ARG7,
         FCN_MODEINFO=FCN_MODEINFO,
         FCN_MODEKIND=FCN_MODEKIND, FCN_TODAY=FCN_TODAY,
         OFF_EVENT_DAY=OFF_EVENT_DAY, EVENT31=EVENT31,
@@ -1134,6 +1182,25 @@ def should_arm_window(enable, mode_kind, packed_date, skip_flag,
     if month not in (1, 8) or day != 0x1F:
         return False
     return not has_window
+
+
+def should_arm_staff(enable, mode_kind, skip_flag, has_staff):
+    """Batch H's decision, in Python: post one daily staff record.
+
+    Mirrors the writer's gates: Master League only (the reader
+    fcn_0367c341 lives on that board alone, unlike the window card's
+    two-board reader), the day's news skip flag at OFF_SKIP_FLAG
+    clear, and no kind-0x27 record already pending.  Every day
+    qualifies -- the record's own +0x1c date field keeps it on the
+    day it was armed.
+    """
+    if not enable:
+        return False
+    if mode_kind != MODE_KIND_ML:
+        return False
+    if skip_flag:
+        return False
+    return not has_staff
 
 
 # ------------------------------------------------------------------ build --

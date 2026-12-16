@@ -490,7 +490,9 @@ def test_cave():
     # batch E's leader card arms alongside on any day -- its own test
     # covers the record, here it must not displace v1's
     assert kinds[1] == nc.KIND_LEADER, kinds[:3]
-    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2), "two records"
+    # batch H's daily staff card takes the next free slot
+    assert kinds[2] == nc.KIND_STAFF, kinds[:4]
+    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3), "three records"
 
     # 2. Every gate, on its own, stops the rank arm (replay ran). The
     #    leader card has its own gates and may arm here; nothing else
@@ -515,10 +517,12 @@ def test_cave():
         # v1's arm stayed stopped: no rank record may appear
         assert after.count(nc.KIND_RANK) == before.count(nc.KIND_RANK), name
         # and the only change any of these worlds may show is the
-        # batch-E leader card filling a free slot (its own gates)
+        # batch-E leader card and the batch-H staff card filling free
+        # slots (their own gates)
         diff = [(i, b, a) for i, (b, a) in enumerate(zip(before, after))
                 if b != a]
-        assert all(b == nc.KIND_FREE and a == nc.KIND_LEADER
+        assert all(b == nc.KIND_FREE and a in (nc.KIND_LEADER,
+ nc.KIND_STAFF)
                    for _, b, a in diff), (name, diff)
         assert "replay" in w.events, (name, w.events)
 
@@ -566,7 +570,8 @@ def test_cave_story():
     assert kinds[0] == nc.KIND_STORY, kinds[:3]
     # batch E's leader card arms alongside (its own test covers it)
     assert kinds[1] == nc.KIND_LEADER, kinds[:3]
-    assert kinds[2:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 2), "two records"
+    assert kinds[2] == nc.KIND_STAFF, kinds[:4]
+    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3), "three records"
     # the reader's own filters: day tag == the day counter the screen
     # passes, subject a real id (never 0xffff)
     assert got[0x18:0x1a] == struct.pack("<H", 500), got[0x18:0x1a].hex()
@@ -612,12 +617,14 @@ def test_cave_story():
         w.run()
         after = w.read_kinds()
         # the story arm stayed stopped; the only change these worlds may
-        # show is the batch-E leader card filling a free slot
+        # show is the batch-E leader card and the batch-H staff card
+        # filling free slots
         assert after.count(nc.KIND_STORY) == before.count(nc.KIND_STORY), \
             name
         diff = [(i, b, a) for i, (b, a) in enumerate(zip(before, after))
                 if b != a]
-        assert all(b == nc.KIND_FREE and a == nc.KIND_LEADER
+        assert all(b == nc.KIND_FREE and a in (nc.KIND_LEADER,
+ nc.KIND_STAFF)
                    for _, b, a in diff), (name, diff)
 
     # the host path itself: a host club with grade 5 passes
@@ -644,9 +651,11 @@ def test_cave_story():
     w.run()
     kinds = w.read_kinds()
     assert kinds[:2] == [nc.KIND_STORY, nc.KIND_STORY], kinds[:3]
-    # batch E's leader card takes the next free slot
+    # batch E's leader card takes the next free slot, batch H's staff
+    # card the one after
     assert kinds[2] == nc.KIND_LEADER, kinds[:4]
-    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3)
+    assert kinds[3] == nc.KIND_STAFF, kinds[:4]
+    assert kinds[4:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 4)
     assert w.read_record(1)[0x20:0x22] == struct.pack("<H", 0x41)
 
     # 4. The story runs where vanilla's armer runs: Master League and
@@ -665,9 +674,11 @@ def test_cave_story():
     w.run()
     kinds = w.read_kinds()
     assert kinds[:2] == [nc.KIND_RANK, nc.KIND_STORY], kinds[:3]
-    # batch E's leader card takes the next free slot
+    # batch E's leader card takes the next free slot, batch H's staff
+    # card the one after
     assert kinds[2] == nc.KIND_LEADER, kinds[:4]
-    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3)
+    assert kinds[3] == nc.KIND_STAFF, kinds[:4]
+    assert kinds[4:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 4)
 
     # 6. ENABLE = false silences the story too.
     w = story_world(enable=0)
@@ -1332,6 +1343,42 @@ def golden_window_record(world):
     return rec
 
 
+def golden_staff_record(world):
+    """The kind-0x27 staff card, field for field from the poster's writes.
+
+    The cave mirrors fcn_036365e6's arguments: the day-end pair and
+    text globals read back from the emulator, and arg4 pointing at the
+    packed date FCN_TODAY writes -- the same value the cave's [ebp+0]
+    holds, so the record's +0x1c date field carries today.  That date
+    plus the kind is all fcn_0367c341's dispatch reads.
+    """
+    g = world.g
+
+    def u32(va):
+        return struct.unpack("<I", g.read(va, 4))[0]
+
+    def u16(va):
+        return struct.unpack("<H", g.read(va, 2))[0]
+
+    world.run()
+    out = g.alloc(size=4)
+    g.call(nc.FCN_TODAY, args=(out,))
+    date = struct.unpack("<I", g.read(out, 4))[0]
+
+    rec = bytearray(nc.NEWS_REC)
+    struct.pack_into("<I", rec, 0x00, nc.KIND_STAFF)
+    struct.pack_into("<I", rec, 0x04, u32(nc.STAFF_ARG1))
+    struct.pack_into("<I", rec, 0x08, u32(nc.STAFF_ARG1 + 4))
+    struct.pack_into("<I", rec, 0x0c, u32(nc.STAFF_ARG7))
+    struct.pack_into("<H", rec, 0x10, u16(nc.STAFF_ARG6))
+    struct.pack_into("<I", rec, 0x14, u32(nc.STAFF_ARG6 + 4))
+    struct.pack_into("<H", rec, 0x18, 0)          # arg3 local: zero
+    struct.pack_into("<H", rec, 0x1a, 0)          # arg8 local: zero
+    struct.pack_into("<I", rec, 0x1c, date)
+    struct.pack_into("<H", rec, 0x20, u16(nc.STAFF_ARG5))
+    return rec
+
+
 def test_cave_window():
     """Batch G: the deadline-day match card (kind 0x36).
 
@@ -1461,6 +1508,108 @@ def test_reader_window():
           "deadline-day card -- texts 0x11402c7+35d+35e")
 
 
+def test_cave_staff():
+    """Batch H: the staff board's daily card (kind 0x27).
+
+    Armed every day in Master League only (vanilla's reader
+    fcn_0367c341 lives on the ML staff board), with the day's news
+    skip flag clear and no kind-0x27 record pending.  The record is
+    date-stamped with today at +0x1c, so the reader shows it only on
+    the day it was armed.
+    """
+    w = story_world(day=(2026, 7, 15))
+    want = golden_staff_record(w)
+    kinds = w.read_kinds()
+    assert nc.KIND_STAFF in kinds, kinds[:6]
+    got = w.read_record(kinds.index(nc.KIND_STAFF))
+    assert got == want, (got.hex(), want.hex())
+    date = struct.unpack("<I", got[0x1c:0x20])[0]
+    assert date == (2026 | 7 << 16 | 15 << 24), hex(date)
+
+    # the mode-id gate: Master League only, unlike the window card
+    for mode_kind, armed in ((0xC, True), (0xD, False),
+                             (0x1, False), (0x7, False)):
+        ww = story_world(day=(2026, 7, 15), ml_kind=mode_kind)
+        ww.run()
+        assert (nc.KIND_STAFF in ww.read_kinds()) is armed, mode_kind
+
+    # the day's skip flag stops an ordinary day
+    ww = story_world(day=(2026, 7, 15))
+    ww.run()
+    ww.g.write(ww.mode + nc.OFF_SKIP_FLAG, struct.pack("<I", 1))
+    before = ww.read_kinds().count(nc.KIND_STAFF)
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_STAFF) == before, \
+        "the skip flag must stop the armer"
+
+    # pending-kind dedup: an existing kind-0x27 record disarms it
+    ww = story_world(day=(2026, 7, 15))
+    rec = ww.mode + nc.OFF_NEWS
+    ww.g.write(rec, struct.pack("<I", nc.KIND_STAFF))
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_STAFF) == 1, \
+        "a pending kind-0x27 record must disarm the armer"
+
+    # the pure gate mirrors the writer
+    assert nc.should_arm_staff(1, 0xC, 0, 0) is True
+    assert nc.should_arm_staff(1, 0xD, 0, 0) is False
+    assert nc.should_arm_staff(1, 0xC, 1, 0) is False
+    assert nc.should_arm_staff(1, 0xC, 0, 1) is False
+    assert nc.should_arm_staff(0, 0xC, 0, 0) is False
+    print("ok 15: the staff card arms daily in Master League -- "
+          "mode id, skip flag, pending dedup, ENABLE")
+
+
+def test_reader_staff():
+    """The ML staff board's builder against the cave's card.
+
+    fcn_0367c341 takes today's date, walks the news vector, and
+    formats every record whose +0x1c date field equals today.  The
+    kind-0x27 card renders as body text 0x1d020b inside wrapper
+    0x1120382 and lands in the staff feed.
+    """
+    w = story_world(day=(2026, 7, 15))
+    w.run()
+    assert nc.KIND_STAFF in w.read_kinds()
+    g, mode = w.g, w.mode
+
+    # the reader's pre-walk gates: fcn_0382b2c8's id resolves to a
+    # record that is not the special +0x208 == 1 case, and
+    # fcn_038af111 clears the reader to walk
+    g.replace(0x0382B2C8, lambda gm, arg: 0)
+    rec = g.alloc(size=0x400)
+    g.write(rec, b"\x00" * 0x400)      # +0x208 must not read as 1
+    g.replace(0x03822AB9, lambda gm, arg: rec)
+    g.replace(0x038AF111, lambda gm, arg: 0)
+    obj = mode_obj_block(g, mode)
+    g.replace(nc.FCN_REPLAY, lambda gm, arg: obj)
+
+    formats = []
+
+    def capture_text(gm, arg):
+        formats.append(arg(1))
+        return 0
+
+    g.replace(0x033A3637, capture_text)
+    for addr in (0x02BCC1C9, 0x035D5060, 0x02BC5B9A, 0x038E6C48):
+        g.replace(addr, lambda gm, arg: 0)
+
+    # the vector the board hands the reader: begin/end over the staff
+    # record's own slot (the leader card takes slot 0 on this world)
+    vec = g.alloc(size=0x20)
+    g.write(vec, b"\x00" * 0x20)
+    slot = w.read_kinds().index(nc.KIND_STAFF)
+    begin = mode + nc.OFF_NEWS + slot * nc.NEWS_REC
+    g.write(vec + 0x10, struct.pack("<I", begin))
+    g.write(vec + 0x14, struct.pack("<I", begin + nc.NEWS_REC))
+
+    g.call(0x0367C341, args=(), ecx=vec)
+    assert formats[:2] == [0x1D020B, 0x1120382], \
+        [hex(t) for t in formats]
+    print("ok 16: the staff board's builder formats the cave's daily "
+          "card -- texts 0x1d020b+1120382")
+
+
 def main():
     import gc
     test_generator()
@@ -1488,6 +1637,10 @@ def main():
     test_cave_window()
     gc.collect()
     test_reader_window()
+    gc.collect()
+    test_cave_staff()
+    gc.collect()
+    test_reader_staff()
     print("all MLNews tests passed")
 
 
