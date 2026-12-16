@@ -273,6 +273,33 @@ KIND_DEAL = 0x2C              # the Transfer board's signing item (batch F)
 KIND_WINDOW = 0x36            # the deadline-day match card (batch G)
 KIND_STAFF = 0x27             # the staff board's daily card (batch H)
 KIND_STORY = 0x19             # the Competition board's decisive-fixture item
+KIND_DAY16 = 0x16             # batch I: the matchday digest's three kinds,
+KIND_DAY17 = 0x17             # the stage word of the finished fixture picks
+KIND_DAY18 = 0x18             # one: 0x33 / 0x34 / 0x35
+
+# batch I: the matchday digest. day_end (fcn_0360bf0c) arms the
+# Competition board's matchday cards for the fixtures of the day it
+# runs, so vanilla's record only lives on the match day itself. The
+# cave re-posts them at day-begin for YESTERDAY's calendar slot: the
+# game's own record table then carries yesterday's results into today,
+# with day_end's own eight pushes (the focus-pair global, the kind
+# local, the career-day counter, today, the competition as subject,
+# the two globals, a zero) and day_end's own gates: the skip flag,
+# Master League / Business League, the competition's three tests, the
+# member check through fcn_0385d79a (the two key-0x20e6fe6 lookups
+# against the comp's +0x148 list), kind+subject dedup, and a played
+# fixture -- the readers format only results.
+OFF_CAL = 0xBFD52C            # calendar: day-indexed records in mode data
+CAL_STRIDE = 0x214            # bytes per day record (0x10a int16 units)
+CAL_COUNT = 0x194             # u16: fixture-id slots in the day record
+CAL_SLOTS = 200               # vanilla's bound on those slots
+CAL_DAY_MAX = 0x16D           # 365: the calendar's year (vanilla's bound)
+KEY_DIGEST = 0x20E6FE6        # day_end's lookup key for the member test
+DIGEST_ARG1 = 0x24FBB38       # record +4/+8: the focus pair global
+DIGEST_ARG6 = 0x24FBB78       # record +0x10 (u16) / +0x14 (u32 at +4)
+DIGEST_ARG7 = 0x24FBB68       # record +0xc (the buyer slot)
+DIGEST_MAX = 6                # cards one morning may add, bounded walk
+KIND_DIGEST = (KIND_DAY16, KIND_DAY17, KIND_DAY18)
 
 # batch A: the competition records and the fixture pool the game's own
 # kind-0x19 armer (fcn_0360a350) walks, all inside the mode data
@@ -331,6 +358,10 @@ FCN_POST = 0x031538BF         # stdcall (8 args), ecx = mode + 0xdddef0
 FCN_COMP_VALID = 0x038A7CF9   # cdecl1 (comp id), al = the competition counts
 FCN_CLUB_REC = 0x03822AB9     # stdcall1 (id), eax = the record (ret 4)
 FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
+FCN_MATCH_REC = 0x03822B3F    # stdcall1 (fixture id), ecx = mode data,
+                              # eax = the fixture record (batch I)
+FCN_MEMBER = 0x0385D79A       # cdecl2 (&comp id, value), al = the value
+                              # sits in the comp's +0x148 list (batch I)
 
 # ------------------------------------------------------------------ asm ----
 # cdecl, entered with the game's return address on the stack (the patched
@@ -392,8 +423,6 @@ ASM = """
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
     cmp eax, 0x{MODE_KIND_ML:X}
-    jne after_rank__
-    cmp byte ptr [ebp + 3], 1
     jne after_rank__
     mov dword ptr [ebp + 0x10], 0x{EVENT31:X}
     movzx eax, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
@@ -729,10 +758,10 @@ window_entry__:
     cmp eax, 0x{MODE_KIND_ML:X}
     je window_mode_ok__
     cmp eax, 0x{MODE_KIND_BL:X}
-    jne leave__
+    jne after_window__
 window_mode_ok__:
     cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
-    jne leave__
+    jne after_window__
     mov eax, dword ptr [ebp]
     mov ecx, eax
     shr ecx, 0x10
@@ -740,11 +769,11 @@ window_mode_ok__:
     cmp ecx, 1
     je window_day_ok__
     cmp ecx, 8
-    jne leave__
+    jne after_window__
 window_day_ok__:
     shr eax, 0x18
     cmp eax, 0x1f
-    jne leave__
+    jne after_window__
     mov dword ptr [ebp + 0x20], 0x{KIND_WINDOW:X}
     xor eax, eax
     lea edi, [ebp + 0x20]
@@ -752,7 +781,7 @@ window_day_ok__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_HAS_KIND:X}
     test eax, eax
-    jnz leave__
+    jnz after_window__
     mov dword ptr [ebp + 0x24], 0
     mov dword ptr [ebp + 0x28], 0
     lea eax, [ebp + 0x28]
@@ -767,6 +796,185 @@ window_day_ok__:
     push 0x{WINDOW_ARG1:X}
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
+after_window__:
+    # batch I: the matchday digest. day_end's arm of the Competition
+    # board's matchday cards (kinds 0x16/0x17/0x18) only lives on the
+    # match day itself, so at day-begin the cave re-posts them for
+    # YESTERDAY's calendar slot: yesterday's results ride into today
+    # on day_end's own eight pushes and gates, and the board's readers
+    # (fcn_036b0014 / fcn_036b040e / fcn_036b0ae8) format them from
+    # the subject alone, exactly as they format day_end's records.
+    call 0x{FCN_MODEINFO:X}
+    mov ecx, eax
+    call 0x{FCN_MODEKIND:X}
+    cmp eax, 0x{MODE_KIND_ML:X}
+    je digest_mode_ok__
+    cmp eax, 0x{MODE_KIND_BL:X}
+    jne leave__
+digest_mode_ok__:
+    cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
+    jne leave__
+    movzx eax, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
+    test eax, eax
+    jz leave__
+    dec eax
+    cmp eax, 0x{CAL_DAY_MAX:X}
+    jae leave__
+    imul eax, eax, 0x{CAL_STRIDE:X}
+    lea ebx, [esi + 0x{OFF_CAL:X}]
+    add ebx, eax
+    movzx eax, word ptr [ebx + 0x{CAL_COUNT:X}]
+    cmp eax, 0x{CAL_SLOTS:X}
+    jbe digest_cnt_ok__
+    mov eax, 0x{CAL_SLOTS:X}
+digest_cnt_ok__:
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x3c], 0
+    mov dword ptr [ebp + 0x50], 0
+digest_slot__:
+    mov eax, dword ptr [ebp + 0x3c]
+    cmp eax, dword ptr [ebp + 0x38]
+    jge leave__
+    movsx edx, word ptr [ebx + eax*2]
+    inc dword ptr [ebp + 0x3c]
+    cmp dx, -1
+    je leave__
+    push edx
+    mov ecx, esi
+    call 0x{FCN_MATCH_REC:X}
+    test eax, eax
+    jz digest_slot__
+    mov edi, eax
+    movzx eax, word ptr [edi + 0x6]
+    test ax, 0x{PLAYED_BIT:X}
+    jz digest_slot__
+    movzx ecx, word ptr [edi + 0x4]
+    cmp cx, 0xffff
+    je digest_slot__
+    and eax, 0xfff
+    cmp eax, 0x33
+    je digest_k16__
+    cmp eax, 0x34
+    je digest_k17__
+    cmp eax, 0x35
+    je digest_k18__
+    jmp digest_slot__
+digest_k16__:
+    mov dword ptr [ebp + 0x20], 0x{KIND_DAY16:X}
+    jmp digest_comp__
+digest_k17__:
+    mov dword ptr [ebp + 0x20], 0x{KIND_DAY17:X}
+    jmp digest_comp__
+digest_k18__:
+    mov dword ptr [ebp + 0x20], 0x{KIND_DAY18:X}
+digest_comp__:
+    # the competition record comes from the mode's own table, walked
+    # inline the way the story block walks it: fcn_03822ab9 resolves
+    # clubs and comps alike, and the test harness replaces it for the
+    # story arm's host-grade read, so the digest must not call it.
+    mov word ptr [ebp + 0x2c], cx
+    movzx edx, cx
+    xor ecx, ecx
+digest_comp_loop__:
+    cmp ecx, dword ptr [esi + 0x{OFF_COMP_COUNT:X}]
+    jge digest_slot__
+    imul eax, ecx, 0x{COMP_REC:X}
+    lea edi, [esi + 0x{OFF_COMP:X}]
+    add edi, eax
+    cmp word ptr [edi], dx
+    je digest_comp_ok__
+    inc ecx
+    jmp digest_comp_loop__
+digest_comp_ok__:
+    cmp dword ptr [edi + 0x5c], 3
+    jne digest_slot__
+    cmp word ptr [edi + 0x4e], -1
+    jne digest_slot__
+    mov edx, dword ptr [edi + 0x214]
+    and edx, 0x1f80000
+    cmp edx, 0x80000
+    je digest_slot__
+    mov dword ptr [ebp + 0x30], 0
+    mov dword ptr [ebp + 0x34], 0
+    lea eax, [ebp + 0x34]
+    push eax
+    push 0x{KEY_DIGEST:X}
+    lea eax, [ebp + 0x30]
+    push eax
+    mov ecx, esi
+    call 0x{FCN_LOOKUP:X}
+    test eax, eax
+    jz digest_val1_out__
+    mov eax, dword ptr [eax]
+    jmp digest_val1__
+digest_val1_out__:
+    mov eax, dword ptr [ebp + 0x30]
+digest_val1__:
+    push eax
+    lea eax, [ebp + 0x2c]
+    push eax
+    call 0x{FCN_MEMBER:X}
+    add esp, 8
+    test al, al
+    jnz digest_dedup__
+    mov dword ptr [ebp + 0x30], 0
+    mov dword ptr [ebp + 0x34], 1
+    lea eax, [ebp + 0x34]
+    push eax
+    push 0x{KEY_DIGEST:X}
+    lea eax, [ebp + 0x30]
+    push eax
+    mov ecx, esi
+    call 0x{FCN_LOOKUP:X}
+    test eax, eax
+    jz digest_val2_out__
+    mov eax, dword ptr [eax]
+    jmp digest_val2__
+digest_val2_out__:
+    mov eax, dword ptr [ebp + 0x30]
+digest_val2__:
+    push eax
+    lea eax, [ebp + 0x2c]
+    push eax
+    call 0x{FCN_MEMBER:X}
+    add esp, 8
+    test al, al
+    jz digest_slot__
+digest_dedup__:
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+digest_dedup_loop__:
+    mov edx, dword ptr [ebp + 0x20]
+    cmp dword ptr [eax], edx
+    jne digest_dedup_next__
+    movzx edx, word ptr [ebp + 0x2c]
+    cmp word ptr [eax + 0x20], dx
+    je digest_slot__
+digest_dedup_next__:
+    add eax, 0x24
+    dec ecx
+    jnz digest_dedup_loop__
+    movzx edx, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
+    mov dword ptr [ebp + 0x24], edx
+    mov dword ptr [ebp + 0x28], 0
+    lea eax, [ebp + 0x28]
+    push eax
+    push 0x{DIGEST_ARG7:X}
+    push 0x{DIGEST_ARG6:X}
+    lea eax, [ebp + 0x2c]
+    push eax
+    lea eax, [ebp]
+    push eax
+    lea eax, [ebp + 0x24]
+    push eax
+    lea eax, [ebp + 0x20]
+    push eax
+    push 0x{DIGEST_ARG1:X}
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
+    inc dword ptr [ebp + 0x50]
+    cmp dword ptr [ebp + 0x50], 0x{DIGEST_MAX:X}
+    jl digest_slot__
 leave__:
     add esp, 0x60
 queue_entry__:
@@ -982,7 +1190,14 @@ def _asm():
         OFF_NEWS=OFF_NEWS, NEWS_REC=NEWS_REC, NEWS_SLOTS=NEWS_SLOTS,
         POST_A_ARG4=POST_A_ARG4, POST_A_ARG18=POST_A_ARG18,
         POST_A_ARG1C=POST_A_ARG1C, FCN_COMP_VALID=FCN_COMP_VALID,
-        FCN_CLUB_REC=FCN_CLUB_REC, FCN_NORM_ID=FCN_NORM_ID)
+        FCN_CLUB_REC=FCN_CLUB_REC, FCN_NORM_ID=FCN_NORM_ID,
+        KIND_DAY16=KIND_DAY16, KIND_DAY17=KIND_DAY17, KIND_DAY18=KIND_DAY18,
+        OFF_CAL=OFF_CAL, CAL_STRIDE=CAL_STRIDE, CAL_COUNT=CAL_COUNT,
+        CAL_SLOTS=CAL_SLOTS, CAL_DAY_MAX=CAL_DAY_MAX,
+        KEY_DIGEST=KEY_DIGEST, DIGEST_ARG1=DIGEST_ARG1,
+        DIGEST_ARG6=DIGEST_ARG6, DIGEST_ARG7=DIGEST_ARG7,
+        DIGEST_MAX=DIGEST_MAX, FCN_MATCH_REC=FCN_MATCH_REC,
+        FCN_MEMBER=FCN_MEMBER, PLAYED_BIT=PLAYED_BIT)
 
 
 def assemble(text=None, addr=None):
@@ -1010,14 +1225,18 @@ CODE_HEX = build_code().hex()
 
 
 # -------------------------------------------------------------- reference --
-def should_arm(enable, ml_kind, day_of_month, event31_fires, place, ref,
+def should_arm(enable, ml_kind, event31_fires, place, ref,
                threshold, has_kind):
-    """The cave's decision, in Python: True -> post the vanilla record."""
+    """The cave's decision, in Python: True -> post the vanilla record.
+
+    batch I lifted the first-of-month gate: the ranking item arms on
+    any day the gap against the reference reaches THRESHOLD (event
+    31's own day stays vanilla's), so a moving table brings the card
+    every morning instead of twelve times a season.
+    """
     if not enable:
         return False
     if ml_kind != MODE_KIND_ML:
-        return False
-    if day_of_month != 1:
         return False
     if event31_fires:
         return False
@@ -1030,6 +1249,54 @@ def should_arm(enable, ml_kind, day_of_month, event31_fires, place, ref,
     if has_kind:
         return False
     return True
+
+
+def should_arm_digest(enable, mode_kind, skip_flag, day_counter,
+                      fixture_ids, fixtures, comp, member_ok,
+                      pending):
+    """The batch-I matchday decision, in Python: True -> post.
+
+    `fixture_ids` are yesterday's calendar slots (the ids vanilla's
+    day_end walk would see one day earlier); `fixtures` maps a fixture
+    id to its (comp_id, round, played) triple; `comp` is the
+    competition record's (cls, host, flag214) triple; `member_ok` is
+    the fcn_0385d79a result for either lookup; `pending` is a set of
+    (kind, subject) already in the table. The gates mirror the cave:
+    skip flag clear, a season day to walk back from, a played fixture
+    of a stage-0x33/34/35 round in a competition passing day_end's
+    three tests, the member check, and no equal kind+subject pending.
+    """
+    if not enable:
+        return False
+    if mode_kind not in (MODE_KIND_ML, MODE_KIND_BL):
+        return False
+    if skip_flag:
+        return False
+    if not day_counter or day_counter - 1 >= CAL_DAY_MAX:
+        return False
+    for fid in fixture_ids:
+        if fid == -1:
+            break
+        if fid not in fixtures:
+            continue
+        cid, rnd, played = fixtures[fid]
+        if not played:
+            continue
+        if cid == 0xFFFF:
+            continue
+        stage = rnd & 0xFFF
+        if stage not in (0x33, 0x34, 0x35):
+            continue
+        kind = {0x33: KIND_DAY16, 0x34: KIND_DAY17, 0x35: KIND_DAY18}[stage]
+        cls, host, flag214 = comp
+        if cls != 3 or host != -1 or (flag214 & 0x1F80000) == 0x80000:
+            continue
+        if not member_ok:
+            continue
+        if (kind, cid) in pending:
+            continue
+        return True
+    return False
 
 
 def should_arm_story(enable, comp_id, host_grade, valid, flag, already_armed,
