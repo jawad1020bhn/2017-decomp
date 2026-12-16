@@ -2972,10 +2972,41 @@ hooked call each):
   the arm byte-for-byte, the stage→kind map, every gate, the cap and
   the cross-run dedup.
 
+* **The standing ranking card and the daily floor (batch J).** Vanilla
+  never posts kind `0x44` for a gap of one or two places (the movement
+  post needs `abs(place - ref) >= THRESHOLD`, and no other function
+  posts the ranking kind between refreshes), so on a quiet day the cave
+  now backfills the top table itself: after the rank-top block decides
+  not to post (gap below the threshold, or an unset reference that it
+  records from the very first card), the day's flow ends at `leave__`
+  and, if nothing is pending for the kind, one standing record goes out
+  through `fcn_031538bf` with the rank card's own eight pushes — the
+  `0x44` subject = the user's club, the pair global, today's date, the
+  place `fcn_0381e2eb` returns — never ahead of the story, never when
+  the day already carried a movement card, and never twice a day. The
+  queue block also calls the game's own rumor step (`fcn_036250cf`,
+  the no-argument wrapper of `fcn_03624b9b` that the after-match
+  `fcn_036101d9` → `fcn_03627f98` day-end chain calls) while its
+  queue is empty and bit 0 is clear, so the Growth board's rumor card
+  and the rest of the native day-end feed keep arriving on days with
+  nothing to report. Together with the story, the leader card, the
+  staff card and the digest, a day with results carries at least five
+  cards from the cave itself; a quiet day carries three plus the
+  rumor step (`test_cave_floor`). Two contracts the assembly learned
+  the hard way: `fcn_0313844f` returns its flag in **AL only** (the
+  upper EAX bits are the caller's leftovers — every call site tests
+  the byte), and the backfill sits after `leave__: add esp, 0x60`
+  because the digest's gates jump straight to that label. The mirrors
+  are `should_arm` (now the movement card's own gate, reference
+  included), `should_arm_standing` and `should_run_rumor_step`;
+  `test_cave` covers the standing post's both cards and the
+  reference restore, `test_cave_story` the four- and five-record
+  days, and `test_cave_queue` the step's three conditions.
+
 `sider/test_news.py` covers all of it (generator/Lua/site agreement,
 install and rollback for both hooked sites, every gate, the reader
-proofs and the digest's record); `sider/test_safety.py` covers the
-writes.
+proofs, the digest's record and the five-card floor); `sider/test_safety.py`
+covers the writes.
 
 ## Appendix A: steps of a day
 
