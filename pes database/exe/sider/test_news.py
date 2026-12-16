@@ -424,6 +424,16 @@ class World(object):
         self.stubs()
         return self.g.call(nc.AM_ADDR, args=(), ecx=0)
 
+    def rollover(self, day):
+        """Advance the simulated day the way the game's day-begin does:
+        the stubbed FCN_TODAY follows self.day, and the date globals the
+        rank, leader and window posts stamp into +0x1c move with it --
+        the record table itself is never cleared, exactly as shipped."""
+        self.day = day
+        packed = struct.pack("<HBB", *day)
+        self.g.write(nc.POST_ARG10, packed)
+        self.g.write(nc.WINDOW_ARG4, packed)
+
     def channel(self):
         return struct.unpack("<H", self.g.read(
             self.mode + nc.AM_CHANNEL, 2))[0]
@@ -1495,13 +1505,23 @@ def test_cave_window():
     assert ww.read_kinds().count(nc.KIND_WINDOW) == before, \
         "the skip flag must stop the armer"
 
-    # pending-kind dedup: an existing kind-0x36 record disarms it
+    # same-day dedup: a kind-0x36 record stamped with the window post's
+    # own +0x1c source disarms it -- an older year's card must not
+    # (the deadline day comes round again)
     ww = story_world(day=(2026, 1, 31))
     rec = ww.mode + nc.OFF_NEWS
     ww.g.write(rec, struct.pack("<I", nc.KIND_WINDOW))
+    ww.g.write(rec + 0x1c, ww.g.read(nc.WINDOW_ARG4, 4))
     ww.run()
     assert ww.read_kinds().count(nc.KIND_WINDOW) == 1, \
         "a pending kind-0x36 record must disarm the armer"
+    ww = story_world(day=(2026, 1, 31))
+    rec = ww.mode + nc.OFF_NEWS
+    ww.g.write(rec, struct.pack("<I", nc.KIND_WINDOW))
+    ww.g.write(rec + 0x1c, struct.pack("<I", 2025 | 1 << 16 | 31 << 24))
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_WINDOW) == 2, \
+        "last year's kind-0x36 record must not disarm the armer"
 
     # the ENABLE gate mirrors the writer (packed: year|month<<16|day<<24)
     assert nc.should_arm_window(1, 0xC, 0x1F012026, 0, 0) is True
@@ -1618,13 +1638,23 @@ def test_cave_staff():
     assert ww.read_kinds().count(nc.KIND_STAFF) == before, \
         "the skip flag must stop the armer"
 
-    # pending-kind dedup: an existing kind-0x27 record disarms it
+    # same-day dedup: a kind-0x27 record stamped with TODAY disarms the
+    # armer (an old one must not -- the table is never cleared)
     ww = story_world(day=(2026, 7, 15))
     rec = ww.mode + nc.OFF_NEWS
     ww.g.write(rec, struct.pack("<I", nc.KIND_STAFF))
+    ww.g.write(rec + 0x1c, struct.pack("<I", 2026 | 7 << 16 | 15 << 24))
     ww.run()
     assert ww.read_kinds().count(nc.KIND_STAFF) == 1, \
         "a pending kind-0x27 record must disarm the armer"
+    # while yesterday's card (any other date) lets it post again
+    ww = story_world(day=(2026, 7, 15))
+    rec = ww.mode + nc.OFF_NEWS
+    ww.g.write(rec, struct.pack("<I", nc.KIND_STAFF))
+    ww.g.write(rec + 0x1c, struct.pack("<I", 2026 | 7 << 16 | 14 << 24))
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_STAFF) == 2, \
+        "an older kind-0x27 record must not disarm the armer"
 
     # the pure gate mirrors the writer
     assert nc.should_arm_staff(1, 0xC, 0, 0) is True
@@ -1918,8 +1948,43 @@ def test_cave_floor():
         and nc.KIND_RANK in kinds, [hex(x) for x in posted]
     assert len(posted) >= 3, [hex(x) for x in posted]
     assert w.rumor_step_calls, "the rumor step must run while the queue is empty"
+    quiet_day1 = len(posted)
+
+    # batch K: the floor must survive the calendar.  The news table is
+    # never cleared (the poster only fills 0xff slots), so every daily
+    # block dedups against its OWN date source: when the day moves,
+    # the staff, leader and ranking cards must post again -- the staff
+    # reader compares +0x1c against today, and without the repost its
+    # card would vanish from the board after the first day.
+    w.rollover((2026, 3, 16))
+    w.run()
+    kinds = w.read_kinds()
+    posted = [k for k in kinds if k != nc.KIND_FREE]
+    for k in (nc.KIND_STAFF, nc.KIND_LEADER, nc.KIND_RANK):
+        assert kinds.count(k) == 2, (hex(k), [hex(x) for x in posted])
+    assert len(posted) >= quiet_day1 + 3, [hex(x) for x in posted]
+    assert len(posted) >= 6, [hex(x) for x in posted]
+    assert w.rumor_step_calls, "the rumor step runs on the second day too"
+
+    # and the match day repeats as well: the digest and the story are
+    # deduped by subject (that fixture's card is already out), but the
+    # three daily cards stamp a new date and post again
+    wm = digest_world()
+    digest_slot(wm, 0x40)
+    wm.add_fixture(0x40)
+    wm.run()
+    wm.rollover((2026, 3, 16))
+    wm.run()
+    kinds = wm.read_kinds()
+    posted = [k for k in kinds if k != nc.KIND_FREE]
+    assert kinds.count(nc.KIND_DAY16) == 1, [hex(x) for x in posted]
+    assert kinds.count(nc.KIND_STORY) == 1, [hex(x) for x in posted]
+    for k in (nc.KIND_STAFF, nc.KIND_LEADER, nc.KIND_RANK):
+        assert kinds.count(k) == 2, (hex(k), [hex(x) for x in posted])
+    assert len(posted) >= 8, [hex(x) for x in posted]
     print("ok 18: five cards on a day with results, three plus the "
-          "rumor step on a quiet day")
+          "rumor step on a quiet day, and every daily card back the "
+          "next day")
 
 
 def main():

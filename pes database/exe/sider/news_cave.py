@@ -484,13 +484,22 @@ gap_pos__:
 rank_move__:
     mov dword ptr [ebp + 0x10], 0x{KIND_RANK:X}
     lea edi, [ebp + 0x10]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    # fcn_0313844f returns its flag in AL only -- the upper bits of
-    # EAX are whatever the caller left there, so test the byte
-    test al, al
-    jnz after_rank__
+    # same-day dedup: the table is never cleared, so only a record
+    # stamped with this post's own date source -- the global the post
+    # below reads for +0x1c -- blocks today's card; yesterday's never
+    # does, and a second run of the same day still sees its own card
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+rank_day__:
+    cmp dword ptr [eax], 0x{KIND_RANK:X}
+    jne rank_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{POST_ARG10:X}]
+    je after_rank__
+rank_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz rank_day__
     mov eax, dword ptr [ebp + 0x1c]
     mov dword ptr [esi + 0x{OFF_REF:X}], eax
     mov dword ptr [ebp + 0x14], 0
@@ -645,15 +654,21 @@ comp_next__:
     jmp comp_loop__
 leader_entry__:
     mov dword ptr [ebp + 0x10], 0x{KIND_LEADER:X}
-    xor eax, eax
     lea edi, [ebp + 0x10]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    # fcn_0313844f returns its flag in AL only -- the upper bits of
-    # EAX are whatever the caller left there, so test the byte
-    test al, al
-    jnz deal_entry__
+    # same-day dedup, the rank block's own recipe: one leader card per
+    # day, whatever older records the never-cleared table still holds
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+leader_day__:
+    cmp dword ptr [eax], 0x{KIND_LEADER:X}
+    jne leader_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{POST_ARG10:X}]
+    je deal_entry__
+leader_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz leader_day__
     mov dword ptr [ebp + 0x14], 0
     mov dword ptr [ebp + 0x18], 0
     lea eax, [ebp + 0x18]
@@ -757,15 +772,23 @@ staff_entry__:
     cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
     jne window_entry__
     mov dword ptr [ebp + 0x20], 0x{KIND_STAFF:X}
-    xor eax, eax
     lea edi, [ebp + 0x20]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    # fcn_0313844f returns its flag in AL only -- the upper bits of
-    # EAX are whatever the caller left there, so test the byte
-    test al, al
-    jne window_entry__
+    # same-day dedup against [ebp+0] -- the packed today this block's
+    # own post stamps into +0x1c, which the staff reader compares
+    # against today as well: without the daily repost the date-gated
+    # card would vanish from the board after its first day
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+staff_day__:
+    cmp dword ptr [eax], 0x{KIND_STAFF:X}
+    jne staff_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [ebp + 0x0]
+    je window_entry__
+staff_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz staff_day__
     mov dword ptr [ebp + 0x24], 0
     mov dword ptr [ebp + 0x28], 0
     lea eax, [ebp + 0x28]
@@ -805,15 +828,21 @@ window_day_ok__:
     cmp eax, 0x1f
     jne after_window__
     mov dword ptr [ebp + 0x20], 0x{KIND_WINDOW:X}
-    xor eax, eax
     lea edi, [ebp + 0x20]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    # fcn_0313844f returns its flag in AL only -- the upper bits of
-    # EAX are whatever the caller left there, so test the byte
-    test al, al
-    jnz after_window__
+    # same-day dedup against the window post's own +0x1c source: last
+    # January's card must not block this January's deadline day
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+window_day__:
+    cmp dword ptr [eax], 0x{KIND_WINDOW:X}
+    jne window_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{WINDOW_ARG4:X}]
+    je after_window__
+window_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz window_day__
     mov dword ptr [ebp + 0x24], 0
     mov dword ptr [ebp + 0x28], 0
     lea eax, [ebp + 0x28]
@@ -1016,13 +1045,20 @@ leave__:
     jne queue_entry__
     mov dword ptr [ebp + 0x10], 0x{KIND_RANK:X}
     lea edi, [ebp + 0x10]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    # fcn_0313844f returns its flag in AL only -- the upper bits of
-    # EAX are whatever the caller left there, so test the byte
-    test al, al
-    jne queue_entry__
+    # same-day dedup on the standing card too: a movement card posted
+    # earlier today still suppresses it, an old one never does
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+stand_day__:
+    cmp dword ptr [eax], 0x{KIND_RANK:X}
+    jne stand_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{POST_ARG10:X}]
+    je queue_entry__
+stand_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz stand_day__
     mov dword ptr [ebp + 0x14], 0
     mov dword ptr [ebp + 0x18], 0
     lea eax, [ebp + 0x18]
