@@ -271,6 +271,7 @@ class World(object):
         self.comp_valid = 1
         self.club_grade = nc.HOST_GRADE
         self.member_ok = True
+        self.rumor_step_calls = []
         self.formats = []
         self.feed = []
         self.mode_obj = g.alloc(size=0x40)
@@ -393,6 +394,12 @@ class World(object):
         # for the replay check -- so the cave's call is answered here
         # (the real function is the game's own; it works in-game)
         g.replace(nc.FCN_MEMBER, lambda gm, arg: 1 if self.member_ok else 0)
+        # the rumor step walks live candidate lists the synthetic world
+        # does not have; the call itself is what the cave must make
+        def rumor_step(gm, arg):
+            self.rumor_step_calls.append(1)
+            return 0
+        g.replace(nc.FCN_RUMOR_STEP, rumor_step)
 
         def club_rec(gm, arg):
             gm.write(self.club_rec + 0x5C, struct.pack("<h", self.club_grade))
@@ -416,6 +423,16 @@ class World(object):
         """Run the After-match block (site2's cave block) directly."""
         self.stubs()
         return self.g.call(nc.AM_ADDR, args=(), ecx=0)
+
+    def rollover(self, day):
+        """Advance the simulated day the way the game's day-begin does:
+        the stubbed FCN_TODAY follows self.day, and the date globals the
+        rank, leader and window posts stamp into +0x1c move with it --
+        the record table itself is never cleared, exactly as shipped."""
+        self.day = day
+        packed = struct.pack("<HBB", *day)
+        self.g.write(nc.POST_ARG10, packed)
+        self.g.write(nc.WINDOW_ARG4, packed)
 
     def channel(self):
         return struct.unpack("<H", self.g.read(
@@ -502,16 +519,15 @@ def test_cave():
 
     # 2. Every gate, on its own, stops the rank arm (replay ran). The
     #    leader card has its own gates and may arm here; nothing else
-    #    may change.
+    #    may change.  Batch J: a gap below THRESHOLD and a missing
+    #    reference no longer stop the arm -- they select the standing
+    #    card -- so they moved out of this list.
     gates = [
         ("disabled", dict(enable=0)),
         ("not ML", dict(ml_kind=0xb)),
         ("event 31 today", dict(event31=True)),
-        ("gap below threshold", dict(place=11, ref=12)),     # gap 1 < 3
-        ("reference unset", dict(ref=0)),
         ("0x44 already pending", dict(has_kind=True)),
         ("user club unranked", dict(user_id=9999)),         # club_rank misses
-        ("threshold 5, gap 4", dict(place=8, ref=12, threshold=5)),
         ("mode object missing", dict(mode_null=True)),
     ]
     for name, kw in gates:
@@ -531,16 +547,53 @@ def test_cave():
                    for _, b, a in diff), (name, diff)
         assert "replay" in w.events, (name, w.events)
 
-    # 3. The boundary: a gap of exactly THRESHOLD arms.
+    # 3. The boundary: a gap of exactly THRESHOLD arms the movement
+    #    card, at slot0, and stores the place back into the reference.
     w = World(fresh_game(), place=9, ref=12)                # gap 3 == 3
     w.run()
     assert w.read_kinds()[0] == nc.KIND_RANK, "gap == THRESHOLD must arm"
+    assert struct.unpack("<I", w.g.read(w.mode + nc.OFF_REF, 4))[0] == 9, \
+        "the movement card stores the reference"
 
-    # 4. THRESHOLD = 0 arms whenever the reference is set (a gap is
-    #    never below 0), on any day of the month now.
+    # 4. THRESHOLD = 0 makes every gap a movement (never below 0).
     w = World(fresh_game(), place=7, ref=7, threshold=0)
     w.run()
     assert w.read_kinds()[0] == nc.KIND_RANK, "THRESHOLD = 0 must arm"
+
+    # 4b. Batch J's standing card: a gap below THRESHOLD posts too --
+    #     at the end of the run (the movement arm stayed quiet), and
+    #     the reference is left alone so the reader renders the live
+    #     gap from state.
+    w = World(fresh_game(), place=11, ref=12)               # gap 1 < 3
+    w.run()
+    kinds = w.read_kinds()
+    assert kinds[0] == nc.KIND_LEADER and kinds[1] == nc.KIND_STAFF, kinds[:4]
+    assert kinds[2] == nc.KIND_RANK, kinds[:4]              # the backfill
+    assert struct.unpack("<I", w.g.read(w.mode + nc.OFF_REF, 4))[0] == 12, \
+        "the standing card never writes the reference"
+
+    # 4c. No reference yet: the run initializes it with the place (the
+    #     write vanilla's event-31 armer would have done) and the
+    #     standing card arms with a zero gap.
+    w = World(fresh_game(), ref=0)
+    w.run()
+    kinds = w.read_kinds()
+    assert nc.KIND_RANK in kinds, kinds[:4]
+    place = w.ids.index(w.user_id) + 1
+    assert struct.unpack("<I", w.g.read(w.mode + nc.OFF_REF, 4))[0] == place, \
+        "a zero reference is initialized with the place"
+
+    # 4d. The mirrors agree with the cave on both cards.
+    assert nc.should_arm(1, 0xC, False, 9, 12, 3, False) is True
+    assert nc.should_arm(1, 0xC, False, 11, 12, 3, False) is False
+    assert nc.should_arm(1, 0xC, False, 7, 0, 3, False) is False   # gap 0
+    assert nc.should_arm(1, 0xC, False, 7, 7, 0, False) is True    # T=0
+    assert nc.should_arm_standing(1, 0xC, False, 11, 12, 3, False) is True
+    assert nc.should_arm_standing(1, 0xC, False, 9, 12, 3, False) is False
+    assert nc.should_arm_standing(1, 0xC, False, 7, 0, 3, False) is True
+    assert nc.should_arm_standing(1, 0xC, True, 11, 12, 3, False) is False
+    assert nc.should_arm_standing(1, 0xD, False, 11, 12, 3, False) is False
+    assert nc.should_arm_standing(1, 0xC, False, 11, 12, 3, True) is False
 
     # 5. The replayed site call always runs, arm or not, and its return
     #    value travels back to fcn_03676016.
@@ -578,7 +631,11 @@ def test_cave_story():
     # batch E's leader card arms alongside (its own test covers it)
     assert kinds[1] == nc.KIND_LEADER, kinds[:3]
     assert kinds[2] == nc.KIND_STAFF, kinds[:4]
-    assert kinds[3:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 3), "three records"
+    # batch J's standing card backfills the day's fifth slot: this
+    # world's reference equals the place, so only the end-of-run
+    # standing arm can post the ranking record
+    assert kinds[3] == nc.KIND_RANK, kinds[:5]
+    assert kinds[4:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 4), "four records"
     # the reader's own filters: day tag == the day counter the screen
     # passes, subject a real id (never 0xffff)
     assert got[0x18:0x1a] == struct.pack("<H", 500), got[0x18:0x1a].hex()
@@ -624,14 +681,15 @@ def test_cave_story():
         w.run()
         after = w.read_kinds()
         # the story arm stayed stopped; the only change these worlds may
-        # show is the batch-E leader card and the batch-H staff card
-        # filling free slots
+        # show is the batch-E leader card, the batch-H staff card and
+        # batch J's standing ranking card filling free slots
         assert after.count(nc.KIND_STORY) == before.count(nc.KIND_STORY), \
             name
         diff = [(i, b, a) for i, (b, a) in enumerate(zip(before, after))
                 if b != a]
         assert all(b == nc.KIND_FREE and a in (nc.KIND_LEADER,
- nc.KIND_STAFF)
+ nc.KIND_STAFF,
+                                               nc.KIND_RANK)
                    for _, b, a in diff), (name, diff)
 
     # the host path itself: a host club with grade 5 passes
@@ -659,10 +717,11 @@ def test_cave_story():
     kinds = w.read_kinds()
     assert kinds[:2] == [nc.KIND_STORY, nc.KIND_STORY], kinds[:3]
     # batch E's leader card takes the next free slot, batch H's staff
-    # card the one after
+    # card the one after, batch J's standing card the one after that
     assert kinds[2] == nc.KIND_LEADER, kinds[:4]
     assert kinds[3] == nc.KIND_STAFF, kinds[:4]
-    assert kinds[4:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 4)
+    assert kinds[4] == nc.KIND_RANK, kinds[:5]
+    assert kinds[5:] == [nc.KIND_FREE] * (nc.NEWS_SLOTS - 5)
     assert w.read_record(1)[0x20:0x22] == struct.pack("<H", 0x41)
 
     # 4. The story runs where vanilla's armer runs: Master League and
@@ -998,7 +1057,23 @@ def test_cave_queue():
     assert nc.should_retune_rumor_queue(1, 1, 1) is False
     assert nc.should_retune_rumor_queue(1, 0, 0) is False
     assert nc.should_retune_rumor_queue(0, 0, 1) is False
-    print("ok 8: the queue block re-arms the rumor poster only when empty")
+
+    # batch J: the block also runs the game's own rumor step while the
+    # queue is empty -- the wrapper fcn_036250cf the after-match
+    # day-end step calls -- and never while something is pending
+    for count, want in ((0, True), (3, False)):
+        w = qworld(count=count, flag=1, day=(2026, 3, 5))
+        w.run()
+        assert bool(w.rumor_step_calls) is want, \
+            "queue count %d: %r" % (count, w.rumor_step_calls)
+        assert nc.should_run_rumor_step(1, count) is want
+    w = qworld(count=0, flag=1, enable=0, day=(2026, 3, 5))
+    w.run()
+    assert not w.rumor_step_calls, "ENABLE = 0 must not run the rumor step"
+    assert nc.should_run_rumor_step(0, 0) is False
+    assert nc.should_run_rumor_step(1, 0) is True
+    print("ok 8: the queue block re-arms the rumor poster only when empty "
+          "and runs the game's rumor step")
 
 
 def test_cave_leader():
@@ -1106,7 +1181,11 @@ def test_reader_general():
                  0x0329E510, 0x02BC5B9A, 0x02BCC2B9):
         g.replace(addr, lambda gm, arg: 0)
 
-    # the ranking reader: header + the improved line, two feed posts
+    # the ranking reader: header + the improved line, two feed posts.
+    # Batch J's movement arm stored the place back into the reference
+    # during the run; the render test keeps vanilla's pre-run number so
+    # the reader formats the improved line.
+    g.write(mode + nc.OFF_REF, struct.pack("<I", 12))
     g.call(0x03685F6C, args=(), ecx=param)
     assert formats == [0x11601BB, 0x11401C4, 0x11401C5], \
         [hex(x) for x in formats]
@@ -1426,13 +1505,23 @@ def test_cave_window():
     assert ww.read_kinds().count(nc.KIND_WINDOW) == before, \
         "the skip flag must stop the armer"
 
-    # pending-kind dedup: an existing kind-0x36 record disarms it
+    # same-day dedup: a kind-0x36 record stamped with the window post's
+    # own +0x1c source disarms it -- an older year's card must not
+    # (the deadline day comes round again)
     ww = story_world(day=(2026, 1, 31))
     rec = ww.mode + nc.OFF_NEWS
     ww.g.write(rec, struct.pack("<I", nc.KIND_WINDOW))
+    ww.g.write(rec + 0x1c, ww.g.read(nc.WINDOW_ARG4, 4))
     ww.run()
     assert ww.read_kinds().count(nc.KIND_WINDOW) == 1, \
         "a pending kind-0x36 record must disarm the armer"
+    ww = story_world(day=(2026, 1, 31))
+    rec = ww.mode + nc.OFF_NEWS
+    ww.g.write(rec, struct.pack("<I", nc.KIND_WINDOW))
+    ww.g.write(rec + 0x1c, struct.pack("<I", 2025 | 1 << 16 | 31 << 24))
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_WINDOW) == 2, \
+        "last year's kind-0x36 record must not disarm the armer"
 
     # the ENABLE gate mirrors the writer (packed: year|month<<16|day<<24)
     assert nc.should_arm_window(1, 0xC, 0x1F012026, 0, 0) is True
@@ -1549,13 +1638,23 @@ def test_cave_staff():
     assert ww.read_kinds().count(nc.KIND_STAFF) == before, \
         "the skip flag must stop the armer"
 
-    # pending-kind dedup: an existing kind-0x27 record disarms it
+    # same-day dedup: a kind-0x27 record stamped with TODAY disarms the
+    # armer (an old one must not -- the table is never cleared)
     ww = story_world(day=(2026, 7, 15))
     rec = ww.mode + nc.OFF_NEWS
     ww.g.write(rec, struct.pack("<I", nc.KIND_STAFF))
+    ww.g.write(rec + 0x1c, struct.pack("<I", 2026 | 7 << 16 | 15 << 24))
     ww.run()
     assert ww.read_kinds().count(nc.KIND_STAFF) == 1, \
         "a pending kind-0x27 record must disarm the armer"
+    # while yesterday's card (any other date) lets it post again
+    ww = story_world(day=(2026, 7, 15))
+    rec = ww.mode + nc.OFF_NEWS
+    ww.g.write(rec, struct.pack("<I", nc.KIND_STAFF))
+    ww.g.write(rec + 0x1c, struct.pack("<I", 2026 | 7 << 16 | 14 << 24))
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_STAFF) == 2, \
+        "an older kind-0x27 record must not disarm the armer"
 
     # the pure gate mirrors the writer
     assert nc.should_arm_staff(1, 0xC, 0, 0) is True
@@ -1811,6 +1910,83 @@ def test_cave_digest():
           "day_end's recipe -- stage word, member check, every gate, cap")
 
 
+def test_cave_floor():
+    """The daily floor the user asked for: at least five cards a day.
+
+    On a day with results the cave itself posts five records -- the
+    story, the leader, the staff card, the digest and the standing
+    ranking card (batch J) -- and on a quiet day with nothing to
+    report it still posts three and runs the game's own rumor step
+    for the fourth; the General board's state builders and the game's
+    native training/rumor cards fill the rest of the feed in-game.
+    """
+    # a day with results: yesterday's played fixture plus a future
+    # decisive fixture for the story
+    w = digest_world()
+    digest_slot(w, 0x40)                  # league result -> kind 0x16
+    w.add_fixture(0x40)                   # future round-0x35 -> 0x19
+    w.run()
+    kinds = w.read_kinds()
+    posted = [k for k in kinds if k != nc.KIND_FREE]
+    for k in (nc.KIND_STORY, nc.KIND_LEADER, nc.KIND_STAFF,
+              nc.KIND_DAY16, nc.KIND_RANK):
+        assert k in kinds, (hex(k), [hex(x) for x in posted])
+    assert len(posted) >= 5, [hex(x) for x in posted]
+    # the ranking record here is the standing backfill (gap 0): it
+    # must sit at the end, never ahead of the story
+    assert kinds.index(nc.KIND_RANK) == len(posted) - 1, \
+        [hex(x) for x in posted]
+
+    # a quiet day: no fixture anywhere -- staff, leader and the
+    # standing card, plus the game's rumor step called for the
+    # Growth board's rumor card
+    w = story_world()
+    w.run()
+    kinds = w.read_kinds()
+    posted = [k for k in kinds if k != nc.KIND_FREE]
+    assert nc.KIND_STAFF in kinds and nc.KIND_LEADER in kinds \
+        and nc.KIND_RANK in kinds, [hex(x) for x in posted]
+    assert len(posted) >= 3, [hex(x) for x in posted]
+    assert w.rumor_step_calls, "the rumor step must run while the queue is empty"
+    quiet_day1 = len(posted)
+
+    # batch K: the floor must survive the calendar.  The news table is
+    # never cleared (the poster only fills 0xff slots), so every daily
+    # block dedups against its OWN date source: when the day moves,
+    # the staff, leader and ranking cards must post again -- the staff
+    # reader compares +0x1c against today, and without the repost its
+    # card would vanish from the board after the first day.
+    w.rollover((2026, 3, 16))
+    w.run()
+    kinds = w.read_kinds()
+    posted = [k for k in kinds if k != nc.KIND_FREE]
+    for k in (nc.KIND_STAFF, nc.KIND_LEADER, nc.KIND_RANK):
+        assert kinds.count(k) == 2, (hex(k), [hex(x) for x in posted])
+    assert len(posted) >= quiet_day1 + 3, [hex(x) for x in posted]
+    assert len(posted) >= 6, [hex(x) for x in posted]
+    assert w.rumor_step_calls, "the rumor step runs on the second day too"
+
+    # and the match day repeats as well: the digest and the story are
+    # deduped by subject (that fixture's card is already out), but the
+    # three daily cards stamp a new date and post again
+    wm = digest_world()
+    digest_slot(wm, 0x40)
+    wm.add_fixture(0x40)
+    wm.run()
+    wm.rollover((2026, 3, 16))
+    wm.run()
+    kinds = wm.read_kinds()
+    posted = [k for k in kinds if k != nc.KIND_FREE]
+    assert kinds.count(nc.KIND_DAY16) == 1, [hex(x) for x in posted]
+    assert kinds.count(nc.KIND_STORY) == 1, [hex(x) for x in posted]
+    for k in (nc.KIND_STAFF, nc.KIND_LEADER, nc.KIND_RANK):
+        assert kinds.count(k) == 2, (hex(k), [hex(x) for x in posted])
+    assert len(posted) >= 8, [hex(x) for x in posted]
+    print("ok 18: five cards on a day with results, three plus the "
+          "rumor step on a quiet day, and every daily card back the "
+          "next day")
+
+
 def main():
     import gc
     test_generator()
@@ -1844,6 +2020,8 @@ def main():
     test_reader_staff()
     gc.collect()
     test_cave_digest()
+    gc.collect()
+    test_cave_floor()
     print("all MLNews tests passed")
 
 

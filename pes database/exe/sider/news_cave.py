@@ -41,26 +41,32 @@ moves its target to the cave; the cave does its work, calls the very same
 runs exactly as before, with the mode object in `eax` like it left it.
 
 On every run the cave checks, in order: ENABLE; a mode object exists; the
-mode kind is Master League (`fcn_03808865` + `fcn_038093f1 == 0xc`); today
-is the first of the month (`fcn_038ae451`, day byte at +3); event 31 does
-not fire today (`fcn_038558cc` with the same locals vanilla uses -- on its
-day vanilla arms `0x44` itself, and two records would be two items); the
-reference place at `mode + 0xe4c150` is set (a career that has not reached
-its first event 31 has no "from" number); the gap between the club's place
-now (`fcn_0381e2eb` key `0x21017c6` -> `fcn_03138333` over the ranking
-rows at `mode + 0xcc84cc`) and the reference is at least THRESHOLD; and no
-`0x44` record is pending (`fcn_0313844f` over the table). Only then does
-it post -- with the byte-identical push sequence `fcn_03676016` uses
+mode kind is Master League (`fcn_03808865` + `fcn_038093f1 == 0xc`); event
+31 does not fire today (`fcn_038558cc` with the same locals vanilla uses --
+on its day vanilla arms `0x44` itself, and two records would be two items);
+and no `0x44` record is pending (`fcn_0313844f` over the table). The club's
+place now comes from `fcn_0381e2eb` key `0x21017c6` -> `fcn_03138333` over
+the ranking rows at `mode + 0xcc84cc`. Two posts share those gates (batch
+J): when the gap against the reference at `mode + 0xe4c150` reaches
+THRESHOLD the **movement card** posts at the top of the run and stores the
+place back into the reference -- the write vanilla's own event-31 armer
+performs, so the next render starts from the new number; when the gap is
+below THRESHOLD (including a reference of 0, which the run initializes
+with the place first) the **standing card** posts at the end of the run as
+the day's backfill, and the reader renders whatever the live gap is --
+"unchanged", one place up, one place down -- from state. Either way the
+record is the byte-identical push sequence `fcn_03676016` uses
 (`0x24fee94`, kind `0x44`, zero, `0x262b1b8`, `0x21017c4`, `0x24feed4`,
 `0x24feec4`, zero), so the record the builders read is the record vanilla
 writes on event 31's day.
 
 Everything is recomputed from the mode object each run: no counter, no
-state, the same save arms the same news. The pending-record check is the
-game's own table -- if the game still holds the record, the cave stays
-quiet; once it is gone and the gap still qualifies, the next first-of-month
-arms again. THRESHOLD = 0 arms every first-of-month (a gap can never be
-below zero); 3 needs a three-place gap.
+state of ours, the same save arms the same news. The pending-record check
+is the game's own table -- if the game still holds the record, the cave
+stays quiet; once it is gone the next run arms again. THRESHOLD = 0 makes
+every gap a movement (a gap can never be below zero); 0 < THRESHOLD = 3
+splits the big moves (card + reference store) from the quiet days
+(standing card), so the General board gets a ranking line every day.
 
 The second story, kind 0x19 (batch A). The Competition board's builders
 (`fcn_036a91cc`, `fcn_036a8bf7`) read one more kind: `0x19`, the item
@@ -118,10 +124,13 @@ another rumor entry, so the detail lines the queue feeds (staff report,
 growth award) dry up. The cave's queue check sits in the day-begin path
 itself: when ENABLE is on, the queue count is 0 (nothing pending) and
 bit 0 is still set, it clears bit 0 -- never bit 1, which belongs to the
-training step -- and the game's own poster feeds the queue again on the
-next rumor. No counter, no state of ours: the decision reads the live
-queue count and the live flag; `should_retune_rumor_queue` is the Python
-mirror.
+training step -- and then (batch J) the cave calls the game's own rumor
+step `fcn_036250cf` while the queue is empty, so Growth's kind-0x32 card
+and a fresh queue entry land that morning instead of whenever the
+after-match day-end step next runs it. No counter, no state of ours: the
+decision reads the live queue count and the live flag;
+`should_retune_rumor_queue` and `should_run_rumor_step` are the Python
+mirrors.
 
 The leader card (kind 0x45, batch E). `fcn_03676016` makes two posts on
 event 31's day: the ranking record this cave already mirrors, and a
@@ -207,6 +216,11 @@ SITE2_BYTES = bytes.fromhex("e8bb9e1500")
 PATCH_LEN = 5
 
 FCN_REPLAY = 0x0381C0E5       # the call the site holds; the cave calls it too
+FCN_RUMOR_STEP = 0x036250CF   # void: the game's own rumor step -- the wrapper
+                              # that walks the candidates and calls the poster
+                              # fcn_03624b9b; the queue block runs it while the
+                              # queue is empty so Growth's rumor card and the
+                              # queue entry land the same morning (batch J)
 
 MODE_OBJ = 0x026503E0         # the mode object (same one MLRanking reads)
 OFF_MODE_DATA = 0x30          # its +0x30 is the mode data
@@ -415,6 +429,7 @@ ASM = """
     je replay__
     sub esp, 0x60
     mov ebp, esp
+    mov dword ptr [ebp + 0x5C], 0
     lea eax, [ebp]
     push eax
     call 0x{FCN_TODAY:X}
@@ -451,22 +466,42 @@ ASM = """
     jle after_rank__
     cmp eax, 0x28a
     ja after_rank__
+    mov dword ptr [ebp + 0x1c], eax
     mov ecx, [esi + 0x{OFF_REF:X}]
     test ecx, ecx
-    je after_rank__
+    jnz ref_ok__
+    mov dword ptr [esi + 0x{OFF_REF:X}], eax
+    mov ecx, eax
+ref_ok__:
     sub eax, ecx
     jns gap_pos__
     neg eax
 gap_pos__:
     cmp eax, dword ptr [0x{CAVE:X} + 0x{OFF_THRESHOLD:X}]
-    jl after_rank__
+    jge rank_move__
+    mov dword ptr [ebp + 0x5C], 1
+    jmp after_rank__
+rank_move__:
     mov dword ptr [ebp + 0x10], 0x{KIND_RANK:X}
     lea edi, [ebp + 0x10]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    test eax, eax
-    jnz after_rank__
+    # same-day dedup: the table is never cleared, so only a record
+    # stamped with this post's own date source -- the global the post
+    # below reads for +0x1c -- blocks today's card; yesterday's never
+    # does, and a second run of the same day still sees its own card
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+rank_day__:
+    cmp dword ptr [eax], 0x{KIND_RANK:X}
+    jne rank_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{POST_ARG10:X}]
+    je after_rank__
+rank_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz rank_day__
+    mov eax, dword ptr [ebp + 0x1c]
+    mov dword ptr [esi + 0x{OFF_REF:X}], eax
     mov dword ptr [ebp + 0x14], 0
     mov dword ptr [ebp + 0x18], 0
     lea eax, [ebp + 0x18]
@@ -619,13 +654,21 @@ comp_next__:
     jmp comp_loop__
 leader_entry__:
     mov dword ptr [ebp + 0x10], 0x{KIND_LEADER:X}
-    xor eax, eax
     lea edi, [ebp + 0x10]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    test eax, eax
-    jnz deal_entry__
+    # same-day dedup, the rank block's own recipe: one leader card per
+    # day, whatever older records the never-cleared table still holds
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+leader_day__:
+    cmp dword ptr [eax], 0x{KIND_LEADER:X}
+    jne leader_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{POST_ARG10:X}]
+    je deal_entry__
+leader_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz leader_day__
     mov dword ptr [ebp + 0x14], 0
     mov dword ptr [ebp + 0x18], 0
     lea eax, [ebp + 0x18]
@@ -729,13 +772,23 @@ staff_entry__:
     cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
     jne window_entry__
     mov dword ptr [ebp + 0x20], 0x{KIND_STAFF:X}
-    xor eax, eax
     lea edi, [ebp + 0x20]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    test eax, eax
-    jne window_entry__
+    # same-day dedup against [ebp+0] -- the packed today this block's
+    # own post stamps into +0x1c, which the staff reader compares
+    # against today as well: without the daily repost the date-gated
+    # card would vanish from the board after its first day
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+staff_day__:
+    cmp dword ptr [eax], 0x{KIND_STAFF:X}
+    jne staff_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [ebp + 0x0]
+    je window_entry__
+staff_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz staff_day__
     mov dword ptr [ebp + 0x24], 0
     mov dword ptr [ebp + 0x28], 0
     lea eax, [ebp + 0x28]
@@ -775,13 +828,21 @@ window_day_ok__:
     cmp eax, 0x1f
     jne after_window__
     mov dword ptr [ebp + 0x20], 0x{KIND_WINDOW:X}
-    xor eax, eax
     lea edi, [ebp + 0x20]
-    push edi
-    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
-    call 0x{FCN_HAS_KIND:X}
-    test eax, eax
-    jnz after_window__
+    # same-day dedup against the window post's own +0x1c source: last
+    # January's card must not block this January's deadline day
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+window_day__:
+    cmp dword ptr [eax], 0x{KIND_WINDOW:X}
+    jne window_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{WINDOW_ARG4:X}]
+    je after_window__
+window_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz window_day__
     mov dword ptr [ebp + 0x24], 0
     mov dword ptr [ebp + 0x28], 0
     lea eax, [ebp + 0x28]
@@ -977,14 +1038,52 @@ digest_dedup_next__:
     jl digest_slot__
 leave__:
     add esp, 0x60
+    # batch J's standing card: every path converges here, the frame's
+    # memory still sits under esp, and the pushes below only reach
+    # [ebp+0x40..0x5c] -- past the flag this block has already read.
+    cmp dword ptr [ebp + 0x5C], 1
+    jne queue_entry__
+    mov dword ptr [ebp + 0x10], 0x{KIND_RANK:X}
+    lea edi, [ebp + 0x10]
+    # same-day dedup on the standing card too: a movement card posted
+    # earlier today still suppresses it, an old one never does
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+stand_day__:
+    cmp dword ptr [eax], 0x{KIND_RANK:X}
+    jne stand_day_a__
+    mov edx, dword ptr [eax + 0x1c]
+    cmp edx, dword ptr [0x{POST_ARG10:X}]
+    je queue_entry__
+stand_day_a__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz stand_day__
+    mov dword ptr [ebp + 0x14], 0
+    mov dword ptr [ebp + 0x18], 0
+    lea eax, [ebp + 0x18]
+    lea ebx, [ebp + 0x14]
+    lea ecx, [ebp + 0x10]
+    push eax
+    push 0x{POST_ARG1C:X}
+    push 0x{POST_ARG18:X}
+    push 0x{POST_ARG14:X}
+    push 0x{POST_ARG10:X}
+    push ebx
+    push ecx
+    push 0x{POST_ARG4:X}
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
 queue_entry__:
     cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
     je replay__
     cmp dword ptr [esi + 0x{OFF_QUEUE_COUNT:X}], 0
     jne replay__
     test dword ptr [esi + 0x{OFF_RUMOR_FLAG:X}], 1
-    jz replay__
+    jz rumor_step__
     and dword ptr [esi + 0x{OFF_RUMOR_FLAG:X}], 0xfffffffe
+rumor_step__:
+    call 0x{FCN_RUMOR_STEP:X}
 replay__:
     popad
     call 0x{FCN_REPLAY:X}
@@ -1182,7 +1281,7 @@ def _asm():
         POST_ARG18=POST_ARG18, POST_ARG1C=POST_ARG1C,
         FCN_LOOKUP=FCN_LOOKUP, FCN_CLUB_RANK=FCN_CLUB_RANK,
         FCN_HAS_KIND=FCN_HAS_KIND, FCN_POST=FCN_POST,
-        FCN_REPLAY=FCN_REPLAY,
+        FCN_REPLAY=FCN_REPLAY, FCN_RUMOR_STEP=FCN_RUMOR_STEP,
         KIND_STORY=KIND_STORY, OFF_COMP=OFF_COMP, COMP_REC=COMP_REC,
         OFF_COMP_COUNT=OFF_COMP_COUNT, OFF_COMP_ALT=OFF_COMP_ALT,
         OFF_FIXTURES=OFF_FIXTURES, FIXTURE_REC=FIXTURE_REC,
@@ -1227,12 +1326,15 @@ CODE_HEX = build_code().hex()
 # -------------------------------------------------------------- reference --
 def should_arm(enable, ml_kind, event31_fires, place, ref,
                threshold, has_kind):
-    """The cave's decision, in Python: True -> post the vanilla record.
+    """The cave's movement decision, in Python: True -> post at the top.
 
-    batch I lifted the first-of-month gate: the ranking item arms on
-    any day the gap against the reference reaches THRESHOLD (event
-    31's own day stays vanilla's), so a moving table brings the card
-    every morning instead of twelve times a season.
+    batch I lifted the first-of-month gate; batch J splits the arm in
+    two: a gap of at least THRESHOLD posts the movement card here (and
+    the cave stores the place back into the reference, the write
+    vanilla's event-31 armer performs); a smaller gap posts the
+    standing card instead through `should_arm_standing`.  A reference
+    of 0 behaves like ref = place -- the cave initializes it with the
+    place first, so the first run's gap is zero.
     """
     if not enable:
         return False
@@ -1243,8 +1345,35 @@ def should_arm(enable, ml_kind, event31_fires, place, ref,
     if place <= 0 or place > 0x28A:
         return False
     if ref == 0:
-        return False
+        ref = place
     if abs(place - ref) < threshold:
+        return False
+    if has_kind:
+        return False
+    return True
+
+
+def should_arm_standing(enable, ml_kind, event31_fires, place, ref,
+                        threshold, has_kind):
+    """The cave's standing card, in Python: True -> post at the end.
+
+    The backfill runs on every path that leaves the frame: same gates
+    as the movement card, but for a gap below THRESHOLD (a reference
+    of 0 has already been initialized with the place, so its gap reads
+    0).  The record is the same vanilla record; the reader renders the
+    live gap -- unchanged, one up, one down -- from state.
+    """
+    if not enable:
+        return False
+    if ml_kind != MODE_KIND_ML:
+        return False
+    if event31_fires:
+        return False
+    if place <= 0 or place > 0x28A:
+        return False
+    if ref == 0:
+        ref = place
+    if abs(place - ref) >= threshold:
         return False
     if has_kind:
         return False
@@ -1387,6 +1516,19 @@ def should_retune_rumor_queue(enable, queue_count, rumor_flag):
     if queue_count != 0:
         return False
     return bool(rumor_flag & 1)
+
+
+def should_run_rumor_step(enable, queue_count):
+    """The queue block's step call: run the game's rumor step now.
+
+    Whenever ENABLE is on and the queue holds nothing pending, the cave
+    calls the game's own wrapper fcn_036250cf after re-arming the bit --
+    the same function the after-match day-end step calls -- so Growth's
+    kind-0x32 rumor card and a fresh queue entry land that morning
+    instead of whenever the poster next runs.  A pending queue, ENABLE
+    off or a non-master-league day mean no call.
+    """
+    return bool(enable) and queue_count == 0
 
 
 def should_arm_leader(enable, has_45):

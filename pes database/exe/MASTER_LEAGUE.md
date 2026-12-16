@@ -2691,7 +2691,7 @@ carries which club/competition the story names.
 | `0x30`, `0x31` | appearance/training steps `fcn_03626f8d`, `fcn_0362752f`, `fcn_0362299a`; staff step `fcn_03627a64` also posts `0x31` (it dedup-scans the table for an existing `0x31` first) | Growth (`fcn_0368e749`, `fcn_0368eb03`) |
 | `0x32`, `0x33` | rumor poster `fcn_03624b9b` | Growth: `fcn_0368f516` reads `0x32` (news-stride, pair `+4/+8`, subject `+0x18`), `fcn_0368fac5` reads `0x33` — both verified |
 | `0x34` | deal step `fcn_0388c8e7` (poster caps it at 16): pair ≠ the configured key at `0x2521194`/`0x2521164`, player record present, then `mode+0xddcf04` picks the confidence threshold (≥ 90 clear, ≥ 75 with ≥ 6 kind-`0x2e` pending when set) | **dormant — no reader exists** (see below; the `0x036c` screen hits `fcn_036c1494`/`fcn_036c8068` dispatch on fixture `+4` fields, not kinds) |
-| `0x35` | `fcn_031539af` (poster wrapper, cap 10) — **dead code**: the function has no callers and its address appears nowhere, so vanilla never posts `0x35`; waking it needs the `this` object its arg4 reads | Competition (`fcn_036aa085`) |
+| `0x35` | `fcn_031539af` (poster wrapper, cap 10) — **dead code**: the function has no callers and its address appears nowhere, so vanilla never posts `0x35`; waking it needs the `this` object its arg4 reads | **none — corrected batch K**: `fcn_036aa085`'s `0x35` is the *round word* (`(fixture+4 >> 16) & 0xfff == 0x35`, the final) on the focus channel, not a kind dispatch; word-bounded `== 0x35` greps find no news-stride reader anywhere, so the kind is reader-dormant like `0x34`/`0x43` |
 | `0x36` | `fcn_0360bf0c` | Competition (`fcn_036acbc2`) |
 | `0x37` | `fcn_03629107` | Growth (`fcn_03692729`) |
 | `0x38` | report day `fcn_0363beba` | staff (`fcn_0367bc76`) |
@@ -2737,10 +2737,17 @@ slipped through.
   `fcn_036216e9`), a bit-field state step (`fcn_036218eb`) and a masked flag
   byte in menu code — none walks the news table.
 
-Waking `0x34`/`0x43` would need a *reader* hook (a board-builder patch that
-formats an unrecognized kind), which is a different instrument from the cave's
-armer-only pattern — recorded here as the next-level item rather than
-half-built.
+Waking `0x34`/`0x43`/`0x35` would need a *reader* hook (a board-builder patch
+that formats an unrecognized kind), which is a different instrument from the
+cave's armer-only pattern — recorded here as the next-level item rather than
+half-built. (Batch K re-checked `0x35`: the previously cited reader
+`fcn_036aa085` compares the focus fixture's *round* word to `0x35`, so no
+kind dispatch exists and all three kinds sit in the same reader-dormant
+class. The other content candidates stayed rejected on their gates:
+`0x14`/`0x40`/`0x41` execute `do_transfer`, `0x28`/`0x29`/`0x2b`/`0x2f`
+and the staff/transfer step kinds need string ids that live in the runtime
+CPKs (not in the exe, not in `pes.7z`), and `0x38` is natively armed by
+the report-day step `fcn_0363beba` — the cave would only double it.)
 
 **Reader-search residues.** Findings that do not fit a table row: kinds `9`
 and `0x12` are read by `fcn_0367e16c` alongside `0x22`/`0x2d` (no armers
@@ -2972,10 +2979,66 @@ hooked call each):
   the arm byte-for-byte, the stage→kind map, every gate, the cap and
   the cross-run dedup.
 
+* **The standing ranking card and the daily floor (batch J).** Vanilla
+  never posts kind `0x44` for a gap of one or two places (the movement
+  post needs `abs(place - ref) >= THRESHOLD`, and no other function
+  posts the ranking kind between refreshes), so on a quiet day the cave
+  now backfills the top table itself: after the rank-top block decides
+  not to post (gap below the threshold, or an unset reference that it
+  records from the very first card), the day's flow ends at `leave__`
+  and, if nothing is pending for the kind, one standing record goes out
+  through `fcn_031538bf` with the rank card's own eight pushes — the
+  `0x44` subject = the user's club, the pair global, today's date, the
+  place `fcn_0381e2eb` returns — never ahead of the story, never when
+  the day already carried a movement card, and never twice a day. The
+  queue block also calls the game's own rumor step (`fcn_036250cf`,
+  the no-argument wrapper of `fcn_03624b9b` that the after-match
+  `fcn_036101d9` → `fcn_03627f98` day-end chain calls) while its
+  queue is empty and bit 0 is clear, so the Growth board's rumor card
+  and the rest of the native day-end feed keep arriving on days with
+  nothing to report. Together with the story, the leader card, the
+  staff card and the digest, a day with results carries at least five
+  cards from the cave itself; a quiet day carries three plus the
+  rumor step (`test_cave_floor`). Two contracts the assembly learned
+  the hard way: `fcn_0313844f` returns its flag in **AL only** (the
+  upper EAX bits are the caller's leftovers — every call site tests
+  the byte), and the backfill sits after `leave__: add esp, 0x60`
+  because the digest's gates jump straight to that label. The mirrors
+  are `should_arm` (now the movement card's own gate, reference
+  included), `should_arm_standing` and `should_run_rumor_step`;
+  `test_cave` covers the standing post's both cards and the
+  reference restore, `test_cave_story` the four- and five-record
+  days, and `test_cave_queue` the step's three conditions.
+
+* **Same-day dedup: the floor survives the calendar (batch K).** The
+  news table is never cleared — `fcn_031538bf` only fills `0xff`
+  slots, and every writer of `ecx+0x6c640` / `mode+0xe4a530` in the
+  decompiled C is the poster, a record copy or a reader — so a
+  kind-only pending check posted each daily card exactly once *ever*:
+  after the first day the staff card (its reader
+  `fcn_0367c341` compares `+0x1c` against today), the leader card,
+  the ranking cards and the next year's deadline day were all
+  disarmed for the rest of the career. Every daily block now walks
+  the table itself and compares the record's date field against
+  **its own post's date source** — the staff block `[ebp+0]` (the
+  packed today its arg4 stamps), the rank/leader/standing blocks
+  `*(0x262b1b8)`, the window block `*(0x2624040)` — so one card per
+  day, yesterday's records never block, and the deadline day comes
+  back the next January. The readers split cleanly along this line:
+  the ranking (`fcn_03685f6c`, first match, then *live*
+  `fcn_03138333`/reference queries), leader and story builders are
+  flag-style — one record renders current data forever — while the
+  staff board date-gates and needs the daily stamp. The cave no
+  longer calls `fcn_0313844f` at all (its AL-only contract is kept
+  as a note); `World.rollover` + `test_cave_floor`'s second day
+  prove the quiet day and the match day both refill, and
+  `test_cave_staff`/`test_cave_window` gained the paired
+  old-record-doesn't-block cases.
+
 `sider/test_news.py` covers all of it (generator/Lua/site agreement,
 install and rollback for both hooked sites, every gate, the reader
-proofs and the digest's record); `sider/test_safety.py` covers the
-writes.
+proofs, the digest's record, the five-card floor and its second
+day); `sider/test_safety.py` covers the writes.
 
 ## Appendix A: steps of a day
 
