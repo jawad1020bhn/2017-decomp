@@ -2769,12 +2769,22 @@ digests). The phase closes as not-identified rather than forced.
 decisive fixture is still in the future**:
 
 * the competition's word at `+0x208` equals 1 (writers of this flag not yet
-  found — treat it as vanilla's eligibility gate);
+  found — treat it as vanilla's eligibility gate; the only literal
+  `+0x208 = 1` writes in the exe are an unrelated refcount-container
+  routine, `fcn_03dd1e2f`/`fcn_03dd34ee`/`fcn_03dd354e`, and the field
+  otherwise travels with record copies; within this flow the flag is read
+  through `fcn_0360ff0c` → `fcn_0360fcbc`, which folds
+  `competition_record(id) + 0x208 == 1` into a validation key);
 * a fixture scan of all 9000 fixtures (stride `0x24c`): `(u16+6) & 0xfff ==
   0x35` (the decisive round code) **and** the fixture belongs to this
   competition (`fcn_0385662c` on both ids) **and** the fixture date
-  (`u16+8`) is later than the cutoff `var_24h` (a `fcn_03135c6a(&30)`
-  window — day±30 family, exact origin open).
+  (`u16+8`, copied) **plus 30 days is strictly after the cutoff `var_24h`**
+  — `var_24h` is today's packed date, filled once by `fcn_038ae451` at
+  entry (`lea [ebp-0x20]` in the asm), and `fcn_03135c6a(&30)` adds N days
+  to the copy (day advance over a month-length table, year carry, no-op
+  when the date equals the fixed sentinel at `0x25c0a98`): the card shows
+  while the decisive fixture is in the future or at most 29 days past — a
+  30-day look-back, not a ±30 window.
 
 The post (disassembly at `0x0360ac35`–`0x0360ac90`, pushes right-to-left):
 
@@ -2816,8 +2826,10 @@ including `.trace` menu code); **who clears records** (no clear found — but th
 day tag means an item shows only on its armed day, so batch A v1 can arm with
 dedup-if-present, the same spam-proof strategy MLNews v1 uses); the result list
 InfoNewsAfterMatch walks; text-id meanings (the language file); the InfoEvent
-screens and AfterMatchDetail; the queue's display path; the flag at
-competition `+0x208` and the exact cutoff `var_24h` of the `0x19` condition.
+screens and AfterMatchDetail; the queue's display path; the writers of the
+flag at competition `+0x208` (the `0x19` recipe records what is known of its
+readers; the recipe's cutoff `var_24h` is resolved — today's packed date,
+with `fcn_03135c6a(&30)` adding 30 days to the fixture date).
 
 ### Implemented
 
