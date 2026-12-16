@@ -2669,7 +2669,7 @@ carries which club/competition the story names.
 | `0x11` | `fcn_036fe37a` (kind arg unresolved) | Competition (candidate) |
 | `0x14` | `fcn_0389a95a` only — the "arg check pending" on `fcn_036e1665` is resolved: all four of its sites push kind `1`, not `0x14` | Transfer (`fcn_036960cc`) |
 | `0x15` | contract marking, `fcn_036e1665` region | menu-side `.trace` readers |
-| `0x16`, `0x18` | **day end** `fcn_0360bf0c`, inside its skip-flag + ML/BL block: the calendar walk (`mode+0xbfd52c`, §4 — day index, 200 int16 slots) → `match_record` copy, fixture date == today (the `window_last_day` out), competition gates (`competition_record` of the `+4` id: full word `+0x5c` == 3, low word `+0x4e` == −1, `+0x214 & 0x1f80000 ≠ 0x80000`), stage word `(id >> 16) & 0xfff`: `0x33`→`0x16`, `0x34`→`0x17`, `0x35`→`0x18`; dedup on kind + `news+0x20` == id low word; posted with the pair global `0x24fbb38`, the kind local, the day index (the `+0x18` day tag) and today's date. The earlier "no poster" verdict decoded only the computed-kind callers (`fcn_03627a64`→`0x31`, `fcn_0367affd`→`3`, `fcn_036fe37a`→`0x0f`/`0x11`, `fcn_03705515`→echo, …) and missed this if/else chain | Competition (`fcn_036b0014` → `0x16`, `fcn_036b0ae8` → `0x18`, driven by the feed driver `fcn_036b6a3a`) |
+| `0x16`, `0x18` | **day end** `fcn_0360bf0c`, inside its skip-flag + ML/BL block: the calendar walk (`mode+0xbfd52c`, §4 — day index, 200 int16 slots) → `match_record` copy, fixture date == today (the `window_last_day` out), competition gates (`competition_record` of the `+4` id: full word `+0x5c` == 3, low word `+0x4e` == −1, `+0x214 & 0x1f80000 ≠ 0x80000`), stage word `(id >> 16) & 0xfff`: `0x33`→`0x16`, `0x34`→`0x17`, `0x35`→`0x18`; dedup on kind + `news+0x20` == id low word; posted with the pair global `0x24fbb38`, the kind local, the day index (the `+0x18` day tag) and today's date. The earlier "no poster" verdict decoded only the computed-kind callers (`fcn_03627a64`→`0x31`, `fcn_0367affd`→`3`, `fcn_036fe37a`→`0x0f`/`0x11`, `fcn_03705515`→echo, …) and missed this if/else chain — batch I: the cave mirrors this post at day begin (kinds `0x16`/`0x17`/`0x18`) | Competition (`fcn_036b0014` → `0x16`, `fcn_036b0ae8` → `0x18`, driven by the feed driver `fcn_036b6a3a`) |
 | `0x17` | day end `fcn_0360bf0c`, stage word `0x34` of the same calendar walk as `0x16`/`0x18` (same gates and dedup); `fcn_03634e91` still does not post it — its `0x17` is an RNG bound for `fcn_03855998`, and its training posts are kinds `7`, `4`, `6` | Competition (`fcn_036b040e`, `fcn_036b4f6c`, `fcn_036b5ad8`, feed `fcn_036b6a3a`; the `0x17` card formats text `0x11601f4`) |
 | `0x19` | `fcn_0360a350` (day begin) — **full recipe below** | Competition (`fcn_036a8bf7`, `fcn_036a91cc`) |
 | `0x13`, `0x3b`, `0x3f` | negotiation steps `fcn_03659b50` (three calls) | still to find in the board chains — no news-stride `== 0x13`/`== 0x3f` reads exist; likely the negotiation dialog reads them menu-side |
@@ -2839,7 +2839,8 @@ rewriting the five bytes at `0x03676021` — `fcn_03676016`'s own first call,
 `call fcn_0381c0e5` — into a call to the cave; the cave runs its checks, then
 replays that same call and returns into `fcn_03676016`, so the day-begin step runs
 either way. Every run it checks, in order: `ENABLE`; a mode object; Master League
-(`fcn_038093f1` = `0xc`); the first of the month (`fcn_038ae451`, day byte);
+(`fcn_038093f1` = `0xc`); **any day** (batch I lifted the first-of-month
+gate — `fcn_038ae451` still supplies the packed date for the record);
 **not** event 31's day (`fcn_038558cc` — that day vanilla arms `0x44` itself, and
 two records would be two items); a set reference at `0xe4c150`; a gap of at least
 `THRESHOLD` (default 3) between the place now (`fcn_0381e2eb`, key `0x21017c6` →
@@ -2849,10 +2850,10 @@ the vanilla arguments — the record is byte for byte the record the event-31 ar
 writes, asserted in `sider/test_news.py` against the constants read back from the
 executable. Nothing is stored anywhere: the gap, the day and the pending check are
 recomputed from the mode object each run, so the same save arms the same news, and
-once the game drops the record the next qualifying first-of-month arms again.
+once the game drops the record the next qualifying day arms again.
 `ENABLE = false` writes nothing. Design and addresses: `sider/news_cave.py`.
 
-Five more stories ride the same cave (same file, same `ENABLE`, one
+Seven more stories ride the same cave (same file, same `ENABLE`, one
 hooked call each):
 
 * **The Competition board's decisive-fixture item (kind `0x19`, batch A).**
@@ -2944,9 +2945,37 @@ hooked call each):
   `test_reader_window` assert the record byte-for-byte and run the
   real Competition builder against it.
 
+* **The Competition board's matchday digest (kinds `0x16`/`0x17`/`0x18`,
+  batch I).** Vanilla posts these three from day_end (`fcn_0360bf0c`,
+  loop at `0x0360c82a`) for yesterday's finished matches: a League
+  (stage round `& 0xfff ≤ 0x33` → `0x16`), a Cup (`0x34` → `0x17`) and a
+  Continental final (`0x35` → `0x18`), one card per competition, subject
+  = the competition id, day tag = yesterday's packed date. The cave
+  mirrors that post inside its day-begin run: yesterday's calendar
+  record at `mode+0xbfd52c + (C-1)*0x214` (counter `mode+0xc2cbb0`,
+  capped at `CAL_DAY_MAX` = 365, and the record must exist), then every
+  fixture with the played bit (`fix+6 & 0x4000`) and a real competition
+  (`fix+4 != 0xffff`); the competition itself is found by walking the
+  mode's own table inline — grade `+0x5c == 3`, no club (`+0x4e ==
+  -1`), the flag word `+0x214` without `0x80000` — the same table
+  `fcn_03822ab9` searches, and the cave does not call that function
+  because it also resolves clubs (the story arm's host-grade read). The
+  game's member test follows (`fcn_0385d79a`, id `0x20e6fe6` through
+  the key lookup, both slots), then kind+subject dedup and the cap
+  (`mode+0xe4c458 < 6` per day), and the card goes out through
+  `fcn_031538bf` with day_end's own eight pushes — pair `0x24fbb38`,
+  the record globals `0x24fbb78`/`0x24fbb68`, subject = comp id, day
+  tag = yesterday — with `ecx` = the news table. The card lands on the
+  Competition board's own builders (`fcn_036b0014` / `fcn_036b040e` /
+  `fcn_036b0ae8`), the same readers that format vanilla's card.
+  `should_arm_digest` is the Python mirror; `test_cave_digest` asserts
+  the arm byte-for-byte, the stage→kind map, every gate, the cap and
+  the cross-run dedup.
+
 `sider/test_news.py` covers all of it (generator/Lua/site agreement,
-install and rollback for both hooked sites, every gate, the four
-reader proofs); `sider/test_safety.py` covers the writes.
+install and rollback for both hooked sites, every gate, the reader
+proofs and the digest's record); `sider/test_safety.py` covers the
+writes.
 
 ## Appendix A: steps of a day
 

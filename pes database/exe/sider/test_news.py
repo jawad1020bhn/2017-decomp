@@ -16,7 +16,7 @@ Tests:
      site, a foreign site, a non-empty cave, an out-of-range THRESHOLD and
      a non-boolean ENABLE each write nothing; a correct patch already in
      place is reported as already installed.
-  3. The cave itself: the first-of-month, Master League, not-event-31,
+  3. The cave itself: the any-day (batch I), Master League, not-event-31,
      set-reference, gap-at-least-THRESHOLD and no-pending-0x44 checks each
      gate the arm, the cave posts only when all of them pass, and the record
      it posts is byte for byte the record vanilla's own armer writes --
@@ -270,6 +270,7 @@ class World(object):
         self.fix_n = 0
         self.comp_valid = 1
         self.club_grade = nc.HOST_GRADE
+        self.member_ok = True
         self.formats = []
         self.feed = []
         self.mode_obj = g.alloc(size=0x40)
@@ -387,6 +388,11 @@ class World(object):
         # and the id normalizer fcn_0385662c (identity in these tests --
         # the fixture's comp id and the record's comp id are written equal)
         g.replace(nc.FCN_COMP_VALID, lambda gm, arg: self.comp_valid)
+        # the member test runs inside fcn_0385d79a, whose internals
+        # reach the game's mode object through fcn_0381c0e5 -- replaced
+        # for the replay check -- so the cave's call is answered here
+        # (the real function is the game's own; it works in-game)
+        g.replace(nc.FCN_MEMBER, lambda gm, arg: 1 if self.member_ok else 0)
 
         def club_rec(gm, arg):
             gm.write(self.club_rec + 0x5C, struct.pack("<h", self.club_grade))
@@ -500,7 +506,6 @@ def test_cave():
     gates = [
         ("disabled", dict(enable=0)),
         ("not ML", dict(ml_kind=0xb)),
-        ("second of month", dict(day=(2026, 3, 2))),
         ("event 31 today", dict(event31=True)),
         ("gap below threshold", dict(place=11, ref=12)),     # gap 1 < 3
         ("reference unset", dict(ref=0)),
@@ -531,7 +536,8 @@ def test_cave():
     w.run()
     assert w.read_kinds()[0] == nc.KIND_RANK, "gap == THRESHOLD must arm"
 
-    # 4. THRESHOLD = 0 arms every first-of-month (a gap is never below 0).
+    # 4. THRESHOLD = 0 arms whenever the reference is set (a gap is
+    #    never below 0), on any day of the month now.
     w = World(fresh_game(), place=7, ref=7, threshold=0)
     w.run()
     assert w.read_kinds()[0] == nc.KIND_RANK, "THRESHOLD = 0 must arm"
@@ -548,9 +554,10 @@ def test_cave():
 
 def story_world(**kw):
     """A world with one flagged competition owning one future decisive
-    fixture; the day is the second of the month so the ranking block
-    stays quiet and only the story can post."""
+    fixture; the reference equals the place so batch I's any-day
+    ranking arm stays quiet and only the story can post."""
     kw.setdefault("day", (2026, 3, 2))
+    kw.setdefault("ref", 7)                     # place 7 -> gap 0
     w = World(fresh_game(), **kw)
     return w
 
@@ -1045,8 +1052,8 @@ def test_reader_general():
     builders alone put four cards on the daily feed; the state builders
     and the match-in-focus card add the rest.
     """
-    w = story_world(day=(2026, 3, 1))          # first of the month: the
-    w.add_comp(0x40)                           # rank block arms as well
+    w = story_world(day=(2026, 3, 1), ref=12)  # gap 5: the rank block
+    w.add_comp(0x40)                           # arms as well
     w.add_fixture(0x40)
     w.run()
     kinds = w.read_kinds()
@@ -1610,6 +1617,200 @@ def test_reader_staff():
           "card -- texts 0x1d020b+1120382")
 
 
+def digest_world(**kw):
+    """A world on a mid-season day with the career counter at 100 (so
+    yesterday is calendar slot 99) and the reference at the place, so
+    only the digest can add records."""
+    kw.setdefault("day", (2026, 3, 15))
+    kw.setdefault("ref", 7)
+    w = World(fresh_game(), **kw)
+    w.g.write(w.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 100))
+    return w
+
+
+def digest_slot(w, cid=0x40, rnd=0x33, played=True, cls=3, host=0xFFFF,
+                flag214=0, member=True):
+    """A qualifying competition, one fixture of it, and yesterday's
+    calendar slot pointing at that fixture (the counter is 100)."""
+    w.add_comp(cid, host=host)
+    comp = w.mode + nc.OFF_COMP + (w.comp_n - 1) * nc.COMP_REC
+    w.g.write(comp + 0x5C, struct.pack("<I", cls))
+    w.g.write(comp + 0x214, struct.pack("<I", flag214))
+    if member:
+        w.g.write(comp + 0x148, struct.pack("<I", w.user_id))
+        w.g.write(comp + 0x21E, struct.pack("<H", 1))
+    w.add_fixture(cid, rnd=rnd, date=(2026, 3, 14), played=played)
+    fid = w.fix_n - 1
+    day_rec = w.mode + nc.OFF_CAL + 99 * nc.CAL_STRIDE
+    n = struct.unpack("<H", w.g.read(day_rec + nc.CAL_COUNT, 2))[0]
+    w.g.write(day_rec + n * 2, struct.pack("<h", fid))
+    w.g.write(day_rec + nc.CAL_COUNT, struct.pack("<H", n + 1))
+    return fid
+
+
+def golden_digest_record(world, kind, subject, day=100):
+    """The matchday card's field map (day_end's post at 0x0360c871):
+    pair <- *arg1 -> +4/+8; buyer <- *arg7 -> +0xc; *arg6 ->
+    +0x10(u16)/+0x14(u32); *arg3 -> +0x18 = the career-day counter;
+    *arg8 -> +0x1a; *arg4 -> +0x1c = packed today; *arg5 -> +0x20 =
+    the competition."""
+    g = world.g
+
+    def u32(va):
+        return struct.unpack("<I", g.read(va, 4))[0]
+
+    def u16(va):
+        return struct.unpack("<H", g.read(va, 2))[0]
+
+    rec = bytearray(nc.NEWS_REC)
+    struct.pack_into("<I", rec, 0x00, kind)
+    struct.pack_into("<I", rec, 0x04, u32(nc.DIGEST_ARG1))
+    struct.pack_into("<I", rec, 0x08, u32(nc.DIGEST_ARG1 + 4))
+    struct.pack_into("<I", rec, 0x0c, u32(nc.DIGEST_ARG7))
+    struct.pack_into("<H", rec, 0x10, u16(nc.DIGEST_ARG6))
+    struct.pack_into("<I", rec, 0x14, u32(nc.DIGEST_ARG6 + 4))
+    struct.pack_into("<H", rec, 0x18, day)
+    struct.pack_into("<H", rec, 0x1a, 0)
+    struct.pack_into("<I", rec, 0x1c,
+                     struct.unpack("<I", struct.pack("<HBB", *world.day))[0])
+    struct.pack_into("<H", rec, 0x20, subject)
+    return rec
+
+
+def test_cave_digest():
+    """Batch I: the matchday digest (kinds 0x16/0x17/0x18).
+
+    Yesterday's played fixture of a stage-0x33/0x34/0x35 round in a
+    competition passing day_end's three tests posts day_end's own
+    record at day-begin: kind by stage word, subject the competition,
+    day tag the career counter, +0x1c packed today. The member check
+    (the two key-0x20e6fe6 lookups through fcn_0385d79a against the
+    comp's +0x148 list), the played bit, the skip flag, the mode id,
+    the pending kind+subject dedup, the calendar bound and ENABLE
+    each stop it; the walk posts at most DIGEST_MAX cards.
+    """
+    # seed the shared focus globals so the record's pair is known
+    w = digest_world()
+    w.g.write(nc.DIGEST_ARG1, struct.pack("<I", 0x0BADF00D))
+    w.g.write(nc.DIGEST_ARG7, struct.pack("<I", 0x77))
+    w.g.write(nc.DIGEST_ARG6, struct.pack("<I", 0x1234))
+    digest_slot(w, 0x40)
+    want = golden_digest_record(w, nc.KIND_DAY16, 0x40)
+    w.run()
+    kinds = w.read_kinds()
+    assert nc.KIND_DAY16 in kinds, kinds[:6]
+    got = w.read_record(kinds.index(nc.KIND_DAY16))
+    assert got == want, (got.hex(), want.hex())
+    assert kinds.count(nc.KIND_DAY16) == 1, kinds[:8]
+
+    # the stage word picks the kind
+    for rnd, kind in ((0x34, nc.KIND_DAY17), (0x35, nc.KIND_DAY18)):
+        ww = digest_world()
+        digest_slot(ww, 0x40, rnd=rnd)
+        ww.run()
+        assert kind in ww.read_kinds(), (hex(rnd), ww.read_kinds()[:6])
+
+    # Master League and Business League arm, other modes do not
+    for mode_kind, armed in ((0xD, True), (0x1, False), (0x7, False)):
+        ww = digest_world(ml_kind=mode_kind)
+        digest_slot(ww, 0x40)
+        ww.run()
+        assert (nc.KIND_DAY16 in ww.read_kinds()) is armed, mode_kind
+
+    # every gate, on its own, stops the digest
+    setups = {
+        "disabled": None,                       # enable=0, handled below
+        "skip flag": lambda ww: (
+            digest_slot(ww, 0x40),
+            ww.g.write(ww.mode + nc.OFF_SKIP_FLAG, struct.pack("<I", 1))),
+        "not played": lambda ww: digest_slot(ww, 0x40, played=False),
+        "wrong stage": lambda ww: digest_slot(ww, 0x40, rnd=0x2E),
+        "competition class": lambda ww: digest_slot(ww, 0x40, cls=0),
+        "host set": lambda ww: digest_slot(ww, 0x40, host=0x1234),
+        "comp flag word": lambda ww: digest_slot(ww, 0x40, flag214=0x80000),
+        "member says no": lambda ww: (digest_slot(ww, 0x40),
+                                      setattr(ww, "member_ok", False)),
+        "empty calendar": lambda ww: (
+            ww.add_comp(0x40),
+            ww.add_fixture(0x40, rnd=0x33, date=(2026, 3, 14), played=True)),
+        "counter zero": lambda ww: (
+            digest_slot(ww, 0x40),
+            ww.g.write(ww.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 0))),
+        "counter past year": lambda ww: (
+            digest_slot(ww, 0x40),
+            ww.g.write(ww.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 400))),
+    }
+    for name, setup in setups.items():
+        ww = digest_world(enable=0) if setup is None else digest_world()
+        if setup is not None:
+            setup(ww)
+        ww.run()
+        assert nc.KIND_DAY16 not in ww.read_kinds(), name
+
+    # pending kind+subject dedup: a seeded kind-0x16/subject-0x40
+    # record must stay the only one (the seed is the record)
+    ww = digest_world()
+    digest_slot(ww, 0x40)
+    ww.seed_record(0, nc.KIND_DAY16, 0x40)
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_DAY16) == 1, \
+        "a pending kind+subject record must disarm the armer"
+
+    # a second run never doubles the card
+    ww = digest_world()
+    digest_slot(ww, 0x40)
+    ww.run()
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_DAY16) == 1, "dedup across runs"
+
+    # seven qualifying fixtures, seven competitions -> the cap holds
+    ww = digest_world()
+    for cid in range(0x41, 0x48):
+        digest_slot(ww, cid)
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_DAY16) == nc.DIGEST_MAX, \
+        ww.read_kinds()[:10]
+
+    # the Python reference agrees with the cave
+    fixtures = {0: (0x40, 0x33, True)}
+    comp = (3, -1, 0)
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0], fixtures, comp,
+                                True, set()) is True
+    assert nc.should_arm_digest(1, 0xD, 0, 100, [0],
+                                {0: (0x40, 0x35, True)}, comp,
+                                True, set()) is True
+    assert nc.should_arm_digest(0, 0xC, 0, 100, [0], fixtures, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0x1, 0, 100, [0], fixtures, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 1, 100, [0], fixtures, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 0, [0], fixtures, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 366, [0], fixtures, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [-1], fixtures, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0],
+                                {0: (0x40, 0x33, False)}, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0],
+                                {0: (0x40, 0x2E, True)}, comp,
+                                True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0], fixtures,
+                                (0, -1, 0), True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0], fixtures,
+                                (3, 0x1234, 0), True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0], fixtures,
+                                (3, -1, 0x80000), True, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0], fixtures, comp,
+                                False, set()) is False
+    assert nc.should_arm_digest(1, 0xC, 0, 100, [0], fixtures, comp,
+                                True, {(nc.KIND_DAY16, 0x40)}) is False
+    print("ok 17: the matchday digest posts yesterday's results with "
+          "day_end's recipe -- stage word, member check, every gate, cap")
+
+
 def main():
     import gc
     test_generator()
@@ -1641,6 +1842,8 @@ def main():
     test_cave_staff()
     gc.collect()
     test_reader_staff()
+    gc.collect()
+    test_cave_digest()
     print("all MLNews tests passed")
 
 
