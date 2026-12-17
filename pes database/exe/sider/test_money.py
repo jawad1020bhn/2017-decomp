@@ -1416,7 +1416,7 @@ def main(exe=None):
     assert 'eiling' not in money_text.split('local m = {}')[1], 'MLMoney.lua still holds a part of the ceiling'
     assert mc.build() == {name: getattr(mc, name) for name in [r[2] for r in mc.ROUTINES] + [
         'CEILING_BYTES', 'NEED_PLAN_BYTES', 'NEED_PICK_BYTES', 'INCOMING_BYTES', 'PRESSURE_BYTES',
-        'MOOD_BYTES']} if KEYSTONE else True
+        'MOOD_BYTES', 'MOVE_FIT_BYTES']} if KEYSTONE else True
     everything = ('values, salaries, transfer budget, cup prizes, league prizes, prizes into the transfer budget, '
                   'pay gap, salary bonuses, contract years, yearly income, national cup prizes, '
                   'price ceiling of the computer clubs')
