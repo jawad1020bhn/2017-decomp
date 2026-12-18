@@ -4,10 +4,11 @@
 
 What this shows: the module installs exactly where it says, refuses to touch a
 game it does not recognise, restores a failed patch, and - with the restart
-chain the game uses - skips the replay only for a free-kick stoppage (foul or
-offside) while every other restart still enters the replay with the vanilla
-messages. What it does not show: Sider, Windows, the running game, that the
-restart kind is read at the right moment in a real match.
+chain the game uses - skips the replay only for an ordinary free-kick stoppage
+(foul or offside) while a penalty decision (same restart kind 5, but flagged
+by +0x1520 == 1 and/or +0x153d) and every other restart still enter the
+replay with the vanilla messages. What it does not show: Sider, Windows, the
+running game, that the flags are read at the right moment in a real match.
 """
 import re
 import struct
@@ -52,10 +53,17 @@ def installed(lines):
     return r
 
 
-def set_restart(g, restart):
-    """The game's chain: global -> manager, manager +0x124 -> status, +0x150c restart."""
-    status = g.alloc(size=0x1510)
+def set_restart(g, restart, piece_flag=0, piece_mark=0):
+    """The game's chain: global -> manager, manager +0x124 -> status, +0x150c restart.
+
+    piece_flag is the dword at +0x1520 (the predicate compares it with 1) and
+    piece_mark the byte at +0x153d (byte 1 of +0x153c) - the two set-piece
+    markers fcn_0308c87d uses to recognise a penalty decision.
+    """
+    status = g.alloc(size=0x1540)
     w32(g, status + 0x150c, restart)
+    w32(g, status + 0x1520, piece_flag)
+    g.write(status + 0x153d, bytes([piece_mark & 0xff]))
     mgr = g.alloc(size=0x128)
     w32(g, mgr + 0x124, status)
     w32(g, 0x025a9e68, mgr)
@@ -181,11 +189,22 @@ def test_replay_skip(exe):
     g, lines, _ = fresh(exe)
     installed(lines)
     sent = messages_hook(g)
+    arm_trigger(g)                              # without it the skip assertion is vacuous
 
-    # A foul awards a free kick: restart kind 5 -> no messages, no replay.
+    # An ordinary foul awards a free kick: restart 5 with both set-piece
+    # markers clear -> no messages, no replay.
     set_restart(g, 5)
     assert trigger(g) == 1
     assert sent == [], sent
+
+    # A penalty decision is recorded as restart 5 too, but the game flags it
+    # with +0x1520 == 1 and/or +0x153d -> the replay must still start.
+    for flag, mark in ((1, 0), (0, 1), (1, 1)):
+        del sent[:]
+        set_restart(g, 5, piece_flag=flag, piece_mark=mark)
+        arm_trigger(g)
+        assert trigger(g) == 1
+        assert sent == [0x1050033, 0x1050004, 0x105000b], (flag, mark, sent)
 
     # Every other restart keeps the vanilla replay with all three messages.
     for restart in (0, 1, 2, 3, 4, 6, 7):
@@ -194,8 +213,9 @@ def test_replay_skip(exe):
         arm_trigger(g)
         assert trigger(g) == 1
         assert sent == [0x1050033, 0x1050004, 0x105000b], (restart, sent)
-    print('ok 6: restart FREE_KICK (5) skips the replay; restarts 0-4 and 6,7 send '
-          'the vanilla messages 0x1050033, 0x1050004, 0x105000b')
+    print('ok 6: restart FREE_KICK (5) with +0x1520 == 0 and +0x153d == 0 skips the '
+          'replay; restart 5 carrying either penalty marker and restarts 0-4 and 6,7 '
+          'send the vanilla messages 0x1050033, 0x1050004, 0x105000b')
 
 
 def test_null_chain(exe):
