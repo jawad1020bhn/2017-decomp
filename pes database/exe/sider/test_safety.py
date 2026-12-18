@@ -1,4 +1,4 @@
-"""Shared-memory and failed-install regressions for the eleven Sider modules.
+"""Shared-memory and failed-install regressions for the Sider modules.
 
     python test_safety.py <PES2017.exe>
 
@@ -14,7 +14,7 @@ import test_money as tm
 HERE = Path(__file__).resolve().parent
 NAMES = ('MLCheck', 'MLMoney', 'MLYear', 'MLTransfers', 'MLSimMatch',
          'MLTeamSpirit', 'MLSimToDate', 'MLGrowth', 'MatchRatings',
-         'MLRanking', 'MLNews')
+         'MLRanking', 'MLNews', 'SeasonAwards', 'NoFoulReplay')
 
 
 def installed(name, lines):
@@ -65,8 +65,8 @@ def main(exe):
         for name, address, data in snapshots:
             assert game.read(address, len(data)) == data, (order, name, hex(address))
         gc.collect()
-    print('ok 1: all eleven modules install in both Growth/SimMatch orders and 20 sampled '
-          'orders; no cross-module writes overlap and every installed byte survives')
+    print('ok 1: all %d modules install in both Growth/SimMatch orders and 20 sampled '
+          % len(NAMES) + 'orders; no cross-module writes overlap and every installed byte survives')
 
     # shortcut: current patches are <=32 bytes and caves are larger; use explicit ranges if that changes.
     # SimToDate already tests its READY gate/rollback in test_simdate*.py.
