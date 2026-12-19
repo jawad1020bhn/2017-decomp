@@ -198,10 +198,10 @@ except ImportError:                      # keystone 0.9.1
     from keystone import KS_OPT_SYNTAX_INTEL as _SYNTAX_INTEL
 
 # ---------------------------------------------------------------- config ---
-# v4 keeps the cave at 0x02598A00 in the verified zero run of .code
-# (after NoFoulReplay at 0x02598300 and MatchRatings v4 at 0x02598400..0x02598942),
-# leaving 4.1 MB of room up to 0x0298BE00.
-CAVE = 0x02598A00             # where the module puts the cave (.code tail)
+# v4 keeps the cave at 0x02600000 in the verified zero run of .code
+# (moved past 0x02597400..0x02599fff where some exe builds store runtime data/code),
+# leaving ~3.7 MB of room up to 0x0298BE00.
+CAVE = 0x02600000             # where the module puts the cave (.code tail)
 CAVE_END = 0x0298BE00         # end of verified zero run (exclusive)
 OFF_ENABLE = 0x00             # u32: 0 -> check and log, write nothing
 OFF_THRESHOLD = 0x04          # u32: place gap (absolute) that arms the news
