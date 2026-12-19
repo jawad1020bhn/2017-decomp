@@ -451,7 +451,7 @@ FCN_CLUB_RANK = 0x03138333    # stdcall (&club), ecx = the ranking rows
 FCN_HAS_KIND = 0x0313844F     # stdcall (&kind), ecx = mode + 0xdddef0
 FCN_POST = 0x031538BF         # stdcall (8 args), ecx = mode + 0xdddef0
 FCN_COMP_VALID = 0x038A7CF9   # cdecl1 (comp id), al = the competition counts
-FCN_CLUB_REC = 0x03822AB9     # stdcall1 (id), eax = the record (ret 4)
+FCN_CLUB_REC = 0x03822AB9     # __thiscall (id), ecx = mode data, eax = the record (ret 4)
 FCN_NORM_ID = 0x0385662C      # cdecl1 (&id), eax = the comparable id
 FCN_MATCH_REC = 0x03822B3F    # stdcall1 (fixture id), ecx = mode data,
                               # eax = the fixture record (batch I)
@@ -518,6 +518,8 @@ ASM = """
     test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_RANKING_CARD:X}
     jz after_rank__
     call 0x{FCN_MODEINFO:X}
+    test eax, eax
+    jz after_rank__
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
     cmp eax, 0x{MODE_KIND_ML:X}
@@ -608,7 +610,7 @@ comp_loop__:
     cmp ebx, dword ptr [esi + 0x{OFF_COMP_COUNT:X}]
     jge leader_entry__
     cmp ebx, 0x12c
-    jle rec_normal__
+    jl rec_normal__
     lea edi, [esi + 0x{OFF_COMP_ALT:X}]
     jmp rec_ready__
 rec_normal__:
@@ -629,6 +631,7 @@ rec_ready__:
     cmp cx, 0xffff
     je host_ok__
     push ecx
+    mov ecx, esi
     call 0x{FCN_CLUB_REC:X}
     test eax, eax
     jz comp_next__
@@ -990,6 +993,8 @@ staff_entry__:
     # packed today in [ebp+0], so the record's +0x1c date field
     # stamps it with the day it was armed.
     call 0x{FCN_MODEINFO:X}
+    test eax, eax
+    jz window_entry__
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
     cmp eax, 0x{MODE_KIND_ML:X}
@@ -1033,6 +1038,8 @@ window_entry__:
     test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_DEADLINE_DAY:X}
     jz after_window__
     call 0x{FCN_MODEINFO:X}
+    test eax, eax
+    jz after_window__
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
     cmp eax, 0x{MODE_KIND_ML:X}
@@ -1093,6 +1100,8 @@ after_window__:
     # (fcn_036b0014 / fcn_036b040e / fcn_036b0ae8) format them from
     # the subject alone, exactly as they format day_end's records.
     call 0x{FCN_MODEINFO:X}
+    test eax, eax
+    jz leave__
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
     cmp eax, 0x{MODE_KIND_ML:X}
@@ -1185,6 +1194,8 @@ digest_comp__:
     movzx edx, cx
     xor ecx, ecx
 digest_comp_loop__:
+    cmp ecx, 0x12c
+    jae digest_slot__
     cmp ecx, dword ptr [esi + 0x{OFF_COMP_COUNT:X}]
     jge digest_slot__
     imul eax, ecx, 0x{COMP_REC:X}
@@ -1344,6 +1355,7 @@ queue_entry__:
     jz rumor_step__
     and dword ptr [esi + 0x{OFF_RUMOR_FLAG:X}], 0xfffffffe
 rumor_step__:
+    mov ecx, esi
     call 0x{FCN_RUMOR_STEP:X}
 replay__:
     popad
@@ -1763,6 +1775,8 @@ am_commit__:
     mov edx, dword ptr [ebp + 0x24]
     mov eax, [0x{MODE_OBJ:X}]
     mov edi, [eax + 0x34]
+    test edi, edi
+    jz am_leave__
     xor ebx, ebx
 am_slot_loop__:
     mov eax, ebx

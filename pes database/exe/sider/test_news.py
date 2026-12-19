@@ -416,11 +416,15 @@ class World(object):
         # the rumor step walks live candidate lists the synthetic world
         # does not have; the call itself is what the cave must make
         def rumor_step(gm, arg):
+            from unicorn.x86_const import UC_X86_REG_ECX
+            assert gm.mu.reg_read(UC_X86_REG_ECX) == self.mode, "FCN_RUMOR_STEP ecx"
             self.rumor_step_calls.append(1)
             return 0
         g.replace(nc.FCN_RUMOR_STEP, rumor_step)
 
         def club_rec(gm, arg):
+            from unicorn.x86_const import UC_X86_REG_ECX
+            assert gm.mu.reg_read(UC_X86_REG_ECX) == self.mode, "FCN_CLUB_REC ecx"
             gm.write(self.club_rec + 0x5C, struct.pack("<h", self.club_grade))
             return self.club_rec
 
