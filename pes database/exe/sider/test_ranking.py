@@ -138,8 +138,9 @@ def test_module():
     # 1. The default settings install: cave first, then the site.
     lines, _, writes = tm.run(game, source)
     result = installed(lines)
-    assert "SCALE = %d" % rc.DEFAULT_SCALE in result, result
-    assert "FORM = true" in result, result
+    assert "SCALE=%d" % rc.DEFAULT_SCALE in result, result
+    assert "FORM=true" in result, result
+    assert "MLRanking v2 [realistic]" in result, result
     assert writes == [(rc.CAVE, len(image)), (SITE, 5)], writes
     assert game.read(rc.CAVE, len(image)) == image
     assert game.read(SITE, 5) == rc.patched_site(), game.read(SITE, 5).hex()
@@ -180,11 +181,15 @@ def test_module():
     assert not writes, writes
     assert tm.results(lines)[0].startswith("RESULT: nothing written. Settings:"), lines[-1]
 
-    # 6b. FORM not a boolean: settings fault, no writes.
-    restore()
-    lines, _, writes = tm.run(game, set_setting(source, "FORM", "1"))
-    assert not writes, writes
-    assert tm.results(lines)[0].startswith("RESULT: nothing written. Settings:"), lines[-1]
+    # 6b. FORM not a boolean + v2 preset/range validation: no writes.
+    for sname, sbad in (("FORM", "1"), ("PRESET", '"bogus"'),
+                        ("FULL_YEARS", "11"), ("LOSS_PTS", "-501"),
+                        ("AWAY_BONUS", "101"), ("KO_FINAL", "401"),
+                        ("MAX_DELTA", "10001")):
+        restore()
+        lines, _, writes = tm.run(game, set_setting(source, sname, sbad))
+        assert not writes, (sname, sbad, writes)
+        assert tm.results(lines)[0].startswith("RESULT: nothing written. Settings:"), (sname, sbad, lines[-1])
 
     # 7. The correct patch already in place: already installed, no writes.
     restore()
@@ -282,8 +287,8 @@ class World(object):
     def read_rows(self):
         return bytearray(self.g.read(self.mode + OFF_ROWS, self.count * ROW))
 
-    def install(self, scale=rc.DEFAULT_SCALE, form=1):
-        self.g.write(rc.CAVE, rc.build_image(scale, form))
+    def install(self, scale=rc.DEFAULT_SCALE, form=1, **kw):
+        self.g.write(rc.CAVE, rc.build_image(scale, form, **kw))
 
     def sort_stub(self, gm, arg):
         # what vanilla fcn_03673ef9 does: sort the rows by points2 (signed high
@@ -411,16 +416,15 @@ def test_cave():
 
 
 def test_form():
-    # 1. Hand-computed: one old fixture, SCALE = 100, FORM on vs off.
+    # 1. Exact v1-math compatibility check using vanilla_plus parameters:
     #    club0 beats club1 2:0 on 10 May 2023; today is 15 Jun 2026.
-    #    raw(2:0) = 3*50 + 2*10 = 170, raw(0:2) = 0*50 + -2*10 = -20.
-    #    places are 1 and 2 -> weights 599 and 598.
-    #    FORM on: age 3 -> shift 2: club0 (170*598)>>2 = 25415 -> +254;
-    #    club1 (-20*599)>>2 = -2995 -> -29.  FORM off: +1016 and -119.
+    vp = dict(full_years=2, win_pts=150, draw_pts=50, loss_pts=0,
+              gd_mult=10, gd_cap=3, away_bonus=0,
+              ko_r16=100, ko_qf=100, ko_sf=100, ko_final=100, max_delta=0)
     world = World(fresh_game(), count=2, seed_matches=False)
     world._fixture(0, True, world.ids[0], world.ids[1], 2, 0,
                    date=(2023, 5, 10))
-    world.install(scale=100, form=1)
+    world.install(scale=100, form=1, **vp)
     world.run_cave()
     got = world.by_id(world.read_rows())
     assert got[1000]["p2"] == 1460 + 254, got[1000]
@@ -429,7 +433,7 @@ def test_form():
     world_b = World(fresh_game(), count=2, seed_matches=False)
     world_b._fixture(0, True, world_b.ids[0], world_b.ids[1], 2, 0,
                      date=(2023, 5, 10))
-    world_b.install(scale=100, form=0)
+    world_b.install(scale=100, form=0, **vp)
     world_b.run_cave()
     got_b = world_b.by_id(world_b.read_rows())
     assert got_b[1000]["p2"] == 1460 + 1016, got_b[1000]
@@ -440,9 +444,9 @@ def test_form():
 
     # 2. The reference model agrees with both, and a recent fixture never fades.
     want_f = rc.update(2, bytearray(world_b.rows), bytes(world_b.matches),
-                       scale=100, today=TODAY, form=True)
+                       scale=100, today=TODAY, form=True, **vp)
     want_n = rc.update(2, bytearray(world_b.rows), bytes(world_b.matches),
-                       scale=100, today=TODAY, form=False)
+                       scale=100, today=TODAY, form=False, **vp)
     assert mp2(want_f, 0) == 1460 + 254 and mp2(want_f, 1) == 1456 - 29, want_f
     assert mp2(want_n, 0) == 1460 + 1016 and mp2(want_n, 1) == 1456 - 119, want_n
 
@@ -450,9 +454,9 @@ def test_form():
     recent._fixture(0, True, recent.ids[0], recent.ids[1], 2, 0,
                     date=(2026, 5, 10))          # a month before today
     want_r = rc.update(2, bytearray(recent.rows), bytes(recent.matches),
-                       scale=100, today=TODAY, form=True)
+                       scale=100, today=TODAY, form=True, **vp)
     assert mp2(want_r, 0) == 1460 + 1016 and mp2(want_r, 1) == 1456 - 119, want_r
-    recent.install(scale=100, form=1)
+    recent.install(scale=100, form=1, **vp)
     recent.run_cave()
     got_r = recent.by_id(recent.read_rows())
     assert got_r[1000]["p2"] == 1460 + 1016, got_r[1000]
@@ -461,13 +465,57 @@ def test_form():
     nodate = World(fresh_game(), count=2, seed_matches=False)
     nodate._fixture(0, True, nodate.ids[0], nodate.ids[1], 2, 0, date=(0, 0, 0))
     want_d = rc.update(2, bytearray(nodate.rows), bytes(nodate.matches),
-                       scale=100, today=TODAY, form=True)
+                       scale=100, today=TODAY, form=True, **vp)
     assert mp2(want_d, 0) == 1460 + 1016, want_d
-    nodate.install(scale=100, form=1)
+    nodate.install(scale=100, form=1, **vp)
     nodate.run_cave()
     got_d = nodate.by_id(nodate.read_rows())
     assert got_d[1000]["p2"] == 1460 + 1016, got_d[1000]
     print("ok 4: old fixtures halve per year, FORM = false and undated ones do not")
+
+
+def test_v2_features():
+    # 1. Realistic mode: away win beats identical home win (+15%), Final (0x35) doubles points!
+    def run_one(home_id, away_id, gf, ga, rnd=0, scale=100, max_delta=0):
+        w = World(fresh_game(), count=2, seed_matches=False)
+        w._fixture(0, True, home_id, away_id, gf, ga, date=(2026, 5, 10))
+        if rnd:
+            w.g.write(w.mode + OFF_MATCHES + 6,
+                      struct.pack("<H", rc.FLAGS_PLAYED | rnd))
+        w.install(scale=scale, form=1, max_delta=max_delta)
+        w.run_cave()
+        return w.by_id(w.read_rows())
+
+    # Home win: club0 beats club1 2-0 at home (league)
+    r_home = run_one(1000, 1001, 2, 0, rnd=0, scale=100)
+    # Away win: club0 beats club1 2-0 away (league)
+    r_away = run_one(1001, 1000, 0, 2, rnd=0, scale=100)
+    # Final home win: club0 beats club1 2-0 in round 0x35 (200%)
+    r_fin = run_one(1000, 1001, 2, 0, rnd=0x35, scale=100)
+
+    d_home = r_home[1000]["p2"] - 1460
+    d_away = r_away[1000]["p2"] - 1460
+    d_fin = r_fin[1000]["p2"] - 1460
+    l_home = r_home[1001]["p2"] - 1456
+    assert d_away > d_home, (d_away, d_home)
+    assert d_fin == (174 * 2 * 598) // 100, (d_fin, d_home)
+    assert l_home < -200, l_home  # real loss penalty (-20 + -24 = -44) bites harder
+
+    # 2. MAX_DELTA clamp
+    r_clamp = run_one(1000, 1001, 4, 0, rnd=0x35, scale=100, max_delta=120)
+    assert r_clamp[1000]["p2"] == 1460 + 120, r_clamp[1000]
+    assert r_clamp[1001]["p2"] == 1456 - 120, r_clamp[1001]
+
+    # 3. Lua PRESET = "volatile" writes expected cave header
+    g = fresh_game()
+    src = open(MODULE, encoding="utf-8").read()
+    lines, _, writes = tm.run(g, set_setting(src, "PRESET", '"volatile"'))
+    assert writes and "MLRanking v2 [volatile]" in tm.results(lines)[0], lines[-1]
+    assert struct.unpack("<I", g.read(rc.CAVE + rc.OFF_SCALE, 4))[0] == 30000
+    assert struct.unpack("<i", g.read(rc.CAVE + rc.OFF_LOSS_PTS, 4))[0] == -40
+    assert struct.unpack("<I", g.read(rc.CAVE + rc.OFF_KO_FINAL, 4))[0] == 250
+    print("ok 6: v2 away bonus (+15%%: %d vs %d), KO Final 2x (%d), loss penalty (%d), "
+          "MAX_DELTA clamp, and volatile preset" % (d_away, d_home, d_fin, l_home))
 
 
 def test_levels():
@@ -490,6 +538,7 @@ def main():
     test_cave()
     test_form()
     test_levels()
+    test_v2_features()
     print("RESULT: all MLRanking tests passed")
     return 0
 

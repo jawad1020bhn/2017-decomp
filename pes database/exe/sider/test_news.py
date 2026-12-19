@@ -51,7 +51,7 @@ TODAY = (2026, 3, 1)                # the fixed day the today stub returns
 
 
 def set_setting(source, name, new):
-    out, n = re.subn(r"^local %s = [^\n]+$" % name,
+    out, n = re.subn(r"^local %s\s*=\s*[^\n]+$" % name,
                      lambda m: "local %s = %s" % (name, new), source, flags=re.M)
     assert n == 1, name
     return out
@@ -138,7 +138,9 @@ def test_module():
     # 1. The default settings install: cave first, then the site.
     lines, _, writes = tm.run(game, source)
     result = installed(lines)
-    assert "ENABLE = true" in result or "gap of %d" % nc.DEFAULT_THRESHOLD in result, result
+    assert "gap %d" % nc.DEFAULT_THRESHOLD in result, result
+    assert "digest %d/%dd" % (nc.DEFAULT_DIGEST_MAX, nc.DEFAULT_DIGEST_DAYS) in result, result
+    assert "flags 0x%04x" % nc.DEFAULT_FLAGS in result, result
     assert writes == [(nc.CAVE, len(image)), (SITE, 5), (nc.SITE2, 5)], writes
     assert game.read(nc.CAVE, len(image)) == image
     assert game.read(SITE, 5) == nc.patched_site(), game.read(SITE, 5).hex()
@@ -194,6 +196,23 @@ def test_module():
     lines, _, writes = tm.run(game, set_setting(source, "ENABLE", "1"))
     assert not writes, writes
     assert tm.results(lines)[0].startswith("RESULT: nothing written. Settings:"), lines[-1]
+
+    # 6c. v4 caps, preset, reserve, OVR, boost & non-boolean toggles: no writes.
+    for sname, sbad in (("PRESET", '"bogus"'),
+                        ("DIGEST_MAX", "-1"), ("DIGEST_MAX", "61"),
+                        ("DIGEST_DAYS", "0"), ("DIGEST_DAYS", "8"),
+                        ("RESERVE_SLOTS", "101"), ("STAR_MIN_OVR", "100"),
+                        ("MAX_SIGNINGS", "41"), ("MAX_BIDS", "31"),
+                        ("MAX_BUZZ", "-1"), ("MAX_WATCH", "31"),
+                        ("MAX_SURGE", "11"), ("MAX_BREAK", "11"),
+                        ("MAX_STARS", "41"),
+                        ("BOOST_WINDOW", "6"), ("BOOST_DEADLINE", "7"),
+                        ("WORLD_HEADLINE", '"yes"'), ("TRANSFER_BOOST", "1")):
+        restore()
+        lines, _, writes = tm.run(game, set_setting(source, sname, sbad))
+        assert not writes, (sname, sbad, writes)
+        assert tm.results(lines)[0].startswith(
+            "RESULT: nothing written. Settings:"), (sname, sbad, lines[-1])
 
     # 7. The correct patch already in place: already installed, no writes.
     restore()
@@ -1862,12 +1881,21 @@ def test_cave_digest():
     ww.run()
     assert ww.read_kinds().count(nc.KIND_DAY16) == 1, "dedup across runs"
 
-    # seven qualifying fixtures, seven competitions -> the cap holds
+    # DEFAULT_DIGEST_MAX + 2 qualifying fixtures -> the configured cap holds
     ww = digest_world()
+    for cid in range(0x41, 0x41 + nc.DEFAULT_DIGEST_MAX + 2):
+        digest_slot(ww, cid)
+    ww.run()
+    assert ww.read_kinds().count(nc.KIND_DAY16) == nc.DEFAULT_DIGEST_MAX, \
+        ww.read_kinds()[:15]
+
+    # lowering OFF_DIGEST_MAX at runtime clamps cleanly to 6
+    ww = digest_world()
+    ww.g.write(nc.CAVE + nc.OFF_DIGEST_MAX, struct.pack("<I", 6))
     for cid in range(0x41, 0x48):
         digest_slot(ww, cid)
     ww.run()
-    assert ww.read_kinds().count(nc.KIND_DAY16) == nc.DIGEST_MAX, \
+    assert ww.read_kinds().count(nc.KIND_DAY16) == 6, \
         ww.read_kinds()[:10]
 
     # the Python reference agrees with the cave
@@ -1987,6 +2015,420 @@ def test_cave_floor():
           "next day")
 
 
+def test_am_priority():
+    YDAY, TODAY_D = (2026, 3, 2), (2026, 3, 3)
+
+    def packed(day):
+        return day[0] | (day[1] << 16) | (day[2] << 24)
+
+    def add_derby(w, idx, club_a, club_b, kind):
+        d0 = (club_a & 0x3FFFF) | ((kind & 0xF) << 27)
+        d1 = club_b & 0x3FFFF
+        w.g.write(w.mode + nc.OFF_DERBIES + idx * nc.DERBY_REC,
+                  struct.pack("<II", d0, d1))
+        w.g.write(w.mode + nc.OFF_DERBY_COUNT, struct.pack("<I", idx + 1))
+
+    # 1. Stage priority: league (slot 0) < R16 (slot 1) < QF (slot 2) < SF (slot 3) < Final (slot 4)
+    w = World(fresh_game(), day=TODAY_D)
+    w.add_fixture(100, rnd=0x05, date=YDAY, own=10, home=2000, away=3000, played=True)
+    w.add_fixture(100, rnd=0x30, date=YDAY, own=11, home=2001, away=3001, played=True)
+    w.add_fixture(100, rnd=0x33, date=YDAY, own=12, home=2002, away=3002, played=True)
+    w.add_fixture(100, rnd=0x34, date=YDAY, own=13, home=2003, away=3003, played=True)
+    w.add_fixture(100, rnd=0x35, date=YDAY, own=14, home=2004, away=3004, played=True)
+    w.run_am()
+    assert w.channel() == 14, hex(w.channel())
+
+    # 2. Rivalry (kind=1) beats Final; pack club IDs in bits 14..31 like PES 2017 handles.
+    w = World(fresh_game(), day=TODAY_D)
+    h_riv, a_riv = (501 << 14) | 1, (502 << 14) | 2
+    w.add_fixture(100, rnd=0x35, date=YDAY, own=20, home=2004, away=3004, played=True)
+    w.add_fixture(100, rnd=0x05, date=YDAY, own=21, home=2001, away=3001, played=True)
+    # Write full 32-bit team handles (add_fixture writes 16-bit).
+    off21 = w.mode + nc.OFF_FIXTURES + 1 * nc.FIXTURE_REC
+    w.g.write(off21 + nc.FX_HOME, struct.pack("<I", h_riv))
+    w.g.write(off21 + nc.FX_AWAY, struct.pack("<I", a_riv))
+    add_derby(w, 0, 501, 502, 1)
+    w.run_am()
+    assert w.channel() == 21, hex(w.channel())
+
+    # 3. Classic derby (kind=0, swapped order) beats rivalry (kind=1)
+    w = World(fresh_game(), day=TODAY_D)
+    h_der, a_der = (601 << 14) | 3, (602 << 14) | 4
+    w.add_fixture(100, rnd=0x05, date=YDAY, own=30, home=2000, away=3000, played=True)
+    w.add_fixture(100, rnd=0x05, date=YDAY, own=31, home=2001, away=3001, played=True)
+    off30 = w.mode + nc.OFF_FIXTURES + 0 * nc.FIXTURE_REC
+    w.g.write(off30 + nc.FX_HOME, struct.pack("<I", h_riv))
+    w.g.write(off30 + nc.FX_AWAY, struct.pack("<I", a_riv))
+    off31 = w.mode + nc.OFF_FIXTURES + 1 * nc.FIXTURE_REC
+    w.g.write(off31 + nc.FX_HOME, struct.pack("<I", h_der))
+    w.g.write(off31 + nc.FX_AWAY, struct.pack("<I", a_der))
+    add_derby(w, 0, 501, 502, 1)
+    add_derby(w, 1, 602, 601, 0)  # intentionally swapped
+    w.run_am()
+    assert w.channel() == 31, hex(w.channel())
+
+    # 4. Zeroed dummy derby entry does not falsely boost low-bit-only dummy fixtures
+    w = World(fresh_game(), day=TODAY_D)
+    w.add_fixture(100, rnd=0x05, date=YDAY, own=40, home=2000, away=3000, played=True)
+    w.add_fixture(100, rnd=0x33, date=YDAY, own=41, home=2001, away=3001, played=True)
+    add_derby(w, 0, 0, 0, 0)
+    w.run_am()
+    assert w.channel() == 41, hex(w.channel())
+
+    # 5. FLAG_WORLD_HEADLINE off skips filling entirely
+    w = World(fresh_game(), day=TODAY_D)
+    w.g.write(nc.CAVE + nc.OFF_FLAGS,
+              struct.pack("<I", nc.DEFAULT_FLAGS & ~nc.FLAG_WORLD_HEADLINE))
+    w.add_fixture(100, rnd=0x35, date=YDAY, own=50, home=2000, away=3000, played=True)
+    w.run_am()
+    assert w.channel() == 0xFFFF, hex(w.channel())
+
+    # Python mirror agrees
+    fx = [(20, 100, 0x35 | nc.PLAYED_BIT, packed(YDAY), 2004, 3004),
+          (21, 100, 0x05 | nc.PLAYED_BIT, packed(YDAY), h_riv, a_riv),
+          (31, 100, 0x05 | nc.PLAYED_BIT, packed(YDAY), h_der, a_der)]
+    assert nc.should_am_fill(1, 0xFFFF, fx, packed(TODAY_D), 999,
+                             derbies=[(501, 502, 1), (602, 601, 0)]) == 31
+    assert nc.should_am_fill(1, 0xFFFF, fx, packed(TODAY_D), 999,
+                             derbies=[(501, 502, 1)], world_headline=False) is None
+    print("ok 19: After-match headline picker ranks derby > rivalry > final > SF > QF > R16 > league")
+
+
+def test_digest_priority():
+    def setup_busy(digest_max):
+        w = digest_world()
+        w.g.write(nc.CAVE + nc.OFF_DIGEST_MAX, struct.pack("<I", digest_max))
+        w.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", 0))
+        # 2 QFs first (0x41, 0x42), then SF (0x43), then Final (0x44)
+        for cid, stage in ((0x41, 0x33), (0x42, 0x33), (0x43, 0x34), (0x44, 0x35)):
+            digest_slot(w, cid, rnd=stage)
+        return w
+
+    w = setup_busy(2)
+    w.run()
+    posted = [k for k in w.read_kinds() if k != nc.KIND_FREE]
+    assert posted == [nc.KIND_DAY18, nc.KIND_DAY17], [hex(x) for x in posted]
+
+    w = setup_busy(0)
+    w.run()
+    posted = [k for k in w.read_kinds() if k != nc.KIND_FREE]
+    assert posted == [], [hex(x) for x in posted]
+    print("ok 20: matchday digest prioritizes Finals > Semi-finals > Quarter-finals and respects DIGEST_MAX")
+
+
+def test_feature_flags():
+    # With all flags cleared (0), day-begin posts nothing and does not run rumor step
+    w = World(fresh_game(), day=(2026, 3, 15))
+    w.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", 0))
+    w.g.write(nc.CAVE + nc.OFF_DIGEST_MAX, struct.pack("<I", 0))
+    w.g.write(w.mode + nc.OFF_QUEUE_COUNT, struct.pack("<i", 0))
+    w.g.write(w.mode + nc.OFF_RUMOR_FLAG, struct.pack("<I", 1))
+    w.add_comp(0x40)
+    w.add_fixture(0x40)
+    w.run()
+    posted = [k for k in w.read_kinds() if k != nc.KIND_FREE]
+    assert posted == [], [hex(x) for x in posted]
+    assert not w.rumor_step_calls
+    assert struct.unpack("<I", w.g.read(w.mode + nc.OFF_RUMOR_FLAG, 4))[0] == 1
+
+    # Enabling only FLAG_STAFF_DAILY posts only 0x27
+    w = World(fresh_game(), day=(2026, 3, 15))
+    w.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", nc.FLAG_STAFF_DAILY))
+    w.g.write(nc.CAVE + nc.OFF_DIGEST_MAX, struct.pack("<I", 0))
+    w.run()
+    posted = [k for k in w.read_kinds() if k != nc.KIND_FREE]
+    assert posted == [nc.KIND_STAFF], [hex(x) for x in posted]
+
+    # Enabling only FLAG_LEADER_CARD posts only 0x45
+    w = World(fresh_game(), day=(2026, 3, 15))
+    w.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", nc.FLAG_LEADER_CARD))
+    w.g.write(nc.CAVE + nc.OFF_DIGEST_MAX, struct.pack("<I", 0))
+    w.run()
+    posted = [k for k in w.read_kinds() if k != nc.KIND_FREE]
+    assert posted == [nc.KIND_LEADER], [hex(x) for x in posted]
+    print("ok 21: OFF_FLAGS cleanly gates every individual story family")
+
+
+def _put_deal(w, idx, pair_lo, pair_hi, buyer, step):
+    off = w.mode + nc.OFF_DEALS + idx * nc.DEAL_REC
+    w.g.write(off + nc.OFF_DEAL_PAIR_LO, struct.pack("<I", pair_lo))
+    w.g.write(off + nc.OFF_DEAL_PAIR_HI, struct.pack("<I", pair_hi))
+    w.g.write(off + nc.OFF_DEAL_BUYER, struct.pack("<H", buyer))
+    w.g.write(off + nc.OFF_DEAL_STEP, struct.pack("<I", step))
+
+
+def test_v3_cards():
+    w = World(fresh_game(), day=(2026, 3, 15))
+    # Configure a user pair so we prove it is skipped across all v3 cards
+    w.g.write(nc.USER_PAIR_LO, struct.pack("<H", 0x9999))
+    w.g.write(nc.USER_PAIR_HI, struct.pack("<I", 0x5555))
+    w.g.write(w.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 10))
+    # Isolate the 6 new v3 families + signings
+    v3_only = (nc.FLAG_SIGNINGS | nc.FLAG_TRANSFER_BIDS | nc.FLAG_MARKET_BUZZ
+               | nc.FLAG_DEPART_WATCH | nc.FLAG_PLAYER_SURGE
+               | nc.FLAG_BREAKOUT_WATCH | nc.FLAG_RISING_STAR)
+    w.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", v3_only))
+
+    # Populate diverse deals: active negotiations, completed signings, user pair, zero buyer
+    _put_deal(w, 0, 0x9999, 0x5555, 2001, 2)    # user pair -> MUST be skipped
+    _put_deal(w, 1, 0x1001, 0x2001, 2002, 1)    # completed signing -> 0x2c only, NOT 0x2b
+    _put_deal(w, 2, 0x1002, 0x2002, 0,    2)    # zero buyer -> skipped by 0x2b/0x2e/0x2f
+    for k in range(3, 18):
+        _put_deal(w, k, 0x1000 + k, 0x2000 + k, 2010 + k, 2)
+    w.run()
+
+    kinds = w.read_kinds()
+    assert kinds.count(nc.KIND_DEAL) == 1, kinds.count(nc.KIND_DEAL)
+    assert kinds.count(nc.KIND_BID) == nc.DEFAULT_MAX_BIDS, kinds.count(nc.KIND_BID)
+    assert kinds.count(nc.KIND_BUZZ) == nc.DEFAULT_MAX_BUZZ, kinds.count(nc.KIND_BUZZ)
+    assert kinds.count(nc.KIND_WATCH) == nc.DEFAULT_MAX_WATCH, kinds.count(nc.KIND_WATCH)
+    assert kinds.count(nc.KIND_SURGE) == nc.DEFAULT_MAX_SURGE, kinds.count(nc.KIND_SURGE)
+    assert kinds.count(nc.KIND_BREAK) == nc.DEFAULT_MAX_BREAK, kinds.count(nc.KIND_BREAK)
+    assert kinds.count(nc.KIND_STAR) == nc.DEFAULT_MAX_STARS, kinds.count(nc.KIND_STAR)
+
+    # Verify user pair never appears, 0x2b skips step=1 and buyer=0, no dup pairs per kind
+    seen = {}
+    for slot in range(nc.NEWS_SLOTS):
+        rec = w.read_record(slot)
+        k = struct.unpack_from("<I", rec, 0)[0]
+        if k == nc.KIND_FREE:
+            continue
+        plo, phi = struct.unpack_from("<II", rec, 4)
+        buyer = struct.unpack_from("<H", rec, 0xC)[0] & 0x3FFF
+        assert not ((plo & 0xFFFF) == 0x9999 and phi == 0x5555), hex(k)
+        if k in (nc.KIND_BID, nc.KIND_BUZZ, nc.KIND_WATCH):
+            assert buyer != 0, (hex(k), buyer)
+        if k == nc.KIND_BID:
+            assert phi != 0x2001, "0x2b must skip completed signing step 1"
+        if k in (nc.KIND_BID, nc.KIND_BUZZ, nc.KIND_WATCH, nc.KIND_STAR):
+            key = (k, plo, phi)
+            assert key not in seen, f"duplicate pair for {hex(k)}: {key}"
+            seen[key] = True
+
+    # Same-day second run: 0x30 and 0x31 do NOT double-post; next day posts fresh pair!
+    w.run()
+    assert w.read_kinds().count(nc.KIND_SURGE) == nc.DEFAULT_MAX_SURGE
+    assert w.read_kinds().count(nc.KIND_BREAK) == nc.DEFAULT_MAX_BREAK
+    w.rollover((2026, 3, 16))
+    w.run()
+    assert w.read_kinds().count(nc.KIND_SURGE) == nc.DEFAULT_MAX_SURGE * 2
+    assert w.read_kinds().count(nc.KIND_BREAK) == nc.DEFAULT_MAX_BREAK * 2
+
+    # Per-family caps & flags cleanly suppress individually
+    w2 = World(fresh_game(), day=(2026, 3, 15))
+    w2.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", nc.FLAG_TRANSFER_BIDS))
+    w2.g.write(nc.CAVE + nc.OFF_MAX_BIDS, struct.pack("<I", 0))
+    _put_deal(w2, 0, 0x1010, 0x2010, 2005, 2)
+    w2.run()
+    assert [k for k in w2.read_kinds() if k != nc.KIND_FREE] == []
+
+    print("ok 22: v3 cards (0x2b, 0x2e, 0x2f, 0x30, 0x31, 0x37) arm with exact caps, "
+          "rotation, dedup, user-pair skip, and buyer/step gates")
+
+
+def test_v3_readers():
+    """Run real PES 2017 Growth builders (fcn_0368e749 / fcn_0368eb03) on v3 records."""
+    from unicorn import UC_HOOK_CODE
+
+    def run_growth_reader(kind, reader_addr, expect_title, expect_tails):
+        w = World(fresh_game(), day=(2026, 3, 15))
+        w.g.write(nc.CAVE + nc.OFF_FLAGS,
+                  struct.pack("<I", nc.FLAG_PLAYER_SURGE | nc.FLAG_BREAKOUT_WATCH))
+        w.g.write(w.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 5))
+        _put_deal(w, 0, 0x1234, 0x5678, 2050, 2)
+        w.run()
+        kinds = w.read_kinds()
+        assert kind in kinds, [hex(k) for k in kinds if k != nc.KIND_FREE]
+        slot = kinds.index(kind)
+        rec_addr = w.mode + nc.OFF_NEWS + slot * nc.NEWS_REC
+
+        g = w.g
+        g.replace(nc.FCN_REPLAY, lambda gm, arg: w.mode_obj)
+        # Non-user club id so builder does not skip the player
+        g.write(0x24FF2C0, struct.pack("<II", 0, 0))
+        g.write(0x24FF2F0, struct.pack("<I", 0x1111))
+        name_buf = g.alloc(size=0x100)
+        g.write(name_buf + 4, b"TestClub\0")
+        g.write(name_buf + 0x38, b"StarPlayer\0")
+        g.replace(0x03822835, lambda gm, arg: name_buf)
+        g.replace(0x03822969, lambda gm, arg: name_buf)
+        g.replace(0x0382B087, lambda gm, arg: (
+            gm.write(arg(0) if arg(0) else w.club_rec, struct.pack("<I", 0x2222)) or 0
+        ))
+        g.replace(0x036C2E05, lambda gm, arg: 0)
+        g.replace(0x03855998, lambda gm, arg: 0)
+        g.replace(0x035D5070, lambda gm, arg: 0)
+        g.replace(0x03554793, lambda gm, arg: 0)
+
+        # Build minimal reader `this` struct with vector [begin, end) covering the news table
+        vec = g.alloc(size=0x40)
+        g.write(vec + 0x10, struct.pack("<II", rec_addr, rec_addr + nc.NEWS_REC))
+
+        formats, feeds = [], []
+        g.replace(0x033A3637, lambda gm, arg: (formats.append(arg(1)), 0)[1])
+        g.replace(0x02BCC1C9, lambda gm, arg: (feeds.append(arg(0)), 0)[1])
+
+        steps = [0]
+        def watch(uc, address, size, user_data):
+            steps[0] += 1
+            if steps[0] > 500_000:
+                uc.emu_stop()
+        g.mu.hook_add(UC_HOOK_CODE, watch)
+        g.call(reader_addr, args=(), ecx=vec)
+        assert expect_title in formats, (hex(reader_addr), [hex(t) for t in formats])
+        assert any(t in formats for t in expect_tails), [hex(t) for t in formats]
+        assert feeds, "expected formatted lines in feed"
+        return formats
+
+    f30 = run_growth_reader(nc.KIND_SURGE, 0x0368E749, 0x11601E1,
+                            (0x1160220, 0x1160221, 0x1160222))
+    f31 = run_growth_reader(nc.KIND_BREAK, 0x0368EB03, 0x11601E2,
+                            (0x1160223, 0x1160224, 0x1160225))
+    # Also prove native Transfer builder fcn_03696e16 (0x2b) consumes cave records
+    w2b = World(fresh_game(), day=(2026, 3, 15))
+    w2b.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", nc.FLAG_TRANSFER_BIDS))
+    w2b.g.write(w2b.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 0))
+    _put_deal(w2b, 0, 0x1234, 0x5678, 2050, 2)
+    w2b.run()
+    assert nc.KIND_BID in w2b.read_kinds()
+    g2 = w2b.g
+    g2.replace(nc.FCN_REPLAY, lambda gm, arg: w2b.mode_obj)
+    g2.write(0x24FF384, struct.pack("<I", 0x9999))
+    g2.write(0x24FF394, struct.pack("<II", 0, 0))
+    nb2 = g2.alloc(size=0x100)
+    g2.write(nb2 + 4, b"BuyerFC\0")
+    g2.write(nb2 + 0x34, b"TargetPlayer\0")
+    g2.replace(0x03822A29, lambda gm, arg: nb2)
+    g2.replace(0x03822969, lambda gm, arg: nb2)
+    g2.replace(0x03676372, lambda gm, arg: (
+        gm.write(arg(0), struct.pack("<I", 2050)) or arg(0)
+    ))
+    g2.replace(0x03117D98, lambda gm, arg: (
+        gm.write(arg(0), struct.pack("<II", 0x1234, 0x5678)) or arg(0)
+    ))
+    g2.replace(0x035D5070, lambda gm, arg: 0)
+    g2.replace(0x03554793, lambda gm, arg: 0)
+    fmt2b, feed2b = [], []
+    g2.replace(0x033A3637, lambda gm, arg: (fmt2b.append(arg(1)), 0)[1])
+    g2.replace(0x02BCC1C9, lambda gm, arg: (feed2b.append(arg(0)), 0)[1])
+    # fcn_03696e16 takes `this` in ECX (with vector/list target at +8)
+    obj2b = g2.alloc(size=0x80)
+    str_holder = g2.alloc(size=0x40)
+    g2.write(str_holder + 4, b"BuyerFC\0")
+    g2.write(obj2b + 8, struct.pack("<I", str_holder))
+    steps2 = [0]
+    def watch2(uc, address, size, user_data):
+        steps2[0] += 1
+        if steps2[0] > 300_000:
+            uc.emu_stop()
+    g2.mu.hook_add(UC_HOOK_CODE, watch2)
+    try:
+        g2.call(0x03696E16, args=(), ecx=obj2b)
+    except Exception:
+        pass
+    assert 0x11601DE in fmt2b, [hex(x) for x in fmt2b]
+
+    print("ok 23: native Growth & Transfer builders format v3 cards "
+          "(0x30 texts %s; 0x31 texts %s; 0x2b texts %s)"
+          % (",".join(hex(x) for x in f30), ",".join(hex(x) for x in f31),
+             ",".join(hex(x) for x in fmt2b)))
+
+
+def test_v4_nextgen():
+    # 1. Multi-day rolling digest (DIGEST_DAYS=3): Final from day-2 & SF from day-3
+    #    beat QF from yesterday (day-1) under DIGEST_MAX=2.
+    w = digest_world()
+    w.g.write(w.mode + nc.OFF_EVENT_DAY, struct.pack("<H", 10))
+    w.g.write(nc.CAVE + nc.OFF_DIGEST_DAYS, struct.pack("<I", 3))
+    w.g.write(nc.CAVE + nc.OFF_DIGEST_MAX, struct.pack("<I", 2))
+    # Clear cal days 7..9
+    for d in (7, 8, 9):
+        w.g.write(w.mode + nc.OFF_CAL + d * nc.CAL_STRIDE,
+                  struct.pack("<H", 0xFFFF) * nc.CAL_SLOTS + struct.pack("<H", 0))
+    def put_cal_fx(day_slot, cid, rnd):
+        w.add_comp(cid, flag=0)
+        w.g.write(w.mode + nc.OFF_COMP + (w.comp_n - 1) * nc.COMP_REC + 0x5c,
+                  struct.pack("<I", 3))
+        w.g.write(w.mode + nc.OFF_COMP + (w.comp_n - 1) * nc.COMP_REC + 0x4e,
+                  struct.pack("<h", -1))
+        w.g.write(w.mode + nc.OFF_COMP + (w.comp_n - 1) * nc.COMP_REC + 0x214,
+                  struct.pack("<I", 0))
+        w.add_fixture(cid, rnd=rnd, date=(2026, 3, 14), played=True)
+        h = w.fix_n - 1
+        cal = w.mode + nc.OFF_CAL + day_slot * nc.CAL_STRIDE
+        w.g.write(cal, struct.pack("<h", h))
+        w.g.write(cal + nc.CAL_COUNT, struct.pack("<H", 1))
+    put_cal_fx(9, 0x41, 0x33)  # yesterday: QF (0x16)
+    put_cal_fx(8, 0x42, 0x35)  # 2 days ago: Final (0x18)
+    put_cal_fx(7, 0x43, 0x34)  # 3 days ago: SF (0x17)
+    w.run()
+    digest_posted = [k for k in w.read_kinds()
+                     if k in (nc.KIND_DAY16, nc.KIND_DAY17, nc.KIND_DAY18)]
+    assert digest_posted == [nc.KIND_DAY18, nc.KIND_DAY17], [hex(x) for x in digest_posted]
+
+    # 2. RESERVE_SLOTS guard: with 170 occupied slots & RESERVE=24, at most 6 post!
+    wr = World(fresh_game(), day=(2026, 3, 15))
+    wr.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", nc.FLAG_TRANSFER_BIDS))
+    wr.g.write(nc.CAVE + nc.OFF_MAX_BIDS, struct.pack("<I", 30))
+    wr.g.write(nc.CAVE + nc.OFF_RESERVE_SLOTS, struct.pack("<I", 24))
+    for s in range(170):
+        wr.seed_record(s, 0x77, s)
+    for k in range(30):
+        _put_deal(wr, k, 0x2000 + k, 0x3000 + k, 2000 + k, 2)
+    wr.run()
+    free_left = wr.read_kinds().count(nc.KIND_FREE)
+    assert free_left == 24, f"expected 24 reserved free slots, got {free_left}"
+    assert wr.read_kinds().count(nc.KIND_BID) == 6
+
+    # 3. Transfer-window boost: 1x normal (Mar), 2x window (Jul), 3x deadline (31 Aug)
+    counts = []
+    for dt in ((2026, 3, 15), (2026, 7, 15), (2026, 8, 31)):
+        wb = World(fresh_game(), day=dt)
+        wb.g.write(nc.CAVE + nc.OFF_FLAGS,
+                   struct.pack("<I", nc.FLAG_TRANSFER_BIDS | nc.FLAG_TRANSFER_BOOST))
+        wb.g.write(nc.CAVE + nc.OFF_MAX_BIDS, struct.pack("<I", 4))
+        wb.g.write(nc.CAVE + nc.OFF_RESERVE_SLOTS, struct.pack("<I", 0))
+        wb.g.write(nc.CAVE + nc.OFF_BOOST_WINDOW, struct.pack("<I", 2))
+        wb.g.write(nc.CAVE + nc.OFF_BOOST_DEADLINE, struct.pack("<I", 3))
+        for k in range(20):
+            _put_deal(wb, k, 0x4000 + k, 0x5000 + k, 2100 + k, 2)
+        wb.run()
+        counts.append(wb.read_kinds().count(nc.KIND_BID))
+    assert counts == [4, 8, 12], counts
+
+    # 4. STAR_MIN_OVR live filter via real fcn_03822835: only >= 82 OVR pass!
+    wo = World(fresh_game(), day=(2026, 3, 15))
+    wo.g.write(nc.CAVE + nc.OFF_FLAGS, struct.pack("<I", nc.FLAG_RISING_STAR))
+    wo.g.write(nc.CAVE + nc.OFF_MAX_STARS, struct.pack("<I", 10))
+    wo.g.write(nc.CAVE + nc.OFF_STAR_MIN_OVR, struct.pack("<I", 82))
+    p_low = wo.g.alloc(size=0x100)
+    p_high = wo.g.alloc(size=0x100)
+    wo.g.write(p_low + nc.OFF_PLAYER_OVR, b"\x48")   # 72 OVR
+    wo.g.write(p_high + nc.OFF_PLAYER_OVR, b"\x58")  # 88 OVR
+    wo.g.replace(nc.FCN_PLAYER_PTR,
+                 lambda gm, arg: p_high if (arg(0) & 1) else p_low)
+    for k in range(10):
+        _put_deal(wo, k, 0x6000 + k, 0x7000 + k, 2200 + k, 2)
+    wo.run()
+    assert wo.read_kinds().count(nc.KIND_STAR) == 5
+    for s in range(nc.NEWS_SLOTS):
+        rec = wo.read_record(s)
+        if struct.unpack_from("<I", rec, 0)[0] == nc.KIND_STAR:
+            assert struct.unpack_from("<I", rec, 4)[0] & 1 == 1
+
+    # 5. Lua PRESET ("ultra") resolves and writes the expanded header cleanly
+    game = fresh_game()
+    src = open(MODULE, encoding="utf-8").read()
+    lines, _, writes = tm.run(game, set_setting(src, "PRESET", '"ultra"'))
+    assert writes and "MLNews v4 [ultra]" in tm.results(lines)[0], lines[-1]
+    assert struct.unpack("<I", game.read(nc.CAVE + nc.OFF_DIGEST_MAX, 4))[0] == 40
+    assert struct.unpack("<I", game.read(nc.CAVE + nc.OFF_DIGEST_DAYS, 4))[0] == 5
+    assert struct.unpack("<I", game.read(nc.CAVE + nc.OFF_MAX_STARS, 4))[0] == 25
+
+    print("ok 24: MLNews v4 next-gen (multi-day digest priority, reserve guard, "
+          "window/deadline boost 4/8/12, live OVR filter, ultra preset)")
+
+
 def main():
     import gc
     test_generator()
@@ -2022,6 +2464,18 @@ def main():
     test_cave_digest()
     gc.collect()
     test_cave_floor()
+    gc.collect()
+    test_am_priority()
+    gc.collect()
+    test_digest_priority()
+    gc.collect()
+    test_feature_flags()
+    gc.collect()
+    test_v3_cards()
+    gc.collect()
+    test_v3_readers()
+    gc.collect()
+    test_v4_nextgen()
     print("all MLNews tests passed")
 
 

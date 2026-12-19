@@ -86,8 +86,8 @@ import struct
 import sys
 
 CAVE = 0x03FC9780
-DATA_SIZE = 0x58
-CODE_OFF = 0x58
+DATA_SIZE = 0x90
+CODE_OFF = 0x90
 
 # fcn_03669c92 starts with: push ebp; mov ebp, esp; sub esp, 0x1c (55 89 E5 83 EC 1C).
 # The module rewrites the first five bytes to `jmp cave` (e9 rel32); the cave
@@ -106,6 +106,13 @@ CLASS_UEFA = 0x02101088
 CLASS_CONMEBOL = 0x021010C0
 CLASS_AFC = 0x021010F8
 
+# Per-award enable bits inside OFF_FLAGS (all 4 enabled by default: 0x0F).
+FLAG_WORLD = 0x01
+FLAG_UEFA = 0x02
+FLAG_CONMEBOL = 0x04
+FLAG_AFC = 0x08
+DEFAULT_FLAGS = 0x0F
+
 # Game functions the cave calls (see the module docstring for conventions).
 FCN_MODE = 0x0381C0E5            # cdecl, returns object with +0x30 = mode
 FCN_RESOLVE = 0x03822835         # ret 8, ecx = mode: (season, id) -> record
@@ -118,9 +125,10 @@ FCN_SLOT = 0x0329D810            # ret 4, ecx = match: key -> slot record
 FCN_GROW = 0x042F7303            # ret 4, ecx = vector: grow to capacity
 FCN_SORT = 0x03667182            # ret 4: descending sort by score
 
-GLOBAL_FACTOR = 0x024FBBC        # float used when config 0xc < 4
+# Fixed v1 bug: was 0x024FBBC (missing 'E'); verified in all 6 refs in 036.c.xz.
+GLOBAL_FACTOR = 0x024FEBBC       # float used when config 0xc < 4
 
-# Offsets the code relies on (all verified against the exe).
+# Offsets the code relies on (all verified against PES2017.exe / fcn_03704b6f).
 MODE_CLUB_SEASON = 0xE4A528      # user club key: i16 season (low half of a dword)
 MODE_CLUB_ID = 0xE4A52C          # user club key: i32 id
 MODE_MATCHES = 0x6F154C          # season match table, stride 0x24c, 9000 entries
@@ -129,7 +137,9 @@ MATCH_FLAGS = 0x4                # bit30 = entry in use
 MATCH_DATE = 0x8                 # packed (u16, kind byte, byte): date + kind
 KIND_BYTE = 0x0A                 # bits 16..23 of the date dword = competition kind
 KIND_MIN, KIND_MAX = 8, 12       # league/cup kinds the step counts
-SLOT_RATING = 0xC                # bits 7..13 = rating x10 (0..100)
+SLOT_GOALS = 0x8                 # u8: goals scored in match (fcn_0370483e)
+SLOT_ASSISTS = 0x9               # u8: assists in match (fcn_0370487e)
+SLOT_RATING = 0xC                # bits 0..6=min, 7..13=rating*10, 18=red, 19..20=yellow
 CLUB_FLAG = 0xB4                 # bit31 marks the user club record
 CLUB_SQUAD_N = 0x328             # >>9 & 0x7f = squad count
 CLUB_SQUAD = 0xF8                # {i32 season, i32 id} pairs, stride 8
@@ -137,16 +147,24 @@ MAX_CANDIDATES = 0x40            # sanity bound of the incoming vector
 MAX_ADDS = 0x1F                  # at most 31 squad members are added
 
 # The settings, in the order they sit in the cave (CAVE + OFF_ENABLED upward).
-SETTINGS = ("AWARDS", "MIN_MATCHES")
-DEFAULTS = (True, 5)
+SETTINGS = (
+    "AWARDS", "MIN_MATCHES", "FLAGS", "MIN_MINUTES",
+    "GOAL_BONUS", "ASSIST_BONUS", "APP_BONUS",
+    "YELLOW_PEN", "RED_PEN", "MAX_BONUS", "MAX_SCORE",
+)
+# Default "balanced" preset: real Ballon d'Or style blend of rating, G/A, durability, discipline.
+DEFAULTS = (True, 5, DEFAULT_FLAGS, 15, 3, 2, 1, 1, 5, 12, 110)
 
 # Data block, at CAVE + 0x00. The cave writes the scratch dwords itself;
-# SeasonAwards.lua writes AWARDS and MIN_MATCHES before the site is patched.
+# SeasonAwards.lua writes the settings before the site is patched.
 OFF_VEC, OFF_THIS, OFF_MODE, OFF_CLUB, OFF_N = 0x00, 0x04, 0x08, 0x0C, 0x10
 OFF_TODAY, OFF_KEY, OFF_PSEAS, OFF_PID, OFF_SUM = 0x14, 0x18, 0x1C, 0x20, 0x24
 OFF_CNT, OFF_SCORE, OFF_FACT, OFF_HALF = 0x28, 0x2C, 0x30, 0x34
 OFF_RDATE, OFF_ADDS, OFF_SIDX, OFF_MIDX, OFF_REC = 0x38, 0x3C, 0x40, 0x44, 0x48
-OFF_ENABLED, OFF_MIN = 0x4C, 0x50
+OFF_ENABLED, OFF_MIN, OFF_FLAGS, OFF_MIN_MINUTES = 0x4C, 0x50, 0x54, 0x58
+OFF_GOAL_BONUS, OFF_ASSIST_BONUS, OFF_APP_BONUS = 0x5C, 0x60, 0x64
+OFF_YELLOW_PEN, OFF_RED_PEN, OFF_MAX_BONUS, OFF_MAX_SCORE = 0x68, 0x6C, 0x70, 0x74
+OFF_GOALS, OFF_ASSISTS, OFF_YELLOWS, OFF_REDS, OFF_SLOT_TMP = 0x78, 0x7C, 0x80, 0x84, 0x88
 
 ASM = r"""
     cmp     dword [C_ENABLED], 0
@@ -172,18 +190,34 @@ ASM = r"""
     call    FCN_MODE
     mov     ebx, dword [eax + 0x30]
     mov     dword [C_MODE], ebx
-    ; --- only the four player-award classes ---
+    ; --- v2 bugfix: reset per-invocation addition counter ---
+    mov     dword [C_ADDS], 0
+    ; --- only the four player-award classes, each gated by OFF_FLAGS ---
     mov     eax, dword [C_THIS]
     mov     eax, dword [eax]
+    mov     ecx, dword [C_FLAGS]
     cmp     eax, CLASS_WORLD
-    je      class_ok
-    cmp     eax, CLASS_UEFA
-    je      class_ok
-    cmp     eax, CLASS_CONMEBOL
-    je      class_ok
-    cmp     eax, CLASS_AFC
-    je      class_ok
+    jne     chk_uefa
+    test    ecx, FLAG_WORLD
+    jne     class_ok
     jmp     restore
+chk_uefa:
+    cmp     eax, CLASS_UEFA
+    jne     chk_conmebol
+    test    ecx, FLAG_UEFA
+    jne     class_ok
+    jmp     restore
+chk_conmebol:
+    cmp     eax, CLASS_CONMEBOL
+    jne     chk_afc
+    test    ecx, FLAG_CONMEBOL
+    jne     class_ok
+    jmp     restore
+chk_afc:
+    cmp     eax, CLASS_AFC
+    jne     restore
+    test    ecx, FLAG_AFC
+    je      restore
 class_ok:
     ; --- user club record: fcn_03822835(season, id), ret 8, ecx = mode ---
     mov     eax, dword [ebx + MODE_CLUB_ID]
@@ -257,6 +291,10 @@ dedup_next:
 scan0:
     mov     dword [C_SUM], 0
     mov     dword [C_CNT], 0
+    mov     dword [C_GOALS], 0
+    mov     dword [C_ASSISTS], 0
+    mov     dword [C_YELLOWS], 0
+    mov     dword [C_REDS], 0
     mov     dword [C_MIDX], 0
 match:
     mov     eax, dword [C_MIDX]
@@ -325,10 +363,32 @@ date_ok:
     call    FCN_SLOT
     test    eax, eax
     je      next_match
-    mov     eax, dword [eax + SLOT_RATING]
-    shr     eax, 7
-    and     eax, 0x7f
-    add     dword [C_SUM], eax
+    mov     dword [C_SLOT_TMP], eax
+    mov     ecx, dword [eax + SLOT_RATING]
+    ; --- MIN_MINUTES filter (slot+0x0c bits 0..6 = minutes played) ---
+    mov     edx, ecx
+    and     edx, 0x7f
+    cmp     edx, dword [C_MIN_MINUTES]
+    jb      next_match
+    ; --- accumulate rating*10 (bits 7..13) ---
+    mov     edx, ecx
+    shr     edx, 7
+    and     edx, 0x7f
+    add     dword [C_SUM], edx
+    ; --- accumulate real goals (slot+0x08) & assists (slot+0x09) ---
+    movzx   edx, byte [eax + SLOT_GOALS]
+    add     dword [C_GOALS], edx
+    movzx   edx, byte [eax + SLOT_ASSISTS]
+    add     dword [C_ASSISTS], edx
+    ; --- accumulate red (bit 18) & yellow cards (bits 19..20) ---
+    mov     edx, ecx
+    shr     edx, 18
+    and     edx, 1
+    add     dword [C_REDS], edx
+    mov     edx, ecx
+    shr     edx, 19
+    and     edx, 3
+    add     dword [C_YELLOWS], edx
     inc     dword [C_CNT]
 next_match:
     inc     dword [C_MIDX]
@@ -337,13 +397,61 @@ score0:
     mov     eax, dword [C_CNT]
     cmp     eax, dword [C_MIN]
     jb      next_member
-    ; --- score = ROUND(mean rating * factor), the vanilla formula ---
+    ; --- base = ROUND(rating_sum / apps), identical to vanilla ---
     cvtsi2ss xmm0, dword [C_SUM]
     cvtsi2ss xmm1, dword [C_CNT]
     divss   xmm0, xmm1
     addss   xmm0, dword [C_HALF]
-    cvttss2si ecx, xmm0
-    cvtsi2ss xmm0, ecx
+    cvttss2si ebx, xmm0
+    ; --- v2 performance adjustment (tenths of a rating point, then / 10): ---
+    ; bonus = (goals*GOAL_BONUS + assists*ASSIST_BONUS + (apps/5)*APP_BONUS
+    ;          - yellows*YELLOW_PEN - reds*RED_PEN) / 10
+    mov     eax, dword [C_GOALS]
+    imul    eax, dword [C_GOAL_BONUS]
+    mov     ecx, dword [C_ASSISTS]
+    imul    ecx, dword [C_ASSIST_BONUS]
+    add     eax, ecx
+    mov     edi, eax
+    mov     eax, dword [C_CNT]
+    xor     edx, edx
+    mov     ecx, 5
+    div     ecx
+    imul    eax, dword [C_APP_BONUS]
+    add     edi, eax
+    mov     eax, dword [C_YELLOWS]
+    imul    eax, dword [C_YELLOW_PEN]
+    sub     edi, eax
+    mov     eax, dword [C_REDS]
+    imul    eax, dword [C_RED_PEN]
+    sub     edi, eax
+    ; signed divide by 10 (trunc toward 0)
+    mov     eax, edi
+    cdq
+    mov     ecx, 10
+    idiv    ecx
+    ; clamp net bonus to [-MAX_BONUS, +MAX_BONUS]
+    mov     ecx, dword [C_MAX_BONUS]
+    cmp     eax, ecx
+    jle     bonus_lo
+    mov     eax, ecx
+bonus_lo:
+    neg     ecx
+    cmp     eax, ecx
+    jge     bonus_ok
+    mov     eax, ecx
+bonus_ok:
+    add     ebx, eax
+    ; clamp adjusted score to [0, MAX_SCORE]
+    test    ebx, ebx
+    jns     score_hi
+    xor     ebx, ebx
+score_hi:
+    cmp     ebx, dword [C_MAX_SCORE]
+    jle     score_fact
+    mov     ebx, dword [C_MAX_SCORE]
+score_fact:
+    ; --- apply vanilla global factor (0x024FEBBC when config 0xc < 4) ---
+    cvtsi2ss xmm0, ebx
     mulss   xmm0, dword [C_FACT]
     addss   xmm0, dword [C_HALF]
     cvttss2si eax, xmm0
@@ -393,7 +501,7 @@ replay:
 # The assembled code, filled in by `awards_cave.py build` (do not edit by hand;
 # SeasonAwards.lua ships the same bytes and test_awards.py compares all three).
 CODE_HEX = (
-    "833dcc97fc03000f847d0300008b442404a38097fc03890d8497fc03609c8b358097fc038b068b560439c20f825703000029c2f7c20f0000000f8549030000c1ea0483fa400f873d030000e8bd2885ff8b5830891d8897fc03a18497fc038b003d30111002741a3d8810100274133dc0101002740c3df81010027405e9070300008b832ca5e40050ffb328a5e40089d9e8c88f85ff85c00f84eb020000a38c97fc03f780b4000000000000800f84d60200008b9028030000c1ea0983e27f85d20f84c202000089159097fc038d059497fc0350e8a14b8eff83c404c7059897fc030c0000008d059897fc03506a0089d9e8e3df85ffc705b097fc030000803f833d9897fc0304730aa1bcfb2400a3b097fc03c705c097fc0300000000a1c097fc033b059097fc030f8347020000833dbc97fc031f0f833a0200006bc00803058c97fc0305f80000008b088b500485d20f8414020000890d9c97fc038915a097fc038915a097fc038b358097fc038b368b1d8097fc038b5b0439de731da19c97fc03663906750ea1a097fc033946040f84d501000083c610ebdfc705a497fc0300000000c705a897fc0300000000c705c497fc0300000000a1c497fc033d282300000f830201000069c04c02000003058897fc03054c156f00a3c897fc03f74004000000400f84d40000000fb7480451e82db18dff83c40485c00f85bf000000a1c897fc030fb6480a83f9080f82ad00000083f90c0f87a40000008b5008a19497fc0389c181e1ffff000089d381e3ffff00006639d9771c0f828100000089c1c1e91089d3c1eb1038d97708727138fd7702726ba1c897fc038b4008a3b897fc038d05b897fc03508d0d9497fc0351e89fc216ff83c4083d6d01000073418d059c97fc03508b0dc897fc03e87e3e2dff84c0742b8d059c97fc03508b0dc897fc03e8933d2dff85c074158b400cc1e80783e07f0105a497fc03ff05a897fc03ff05c497fc03e9eefeffffa1a897fc033b05d097fc030f828f000000f30f2a05a497fc03f30f2a0da897fc03f30f5ec1f30f5805b497fc03f30f2cc8f30f2ac1f30f5905b097fc03f30f5805b497fc03f30f2cc0a3ac97fc038b358097fc038b46043b460872198b0e29c8c1f804405089f1e8f6d732008b358097fc038b46048b0d9c97fc0389088b15a097fc038950048b15ac97fc03895008c7400cffffffff83460410ff05bc97fc03ff05c097fc03e9a8fdffff833dbc97fc0300740bff358097fc03e822d669ff9d615589e583ec1ce92b016aff"
+    "833dcc97fc03000f84bb0400008b442404a38097fc03890d8497fc03609c8b358097fc038b068b560439c20f829504000029c2f7c20f0000000f8587040000c1ea0483fa400f877b040000e8852885ff8b5830891d8897fc03c705bc97fc0300000000a18497fc038b008b0dd497fc033d30111002750df7c1010000007544e9420400003d88101002750df7c1020000007530e92e0400003dc0101002750df7c104000000751ce91a0400003df81010020f850f040000f7c1080000000f84030400008b832ca5e40050ffb328a5e40089d9e84e8f85ff85c00f84e7030000a38c97fc03f780b4000000000000800f84d20300008b9028030000c1ea0983e27f85d20f84be03000089159097fc038d059497fc0350e8274b8eff83c404c7059897fc030c0000008d059897fc03506a0089d9e869df85ffc705b097fc030000803f833d9897fc0304730aa1bceb4f02a3b097fc03c705c097fc0300000000a1c097fc033b059097fc030f8343030000833dbc97fc031f0f83360300006bc00803058c97fc0305f80000008b088b500485d20f8410030000890d9c97fc038915a097fc038915a097fc038b358097fc038b368b1d8097fc038b5b0439de731da19c97fc03663906750ea1a097fc033946040f84d102000083c610ebdfc705a497fc0300000000c705a897fc0300000000c705f897fc0300000000c705fc97fc0300000000c7050098fc0300000000c7050498fc0300000000c705c497fc0300000000a1c497fc033d282300000f835201000069c04c02000003058897fc03054c156f00a3c897fc03f74004000000400f84240100000fb7480451e88bb08dff83c40485c00f850f010000a1c897fc030fb6480a83f9080f82fd00000083f90c0f87f40000008b5008a19497fc0389c181e1ffff000089d381e3ffff00006639d977240f82d100000089c1c1e91089d3c1eb1038d977100f82bd00000038fd77060f82b3000000a1c897fc038b4008a3b897fc038d05b897fc03508d0d9497fc0351e8f5c116ff83c4083d6d0100000f83850000008d059c97fc03508b0dc897fc03e8d03d2dff84c0746f8d059c97fc03508b0dc897fc03e8e53c2dff85c07459a30898fc038b480c89ca83e27f3b15d897fc03724489cac1ea0783e27f0115a497fc030fb650080115f897fc030fb650090115fc97fc0389cac1ea1283e20101150498fc0389cac1ea1383e20301150098fc03ff05a897fc03ff05c497fc03e99efeffffa1a897fc033b05d097fc030f8213010000f30f2a05a497fc03f30f2a0da897fc03f30f5ec1f30f5805b497fc03f30f2cd8a1f897fc030faf05dc97fc038b0dfc97fc030faf0de097fc0301c889c7a1a897fc0331d2b905000000f7f10faf05e497fc0301c7a10098fc030faf05e897fc0329c7a10498fc030faf05ec97fc0329c789f899b90a000000f7f98b0df097fc0339c87e0289c8f7d939c87d0289c801c385db790231db3b1df497fc037e068b1df497fc03f30f2ac3f30f5905b097fc03f30f5805b497fc03f30f2cc0a3ac97fc038b358097fc038b46043b460872198b0e29c8c1f804405089f1e880d632008b358097fc038b46048b0d9c97fc0389088b15a097fc038950048b15ac97fc03895008c7400cffffffff83460410ff05bc97fc03ff05c097fc03e9acfcffff833dbc97fc0300740bff358097fc03e8acd469ff9d615589e583ec1ce9b5ff69ff"
 )
 
 
@@ -420,6 +528,26 @@ def _labels():
         "C_REC": CAVE + OFF_REC,
         "C_ENABLED": CAVE + OFF_ENABLED,
         "C_MIN": CAVE + OFF_MIN,
+        "C_FLAGS": CAVE + OFF_FLAGS,
+        "C_MIN_MINUTES": CAVE + OFF_MIN_MINUTES,
+        "C_GOAL_BONUS": CAVE + OFF_GOAL_BONUS,
+        "C_ASSIST_BONUS": CAVE + OFF_ASSIST_BONUS,
+        "C_APP_BONUS": CAVE + OFF_APP_BONUS,
+        "C_YELLOW_PEN": CAVE + OFF_YELLOW_PEN,
+        "C_RED_PEN": CAVE + OFF_RED_PEN,
+        "C_MAX_BONUS": CAVE + OFF_MAX_BONUS,
+        "C_MAX_SCORE": CAVE + OFF_MAX_SCORE,
+        "C_GOALS": CAVE + OFF_GOALS,
+        "C_ASSISTS": CAVE + OFF_ASSISTS,
+        "C_YELLOWS": CAVE + OFF_YELLOWS,
+        "C_REDS": CAVE + OFF_REDS,
+        "C_SLOT_TMP": CAVE + OFF_SLOT_TMP,
+        "FLAG_WORLD": FLAG_WORLD,
+        "FLAG_UEFA": FLAG_UEFA,
+        "FLAG_CONMEBOL": FLAG_CONMEBOL,
+        "FLAG_AFC": FLAG_AFC,
+        "SLOT_GOALS": SLOT_GOALS,
+        "SLOT_ASSISTS": SLOT_ASSISTS,
         "FCN_MODE": FCN_MODE,
         "FCN_RESOLVE": FCN_RESOLVE,
         "FCN_TODAY": FCN_TODAY,
@@ -480,15 +608,26 @@ def assemble():
 
 
 def config_image(cfg=None):
-    """The 0x58-byte data block: scratch dwords the cave fills in, then the settings."""
+    """The 0x90-byte data block: scratch dwords the cave fills in, then the settings."""
     cfg = DEFAULTS if cfg is None else tuple(cfg)
     if len(cfg) != len(SETTINGS):
         raise SystemExit("config needs %d values" % len(SETTINGS))
     block = bytearray(DATA_SIZE)
     struct.pack_into("<f", block, OFF_HALF, 0.5)
-    awards, min_matches = cfg
+    (awards, min_matches, flags, min_minutes,
+     goal_bonus, assist_bonus, app_bonus,
+     yellow_pen, red_pen, max_bonus, max_score) = cfg
     struct.pack_into("<I", block, OFF_ENABLED, 1 if awards else 0)
     struct.pack_into("<I", block, OFF_MIN, int(min_matches))
+    struct.pack_into("<I", block, OFF_FLAGS, int(flags))
+    struct.pack_into("<I", block, OFF_MIN_MINUTES, int(min_minutes))
+    struct.pack_into("<I", block, OFF_GOAL_BONUS, int(goal_bonus))
+    struct.pack_into("<I", block, OFF_ASSIST_BONUS, int(assist_bonus))
+    struct.pack_into("<I", block, OFF_APP_BONUS, int(app_bonus))
+    struct.pack_into("<I", block, OFF_YELLOW_PEN, int(yellow_pen))
+    struct.pack_into("<I", block, OFF_RED_PEN, int(red_pen))
+    struct.pack_into("<I", block, OFF_MAX_BONUS, int(max_bonus))
+    struct.pack_into("<I", block, OFF_MAX_SCORE, int(max_score))
     return bytes(block)
 
 
@@ -502,9 +641,30 @@ def patched_site(site=SITE, site_bytes=SITE_BYTES):
     return b"\xe9" + struct.pack("<i", rel)
 
 
-def reference_score(rating_sum, count, factor=1.0):
+def _c_div(a, b):
+    # Match x86 idiv truncation toward zero.
+    return int(a / b)
+
+
+def reference_score(rating_sum, count, factor=1.0,
+                    goals=0, assists=0, yellows=0, reds=0,
+                    goal_bonus=0, assist_bonus=0, app_bonus=0,
+                    yellow_pen=0, red_pen=0, max_bonus=12, max_score=110):
     """The cave's score for one candidate, in Python (the test compares against it)."""
     ratio = int(rating_sum / count + 0.5)
+    raw = (goals * goal_bonus + assists * assist_bonus
+           + (count // 5) * app_bonus
+           - yellows * yellow_pen - reds * red_pen)
+    bonus = _c_div(raw, 10)
+    if bonus > max_bonus:
+        bonus = max_bonus
+    elif bonus < -max_bonus:
+        bonus = -max_bonus
+    ratio += bonus
+    if ratio < 0:
+        ratio = 0
+    elif ratio > max_score:
+        ratio = max_score
     return int(ratio * factor + 0.5)
 
 

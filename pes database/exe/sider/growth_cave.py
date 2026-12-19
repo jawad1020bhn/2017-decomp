@@ -258,6 +258,53 @@ MARGIN = ((15, 25), (18, 19), (21, 12), (24, 5), (27, 1))     # age 53+: 0
 DECLINE_START, DECLINE_TECH = 31, 0.25
 PLAYTIME_WEIGHT, PLAYTIME_FULL = 0.20, 20
 
+# ---- v9 runtime config block (32 bytes, right inside the season page before TBL) ----
+CFG = 0x02e8b770
+CFG_SIZE = 40                   # 8 dwords + 2 reserved zero dwords (ends cleanly at TBL 0x02e8b798)
+CFG_FLAGS = CFG + 0x00          # u32 feature bitmask
+CFG_GROWTH_PCT = CFG + 0x04     # u32 growth threshold scale % (default 100)
+CFG_DEC_SHIFT = CFG + 0x08      # i32 shift applied to all 5 decline start ages
+CFG_DEC_RATE = CFG + 0x0c       # u32 % chance (0..100) per active decline trigger
+CFG_CEIL_BONUS = CFG + 0x10     # i32 global ceiling adjustment (-10..+10)
+CFG_DERAIL_PEN = CFG + 0x14     # u32 ceiling penalty on youth derailment
+CFG_FLOOR = CFG + 0x18          # u32 attribute decline floor (default 45)
+CFG_EXTRA_AGE = CFG + 0x1c      # u32 steep every-year decline start age (+pos shift)
+
+FLAG_PROG_DECLINE = 0x01        # staggered multi-family decline (age >= start)
+FLAG_STICKY_DERAIL = 0x02       # youth derailment persists past age 20
+FLAG_SMOOTH_HEAD = 0x04         # taper headroom relative to (top - value)
+FLAG_CONSOL_TRAJ = 0x08         # post-breakout consolidation hits trajectory q
+FLAG_STAR_PROTECT = 0x10        # protect already-elite (>=88) players from hard stall
+FLAG_AGE_FOCUS = 0x20           # ages 28..33 keep cognitive/passing growth alive
+DEFAULT_FLAGS = 0x3F
+COG_MASK = 0x000006d3           # bits (sel-0x0e): atk,def,bctrl,lowp,loftp,bwin,pk
+
+DEFAULT_CFG = dict(
+    flags=DEFAULT_FLAGS,
+    growth_pct=100,
+    decline_shift=0,
+    decline_rate=100,
+    ceil_bonus=0,
+    derail_pen=3,
+    floor=45,
+    extra_age=34,
+)
+
+
+def cfg_image(flags=DEFAULT_FLAGS, growth_pct=100, decline_shift=0, decline_rate=100,
+              ceil_bonus=0, derail_pen=3, floor=45, extra_age=34):
+    """40-byte little-endian image for CAVE_CFG (8 active dwords + 2 reserved)."""
+    return struct.pack('<IIiIiIIIII', flags, growth_pct, decline_shift, decline_rate,
+                       ceil_bonus, derail_pen, floor, extra_age, 0, 0)
+
+
+def _cfg_norm(cfg):
+    out = dict(DEFAULT_CFG)
+    if cfg:
+        out.update(cfg)
+    return out
+
+
 # ---------------- the same arithmetic in Python ----------------
 def _banded(bands, age):
     for start, value in reversed(bands):
@@ -266,9 +313,10 @@ def _banded(bands, age):
     return bands[0][1]
 
 
-def mult(age):
+def mult(age, rate_scale=None):
     """The age-curve multiplier hook A applies, in quarter steps."""
-    return round(_banded(AGE_MULT_A, age) * RATE_SCALE * 4) / 4
+    rs = RATE_SCALE if rate_scale is None else rate_scale
+    return round(_banded(AGE_MULT_A, age) * rs * 4) / 4
 
 
 def margin(age):
@@ -281,26 +329,31 @@ def scale(age, rating):
     m = margin(age)
     if m == 0:
         return 0.0
-    head = 99 - rating + (4 if rating >= 75 and age <= 21 else 0)
-    return min(1.0, head / m)
+    room = 99 - rating + (4 if rating >= 75 and age <= 21 else 0)
+    return min(1.0, room / m)
 
 
-def playtime(count):
+def playtime(count, weight=None):
     """The playtime factor of a player with a growth record (count appearances)."""
-    return PLAYTIME_WEIGHT + (1 - PLAYTIME_WEIGHT) * min(1.0, max(0, count) / PLAYTIME_FULL)
+    w = PLAYTIME_WEIGHT if weight is None else weight
+    return w + (1 - w) * min(1.0, max(0, count) / PLAYTIME_FULL)
 
 
-def award_exp(exp, age, rating, count=PLAYTIME_FULL, kind=0):
+def award_exp(exp, age, rating, count=PLAYTIME_FULL, kind=0,
+              rate_scale=None, playtime_weight=None):
     """What hook A leaves in a positive exp argument.  Kind 2 is a training award the
     game already scales by minutes played: no playtime factor, or they count twice."""
-    return exp * mult(age) * scale(age, rating) * (1.0 if kind == 2 else playtime(count))
+    return (exp * mult(age, rate_scale=rate_scale) * scale(age, rating)
+            * (1.0 if kind == 2 else playtime(count, weight=playtime_weight)))
 
 
-def decline_exp(exp, age, field):
-    """Negative exp: the physical fields decline in full from DECLINE_START on."""
-    if age >= DECLINE_START and field in PHYSICAL:
+def decline_exp(exp, age, field, decline_start=None, decline_tech=None):
+    """Negative exp: the physical fields decline in full from decline_start on."""
+    ds = DECLINE_START if decline_start is None else decline_start
+    dt = DECLINE_TECH if decline_tech is None else decline_tech
+    if age >= ds and field in PHYSICAL:
         return exp
-    return exp * DECLINE_TECH
+    return exp * dt
 
 
 # ---- the hash chain: one 32-bit word does three jobs -----------------------
@@ -330,9 +383,15 @@ def intake_band(pid):
     return INBAND[(hashb(pid, 0) >> 3) & 7]
 
 
-def ceiling(pid):
+def ceiling(pid, cfg=None):
     """HEAD: the personal ceiling of an ability, in OVR points."""
-    return CEIL[arch(pid)][intake_band(pid)]
+    c = _cfg_norm(cfg)
+    top = CEIL[arch(pid)][intake_band(pid)] + c['ceil_bonus']
+    if top < 45:
+        top = 45
+    if top > 99:
+        top = 99
+    return top
 
 
 def talent(pid):
@@ -345,11 +404,12 @@ def phase(a, age):
     return PHASE[a][age - 15] if 15 <= age <= 32 else 0
 
 
-def trajectory(pid, age):
+def trajectory(pid, age, cfg=None):
     """TRAJ: eighths of a season, and the consolidation after a breakout season."""
+    c = _cfg_norm(cfg)
     q = TRAJ[form(pid, age) >> 5]
-    if q and hashb(pid, age - 1) >= CONSOLIDATE:
-        q = q * 3 >> 2
+    if (c['flags'] & FLAG_CONSOL_TRAJ) and q and hashb(pid, age - 1) >= CONSOLIDATE:
+        q = (q * 3) >> 2
     return q
 
 
@@ -358,24 +418,49 @@ def play(pid, age):
     return PLAYT[hashb(pid, age) >> 5]
 
 
-def derailed(pid, age):
-    """TRAJ: two bad draws in a row before DERAIL_AGE cost the career three OVR points.
-    (The draws, not the smoothed form: a derailment is an event, not a slow burn.)"""
+def derailed(pid, age, cfg=None):
+    """TRAJ: two bad draws in a row before DERAIL_AGE derail the career.
+    With FLAG_STICKY_DERAIL (v9), the penalty persists past age 20."""
+    c = _cfg_norm(cfg)
+    if c['flags'] & FLAG_STICKY_DERAIL:
+        end_age = min(age, DERAIL_AGE)
+        for a in range(17, end_age + 1):
+            if hashb(pid, a - 1) < FORM_LO and hashb(pid, a - 2) < FORM_LO:
+                return True
+        return False
     return (age <= DERAIL_AGE and hashb(pid, age - 1) < FORM_LO
             and hashb(pid, age - 2) < FORM_LO)
 
 
-def head(pid, value, age):
+def head(pid, value, age, cfg=None):
     """HEAD: eighths of the season this ability may still use, now at `value`."""
-    top = ceiling(pid) - (DERAIL_CEIL if derailed(pid, age) else 0)
+    c = _cfg_norm(cfg)
+    flags = c['flags']
+    is_der = derailed(pid, age, c)
+    top = ceiling(pid, c) - (c['derail_pen'] if is_der else 0)
+    if (flags & FLAG_STAR_PROTECT) and value >= 88:
+        star_top = min(99, value + 2)
+        if star_top > top:
+            top = star_top
     if value >= top:
         return 0
     hb = hashb(pid, age)
-    if value >= 89 and hb < GATE89:
-        return 0
-    if value >= 86 and hb < GATE86:
-        return 0
-    return min(8, ((99 - value) * talent(pid)) >> 4)
+    if not ((flags & FLAG_STAR_PROTECT) and value >= 88):
+        if value >= 89 and hb < GATE89:
+            return 0
+        if value >= 86 and hb < GATE86:
+            return 0
+    tal = talent(pid)
+    if is_der and tal > 0:
+        tal -= 1
+    if not (flags & FLAG_CONSOL_TRAJ) and hashb(pid, age - 1) >= CONSOLIDATE:
+        tal = (tal * 3) >> 2
+    if flags & FLAG_SMOOTH_HEAD:
+        gap = top - value
+        if gap >= 8:
+            return min(8, tal)
+        return min(8, (gap * tal + 3) >> 3)
+    return min(8, ((99 - value) * tal) >> 4)
 
 
 def six(pos):
@@ -384,42 +469,79 @@ def six(pos):
 
 
 def pre(pid, age):
-    """PRE: how far the season reaches into those twelve (6 at best, 2 at worst)."""
+    """PRE: how far the season reaches into those twelve (12 at best, 6 at worst)."""
     return PRE[hashb(pid, age) >> 5]
 
 
-def season_points(pid, age, values, pos):
+def _is_cog(sel):
+    return 0x0e <= sel <= 0x25 and bool((COG_MASK >> (sel - 0x0e)) & 1)
+
+
+def season_points(pid, age, values, pos, cfg=None):
     """The whole season for one player: which of the position's attributes gain a point,
     and the step (1 or 2).  `values` is a dict selector -> value."""
+    c = _cfg_norm(cfg)
+    flags = c['flags']
     out = []
-    p = phase(arch(pid), age)
-    if p == 0:
+    if age < 15 or age >= 60:
         return out
-    q = trajectory(pid, age) * play(pid, age)
+    base_p = phase(arch(pid), age)
+    vet_focus = bool((flags & FLAG_AGE_FOCUS) and 28 <= age <= 33)
+    if base_p == 0 and not vet_focus:
+        return out
+    q = trajectory(pid, age, c) * play(pid, age)
     if q == 0:
         return out
     hb = hashb(pid, age)
+    gpct = c['growth_pct']
     for k, sel in enumerate(six(pos)[:pre(pid, age)]):
-        head_q = head(pid, values.get(sel, 0), age)
+        p = base_p
+        if vet_focus and _is_cog(sel) and p < 3:
+            p = 3
+        if p == 0:
+            continue
+        head_q = head(pid, values.get(sel, 0), age, c)
         if head_q == 0:
             continue
-        # no clamp at 255: x above it means every draw passes (that is how a top
-        # archetype's peak seasons read), and min() there cost the elite band 3 points
         x = (p * q * head_q) >> 1
+        if gpct != 100:
+            x = (x * gpct) // 100
         r = (hb + 0x25 * k) & 0xff
         if r < x:
             out.append((sel, 2 if r < x >> 1 else 1))
     return out
 
 
-def decline_sel(pid, age, pos):
-    """DECLINE: the family attribute that loses a point this season, or None.  One point
-    a season per family from its start age, walking the family so it falls together."""
+def decline_sels(pid, age, pos, cfg=None):
+    """DECLINE (v9): list of family attribute selectors losing 1 point this season."""
+    c = _cfg_norm(cfg)
+    flags = c['flags']
     shift = POS_SHIFT[pos][1] if pos < 13 else 0
-    for name, sels, start in FAMILIES:
-        if age == start + shift:
-            return sels[(age >> 1) % len(sels)]
-    return None
+    hb = hashb(pid, age)
+    rate = c['decline_rate']
+    out = []
+    for fi, (name, sels, start) in enumerate(FAMILIES):
+        if flags & FLAG_PROG_DECLINE:
+            if rate == 0:
+                continue
+            eff_start = start + shift + c['decline_shift']
+            if age < eff_start:
+                continue
+            if age < c['extra_age'] + shift and ((age - eff_start) & 1) != 0:
+                continue
+            if rate < 100 and ((hb + fi * 0x37) % 100) >= rate:
+                continue
+            out.append(sels[(age >> 1) % len(sels)])
+        else:
+            if age == start + shift:
+                out.append(sels[(age >> 1) % len(sels)])
+    return out
+
+
+def decline_sel(pid, age, pos, cfg=None):
+    """Backwards-compatible single-selector helper (returns first trigger or None)."""
+    xs = decline_sels(pid, age, pos, cfg)
+    return xs[0] if xs else None
 
 
 def ci(sel):
@@ -453,7 +575,7 @@ WALK, TBL, TBL_SIZE = 0x02e8b198, 0x02e8b798, 0x200
 WALK_SIZE = 0x600                                 # the code (the tables follow it)
 HB = WALK                                         # hashb, the walk's first block
 WALK_CODE = 0x02e8b1d0                            # the walk itself, behind HB
-F_W12 = TBL + 0x1e8                               # form weights, age .. age-2
+F_W12 = TBL + 0x1f4                               # form weights (clear of T_POSH 0x1e4..0x1f3!)
 T_PHASE, T_SIX, T_TRAJ = TBL, TBL + 0x48, TBL + 0x108
 T_PLAYT, T_PRE, T_HEADT, T_CEILT = TBL + 0x111, TBL + 0x119, TBL + 0x121, TBL + 0x131
 T_MINUS3, T_FLOOR, T_DECL, T_DECI = TBL + 0x141, TBL + 0x142, TBL + 0x150, TBL + 0x1a0
@@ -464,12 +586,14 @@ T_REC = TBL + 0x1f0
 
 # the bytes each code block may take; build() stops when one outgrows its gap
 ROOM = {'curve': 84, 'B1': 137, 'focus': 98, 'B2': FOCUS - B2,
-        'HB': WALK_CODE - HB, 'walk': WALK_SIZE - (WALK_CODE - HB)}
+        'HB': WALK_CODE - HB, 'walk': CFG - WALK_CODE}
 
 
-def tables():
+def tables(rate_scale=None, decline_tech=None, playtime_weight=None):
     """(DATA image, SEASON image): the tables of hook A and of the season walk."""
-    multq = [round(mult(age) * 4) for age in range(15, 54)]
+    pw = PLAYTIME_WEIGHT if playtime_weight is None else playtime_weight
+    dt = DECLINE_TECH if decline_tech is None else decline_tech
+    multq = [round(mult(age, rate_scale=rate_scale) * 4) for age in range(15, 54)]
     marg = [margin(age) for age in range(15, 54)]
     phys_sel = {SEL[p] for p in PHYSICAL}
     phys = [1 if f in phys_sel else 0 for f in range(0x27)]
@@ -479,8 +603,8 @@ def tables():
          bytes(phys) + b'\x00' * (40 - len(phys)) +            # PHYS (40 bytes: 0x27 + 1 pad)
          bytes(POSTBL2) +                                      # POSTBL2 (16 bytes)
          bytes(POSTBL) +                                       # POSTBL (16 bytes)
-         f(0.25) + f(float(PLAYTIME_FULL)) + f(1 - PLAYTIME_WEIGHT) +
-         f(PLAYTIME_WEIGHT) + f(DECLINE_TECH))                 # F_INV4 F_FULL F_INV1PW F_PW F_DTECH
+         f(0.25) + f(float(PLAYTIME_FULL)) + f(1 - pw) +
+         f(pw) + f(dt))                                        # F_INV4 F_FULL F_INV1PW F_PW F_DTECH
     assert len(a) == 236, len(a)
     t = bytearray(TBL_SIZE)
 
@@ -503,10 +627,8 @@ def tables():
     for fi, (name, sels, start) in enumerate(FAMILIES):
         o = T_DECL - TBL + 8 * fi
         t[o] = start + shift
-        t[o + 1] = 0                               # the position shift (DECL's second table)
-        t[o + 2] = fi                              # the family mask byte
-        t[o + 3] = len(sels)
-        t[o + 4:o + 8] = bytes(sels[:4])
+        t[o + 1] = len(sels)
+        t[o + 2:o + 2 + len(sels)] = bytes(sels[:5])
     for sel in range(0x0e, 0x25):
         t[T_DECI - TBL + sel - 0x0e] = ci(sel)
     t[T_ARCHN - TBL:T_ARCHN - TBL + 16] = bytes(ARCH_NIBBLES)
@@ -566,25 +688,25 @@ def _emit():
     """
     parts['HB'] = _asm(ks, hb_src, HB)
 
-    # ---- WALK: the season hook, in the .trace gap behind the day step fcn_0362752f.
-    #      In: esi = the player of the game's age walk (his age is already raised), the
-    #      game's registers live.  Out: every register as it was and the game's loop
-    #      resumed.  A player without a growth record gets two things a season: the points
-    #      on the position's attributes (BASE x TRAJ x PLAY x HEAD, the
-    #      arithmetic of growth_cave.season_points) and one point off each family from its
-    #      own age (growth_cave.decline_sel).
+    # ---- WALK (v9): the season hook in the .trace gap behind fcn_0362752f.
+    #      Reads runtime config at CFG (0x02e8b770, 32 bytes):
+    #        bit 0 (0x01): progressive staggered multi-family decline (age >= start)
+    #        bit 1 (0x02): sticky youth derailment (persists past age 20)
+    #        bit 2 (0x04): smooth ceiling headroom relative to (top - value)
+    #        bit 3 (0x08): consolidation multiplies trajectory q (matches twin)
+    #        bit 4 (0x10): protect already-elite (>=88) players from hard stall
+    #        bit 5 (0x20): ages 28..33 keep cognitive/passing growth alive
     walk_src = f"""
         cld
         pushad
         pushfd
         mov ebp, esp
-        sub esp, 0x48
+        sub esp, 0x50
         mov edi, esi
-        cmp dword ptr [edi + 0xa8], 0xffffffff          // a free agent does not grow
+        cmp dword ptr [edi + 0xa8], 0xffffffff
         je w_out
 
-        // a player with a growth record is hook A's (the tracked squad): the season
-        // walk only drives the players the game itself leaves alone
+        // tracked players (with growth records) belong to hook A
         mov eax, dword ptr [{MODE_OBJECT:#x}]
         mov eax, [eax + 0x30]
         lea eax, [eax + 0xd10140]
@@ -595,98 +717,155 @@ def _emit():
         test al, al
         jnz w_out
 
-        // the first hash byte: the archetype (bits 0-2) and the intake band (bits 3-5)
+        // cache flags
+        mov eax, dword ptr [{CFG_FLAGS:#x}]
+        mov [ebp - 0x44], eax
+
+        // hashb(pid, 0) -> archetype & intake band
         push dword ptr [edi + 0x2c]
         push 0
         call {HB:#x}
         add esp, 8
         movzx ecx, al
         movzx edx, al
-        and ecx, 15
+        and ecx, 0x0f
         shr edx, 3
         and edx, 7
         movzx edx, byte ptr [edx + {T_INBAND:#x}]
         mov byte ptr [ebp - 12], dl
-        movzx ecx, byte ptr [ecx + {T_ARCHN:#x}]        // 0 early 1 normal 2 late 3 limited
+        movzx ecx, byte ptr [ecx + {T_ARCHN:#x}]
         mov byte ptr [ebp - 11], cl
         movzx eax, byte ptr [edx + ecx * 4 + {T_HEADT:#x}]
         mov byte ptr [ebp - 10], al                     // talent
         movzx eax, byte ptr [edx + ecx * 4 + {T_CEILT:#x}]
-        mov [ebp - 8], eax                              // ceiling
+        add eax, dword ptr [{CFG_CEIL_BONUS:#x}]        // global ceiling bonus
+        cmp eax, 0x2d
+        jge w_c_lo
+        mov eax, 0x2d
+    w_c_lo:
+        cmp eax, 0x63
+        jle w_c_hi
+        mov eax, 0x63
+    w_c_hi:
+        mov [ebp - 8], eax                              // base ceiling (45..99)
 
-        // the age
+        // age (15..59)
         mov eax, [edi + 0x1c]
         shr eax, 7
         and eax, 0x3f
         mov [ebp - 4], eax
-        cmp eax, 15
+        cmp eax, 0x0f
         jb w_out
-        cmp eax, 60
+        cmp eax, 0x3c
         jae w_out
 
-        // this age's hash byte (the dither and both gates read it)
+        // hb = hashb(pid, age)
         push dword ptr [edi + 0x2c]
         push dword ptr [ebp - 4]
         call {HB:#x}
         add esp, 8
         mov [ebp - 44], al
 
-        // two bad draws in a row before 20 derail a career: talent -1, ceiling -3
+        // prev_hb = hashb(pid, age - 1)
+        mov eax, [ebp - 4]
+        dec eax
+        push dword ptr [edi + 0x2c]
+        push eax
+        call {HB:#x}
+        add esp, 8
+        mov [ebp - 0x4c], eax
+
+        // derailment check (sticky if FLAG_STICKY_DERAIL, else v8 age <= 20)
+        mov dword ptr [ebp - 0x48], 0
+        test dword ptr [ebp - 0x44], 0x02
+        jz w_der_v8
+        mov ebx, 0x11                                   // a = 17
+        mov esi, [ebp - 4]
+        cmp esi, 0x14
+        jle w_der_end
+        mov esi, 0x14                                   // min(age, DERAIL_AGE=20)
+    w_der_end:
+        cmp ebx, esi
+        jg w_der_done
+        lea eax, [ebx - 1]
+        push dword ptr [edi + 0x2c]
+        push eax
+        call {HB:#x}
+        add esp, 8
+        cmp al, 0x60                                    // FORM_LO = 96
+        jae w_der_next
+        lea eax, [ebx - 2]
+        push dword ptr [edi + 0x2c]
+        push eax
+        call {HB:#x}
+        add esp, 8
+        cmp al, 0x60
+        jb w_der_hit
+    w_der_next:
+        inc ebx
+        jmp w_der_end
+    w_der_v8:
+        cmp dword ptr [ebp - 4], 0x14
+        ja w_der_done
+        mov eax, [ebp - 0x4c]
+        cmp al, 0x60
+        jae w_der_done
+        mov eax, [ebp - 4]
+        sub eax, 2
+        push dword ptr [edi + 0x2c]
+        push eax
+        call {HB:#x}
+        add esp, 8
+        cmp al, 0x60
+        jae w_der_done
+    w_der_hit:
+        mov dword ptr [ebp - 0x48], 1
         movzx ecx, byte ptr [ebp - 10]
-        cmp dword ptr [ebp - 4], {DERAIL_AGE}
-        ja w_consol
-        mov eax, [ebp - 4]
-        dec eax
-        mov [ebp - 20], eax
-        push dword ptr [edi + 0x2c]
-        push eax
-        call {HB:#x}
-        add esp, 8
-        cmp al, {FORM_LO}
-        jae w_consol
-        dec dword ptr [ebp - 20]
-        push dword ptr [edi + 0x2c]
-        push dword ptr [ebp - 20]
-        call {HB:#x}
-        add esp, 8
-        cmp al, {FORM_LO}
-        jae w_consol
+        test ecx, ecx
+        jz w_der_pen
         dec ecx
+        mov byte ptr [ebp - 10], cl
+    w_der_pen:
         mov eax, [ebp - 8]
-        sub eax, {DERAIL_CEIL}
+        sub eax, dword ptr [{CFG_DERAIL_PEN:#x}]
         mov [ebp - 8], eax
-    w_consol:
-        // a breakout last season is followed by three quarters (consolidation)
-        mov [ebp - 20], ecx
-        mov eax, [ebp - 4]
-        dec eax
-        push dword ptr [edi + 0x2c]
-        push eax
-        call {HB:#x}
-        add esp, 8
-        mov ecx, [ebp - 20]
-        cmp al, {CONSOLIDATE}
-        jb w_talent
+    w_der_done:
+        // legacy consolidation on talent when FLAG_CONSOL_TRAJ is OFF
+        test dword ptr [ebp - 0x44], 0x08
+        jnz w_base
+        mov eax, [ebp - 0x4c]
+        cmp al, 0xe0                                    // CONSOLIDATE = 224
+        jb w_base
+        movzx ecx, byte ptr [ebp - 10]
         lea ecx, [ecx + ecx * 2]
         shr ecx, 2
-    w_talent:
         mov byte ptr [ebp - 10], cl
 
-        // BASE: the archetype's row of PHASE, the age's byte (a 16th of a point).
-        // A row is 18 bytes (ages 15..32), so an older player must not index it.
+    w_base:
+        // BASE: PHASE[arch][age - 15] (0 outside 15..32)
+        mov dword ptr [ebp - 16], 0
         mov eax, [ebp - 4]
-        sub eax, 15
-        cmp eax, 17
-        ja w_decline
+        sub eax, 0x0f
+        cmp eax, 0x11
+        ja w_check_vet
         movzx ecx, byte ptr [ebp - 11]
         lea ecx, [ecx + ecx * 8]
         lea ecx, [ecx * 2 + {T_PHASE:#x}]
         movzx ecx, byte ptr [eax + ecx]
         mov [ebp - 16], ecx
         test ecx, ecx
+        jnz w_traj
+    w_check_vet:
+        test dword ptr [ebp - 0x44], 0x20               // FLAG_AGE_FOCUS
         jz w_decline
+        mov eax, [ebp - 4]
+        cmp eax, 0x1c                                   // 28
+        jb w_decline
+        cmp eax, 0x21                                   // 33
+        ja w_decline
 
-        // TRAJ: (128 u2 + 77 u1 + 51 u0) >> 8 through the trajectory table
+    w_traj:
+        // TRAJ: (128*u2 + 77*u1 + 51*u0) >> 8 through TRAJ table
         mov dword ptr [ebp - 24], 0
         xor ecx, ecx
     w_form:
@@ -707,28 +886,35 @@ def _emit():
         jb w_form
         mov eax, [ebp - 24]
         shr eax, 8
-        cmp eax, 255
+        cmp eax, 0xff
         jbe w_f2
-        mov eax, 255
+        mov eax, 0xff
     w_f2:
         shr eax, 5
         movzx eax, byte ptr [eax + {T_TRAJ:#x}]
+        // v9 consolidation on trajectory q when FLAG_CONSOL_TRAJ is ON
+        test dword ptr [ebp - 0x44], 0x08
+        jz w_play
+        test eax, eax
+        jz w_decline
+        mov ecx, [ebp - 0x4c]
+        cmp cl, 0xe0                                    // CONSOLIDATE = 224
+        jb w_play
+        lea eax, [eax + eax * 2]
+        shr eax, 2
+    w_play:
         movzx edx, byte ptr [ebp - 44]
         shr edx, 5
         movzx edx, byte ptr [edx + {T_PLAYT:#x}]
         imul eax, edx
-        mov [ebp - 28], eax                             // q, eighths x eighths
+        mov [ebp - 28], eax                             // q
         test eax, eax
         jz w_decline
 
-        // the position's twelve attributes, and how far this season reaches
+        // position's twelve attributes
         mov ecx, [edi + 4]
-        shr ecx, 28
-        and ecx, 15
-        cmp ecx, 16
-        jb w_pos
-        xor ecx, ecx
-    w_pos:
+        shr ecx, 0x1c
+        and ecx, 0x0f
         lea ecx, [ecx + ecx * 2]
         shl ecx, 2
         add ecx, {T_SIX:#x}
@@ -744,47 +930,121 @@ def _emit():
         jae w_decline
         mov eax, [ebp - 32]
         movzx esi, byte ptr [eax + edx]
-        mov [ebp - 48], esi                             // the selector
+        mov [ebp - 48], esi                             // sel
+
+        // effective p (with FLAG_AGE_FOCUS cognitive floor of 3 for ages 28..33)
+        mov ecx, [ebp - 16]
+        test dword ptr [ebp - 0x44], 0x20
+        jz w_chk_p
+        mov eax, [ebp - 4]
+        cmp eax, 0x1c
+        jb w_chk_p
+        cmp eax, 0x21
+        ja w_chk_p
+        mov eax, esi
+        sub eax, 0x0e
+        cmp eax, 0x17
+        ja w_chk_p
+        mov ebx, 0x{COG_MASK:08x}
+        bt ebx, eax
+        jnc w_chk_p
+        cmp ecx, 3
+        jae w_chk_p
+        mov ecx, 3
+    w_chk_p:
+        test ecx, ecx
+        jz w_next
+        mov [ebp - 20], ecx                             // effective p for this attr
+
         lea eax, [ebp - 52]
         push eax
         push esi
         mov ecx, edi
         call {GETTER:#x}
-        mov esi, [ebp - 52]                             // its value
-        cmp esi, [ebp - 8]
-        jae w_next                                      // at the personal ceiling
-        movzx ecx, byte ptr [ebp - 10]
-        mov edx, 99
+        mov esi, [ebp - 52]                             // value
+
+        // effective ceiling (with FLAG_STAR_PROTECT for already-elite >= 88)
+        mov ebx, [ebp - 8]
+        test dword ptr [ebp - 0x44], 0x10
+        jz w_chk_top
+        cmp esi, 0x58                                   // 88
+        jb w_chk_top
+        lea eax, [esi + 2]
+        cmp eax, 0x63
+        jle w_st1
+        mov eax, 0x63
+    w_st1:
+        cmp eax, ebx
+        jle w_chk_top
+        mov ebx, eax
+    w_chk_top:
+        cmp esi, ebx
+        jae w_next
+
+        // scarcity gates (skipped for already-elite >= 88 if FLAG_STAR_PROTECT)
+        test dword ptr [ebp - 0x44], 0x10
+        jz w_gates
+        cmp esi, 0x58
+        jae w_head
+    w_gates:
+        movzx ecx, byte ptr [ebp - 44]
+        cmp esi, 0x59                                   // 89
+        jb w_gate86
+        cmp ecx, 0xd2                                   // GATE89 = 210
+        jb w_next
+    w_gate86:
+        cmp esi, 0x56                                   // 86
+        jb w_head
+        cmp ecx, 0x80                                   // GATE86 = 128
+        jb w_next
+
+    w_head:
+        movzx ecx, byte ptr [ebp - 10]                  // talent
+        test dword ptr [ebp - 0x44], 0x04               // FLAG_SMOOTH_HEAD
+        jz w_head_v8
+        mov edx, ebx
+        sub edx, esi                                    // gap = top - value (>= 1)
+        cmp edx, 8
+        jae w_head_full
+        imul edx, ecx
+        add edx, 3
+        shr edx, 3
+        jmp w_head_cap
+    w_head_full:
+        mov edx, ecx
+        jmp w_head_cap
+    w_head_v8:
+        mov edx, 0x63
         sub edx, esi
         imul edx, ecx
         shr edx, 4
+    w_head_cap:
         cmp edx, 8
         jbe w_head2
         mov edx, 8
     w_head2:
         mov [ebp - 56], edx
-        movzx ecx, byte ptr [ebp - 44]
-        cmp esi, 89
-        jb w_gate86
-        cmp ecx, {GATE89}
-        jb w_next
-    w_gate86:
-        cmp esi, 86
-        jb w_count
-        cmp ecx, {GATE86}
-        jb w_next
-    w_count:
-        mov ecx, [ebp - 16]
-        imul ecx, [ebp - 28]
-        imul ecx, [ebp - 56]
+
+        mov ecx, [ebp - 20]                             // effective p
+        imul ecx, [ebp - 28]                            // q
+        imul ecx, [ebp - 56]                            // head_q
         shr ecx, 1
-        mov [ebp - 60], ecx                             // the threshold (no 255 cap)
+        mov eax, dword ptr [{CFG_GROWTH_PCT:#x}]
+        cmp eax, 0x64                                   // 100
+        je w_cnt_ok
+        imul eax, ecx
+        xor edx, edx
+        mov ecx, 0x64
+        div ecx
+        mov ecx, eax
+    w_cnt_ok:
+        mov [ebp - 60], ecx                             // x
         movzx eax, byte ptr [ebp - 44]
         mov edx, [ebp - 40]
         imul edx, 0x25
         add eax, edx
         and eax, 0xff
-        mov [ebp - 64], eax                             // this attribute's draw
+        mov [ebp - 64], eax                             // r
         cmp eax, [ebp - 60]
         jae w_next
         mov ecx, [ebp - 60]
@@ -792,12 +1052,12 @@ def _emit():
         mov edx, 1
         cmp eax, ecx
         jae w_step1
-        mov edx, 2                                      // a strong draw: two points
+        mov edx, 2
     w_step1:
         add edx, esi
-        cmp edx, 99
+        cmp edx, 0x63
         jbe w_set
-        mov edx, 99
+        mov edx, 0x63
     w_set:
         push edx
         push dword ptr [ebp - 48]
@@ -807,21 +1067,58 @@ def _emit():
         inc dword ptr [ebp - 40]
         jmp w_attr
 
-        // DECLINE: from each family's own age (shifted by the position) one point off it,
-        // walking the family's attributes so they fall together
+        // DECLINE (v9): staggered multi-family progressive decline + late-career cliff
     w_decline:
         mov ecx, [edi + 4]
-        shr ecx, 28
-        and ecx, 15
+        shr ecx, 0x1c
+        and ecx, 0x0f
         movsx ebx, byte ptr [ecx + {T_POSH:#x}]
         xor esi, esi
     w_fam:
         lea eax, [esi * 8 + {T_DECL:#x}]
         movzx ecx, byte ptr [eax]
+        add ecx, ebx                                    // start + pos_shift
+        test dword ptr [ebp - 0x44], 0x01               // FLAG_PROG_DECLINE
+        jz w_dec_v8
+        mov edx, dword ptr [{CFG_DEC_RATE:#x}]
+        test edx, edx
+        jz w_fnext
+        add ecx, dword ptr [{CFG_DEC_SHIFT:#x}]         // eff_start
+        mov edx, [ebp - 4]
+        cmp edx, ecx
+        jl w_fnext
+        // every other year before (EXTRA_AGE + pos_shift)
+        push ecx
+        mov ecx, dword ptr [{CFG_EXTRA_AGE:#x}]
         add ecx, ebx
+        cmp edx, ecx
+        pop ecx
+        jge w_dec_rate
+        sub edx, ecx
+        test edx, 1
+        jnz w_fnext
+    w_dec_rate:
+        mov ecx, dword ptr [{CFG_DEC_RATE:#x}]
+        cmp ecx, 0x64                                   // 100
+        jae w_dec_go
+        push eax
+        movzx eax, byte ptr [ebp - 44]
+        imul edx, esi, 0x37
+        add eax, edx
+        xor edx, edx
+        push ecx
+        mov ecx, 0x64
+        div ecx
+        pop ecx
+        pop eax
+        cmp edx, ecx
+        jae w_fnext
+        jmp w_dec_go
+    w_dec_v8:
         cmp ecx, [ebp - 4]
         jne w_fnext
-        movzx ecx, byte ptr [eax + 3]
+    w_dec_go:
+        movzx ecx, byte ptr [eax + 1]
         test ecx, ecx
         jz w_fnext
         mov [ebp - 32], eax
@@ -830,7 +1127,7 @@ def _emit():
         xor edx, edx
         div ecx
         mov ecx, [ebp - 32]
-        movzx edx, byte ptr [ecx + edx + 4]
+        movzx edx, byte ptr [ecx + edx + 2]
         mov [ebp - 48], edx
         lea eax, [ebp - 52]
         push eax
@@ -838,7 +1135,7 @@ def _emit():
         mov ecx, edi
         call {GETTER:#x}
         mov ecx, [ebp - 52]
-        cmp ecx, {DECLINE_FLOOR}
+        cmp ecx, dword ptr [{CFG_FLOOR:#x}]
         jbe w_fnext
         dec ecx
         push ecx
@@ -1102,31 +1399,46 @@ CODE_PARTS = {           # name -> (address, hex chunks); growth_cave.py build v
     ),
     "walk": (
         0x02e8b1d0,
-        "fc609c89e583ec4889f783bfa8000000ff0f84f5020000a1e00365028b40308d",
-        "804001d10089c1ff7730ff772ce8b3022b0084c00f85d2020000ff772c6a00e8",
-        "84ffffff83c4080fb6c80fb6d083e10fc1ea0383e2070fb6926cb9e8028855f4",
-        "0fb6895cb9e802884df50fb6848ab9b8e8028845f60fb6848ac9b8e8028945f8",
-        "8b471cc1e80783e03f8945fc83f80f0f827702000083f83c0f836e020000ff77",
-        "2cff75fce81fffffff83c4088845d40fb64df6837dfc1477368b45fc488945ec",
-        "ff772c50e8fffeffff83c4083c60731fff4decff772cff75ece8eafeffff83c4",
-        "083c60730a498b45f883e8038945f8894dec8b45fc48ff772c50e8c9feffff83",
-        "c4088b4dec3ce072068d0c49c1e902884df68b45fc83e80f83f8110f87830100",
-        "000fb64df58d0cc98d0c4d98b7e8020fb60c08894df085c90f8466010000c745",
-        "e80000000031c98b45fc29c851ff772c50e872feffff83c408590fb6c00fb691",
-        "80b9e8020fafc20145e84183f90372d78b45e8c1e8083dff0000007605b8ff00",
-        "0000c1e8050fb680a0b8e8020fb655d4c1ea050fb692a9b8e8020fafc28945e4",
-        "85c00f84fc0000008b4f04c1e91c83e10f83f910720231c98d0c49c1e10281c1",
-        "e0b7e802894de00fb655d4c1ea050fb692b1b8e8028955dcc745d8000000008b",
-        "55d83b55dc0f83b90000008b45e00fb634108975d08d45cc505689f9e8dfc499",
-        "008b75cc3b75f80f838f0000000fb64df6ba6300000029f20fafd1c1ea0483fa",
-        "087605ba080000008955c80fb64dd483fe59720881f9d2000000726083fe5672",
-        "0881f98000000072538b4df00faf4de40faf4dc8d1e9894dc40fb645d48b55d8",
-        "6bd22501d025ff0000008945c03b45c4732a8b4dc4d1e9ba0100000039c87305",
-        "ba0200000001f283fa637605ba6300000052ff75d089f9e844cd9900ff45d8e9",
-        "3bffffff8b4f04c1e91c83e10f0fbe997cb9e80231f68d04f5e8b8e8020fb608",
-        "01d93b4dfc753f0fb6480385c974378945e08b45fcd1e831d2f7f18b4de00fb6",
-        "5411048955d08d45cc505289f9e8eec399008b4dcc83f92d760c4951ff75d089",
-        "f9e8dacc99004683fe0572aa89ec9d618b1518e54f02e955827900",
+        "fc609c89e583ec5089f783bfa8000000ff0f84d0040000a1e00365028b40308d",
+        "804001d10089c1ff7730ff772ce8b3022b0084c00f85ad040000a170b7e80289",
+        "45bcff772c6a00e87cffffff83c4080fb6c80fb6d083e10fc1ea0383e2070fb6",
+        "926cb9e8028855f40fb6895cb9e802884df50fb6848ab9b8e8028845f60fb684",
+        "8ac9b8e802030580b7e80283f82d7d05b82d00000083f8637e05b86300000089",
+        "45f88b471cc1e80783e03f8945fc83f80f0f823004000083f83c0f8327040000",
+        "ff772cff75fce8fdfeffff83c4088845d48b45fc48ff772c50e8eafeffff83c4",
+        "088945b4c745b800000000f745bc02000000743fbb110000008b75fc83fe147e",
+        "05be1400000039f37f6b8d43ffff772c50e8b2feffff83c4083c6073138d43fe",
+        "ff772c50e89ffeffff83c4083c60722643ebd3837dfc14773c8b45b43c607335",
+        "8b45fc83e802ff772c50e879feffff83c4083c60731fc745b8010000000fb64d",
+        "f685c9740449884df68b45f82b0584b7e8028945f8f745bc0800000075148b45",
+        "b43ce0720d0fb64df68d0c49c1e902884df6c745f0000000008b45fc83e80f83",
+        "f81177190fb64df58d0cc98d0c4d98b7e8020fb60c08894df085c97522f745bc",
+        "200000000f84470200008b45fc83f81c0f823b02000083f8210f8732020000c7",
+        "45e80000000031c98b45fc29c851ff772c50e8d1fdffff83c408590fb6c00fb6",
+        "918cb9e8020fafc20145e84183f90372d78b45e8c1e8083dff0000007605b8ff",
+        "000000c1e8050fb680a0b8e802f745bc08000000741685c00f84d30100008b4d",
+        "b480f9e072068d0440c1e8020fb655d4c1ea050fb692a9b8e8020fafc28945e4",
+        "85c00f84a90100008b4f04c1e91c83e10f8d0c49c1e10281c1e0b7e802894de0",
+        "0fb655d4c1ea050fb692b1b8e8028955dcc745d8000000008b55d83b55dc0f83",
+        "6d0100008b45e00fb634108975d08b4df0f745bc20000000742b8b45fc83f81c",
+        "722383f821771e89f083e80e83f8177714bbd30600000fa3c3730a83f9037305",
+        "b90300000085c90f841c010000894dec8d45cc505689f9e8e4c399008b75cc8b",
+        "5df8f745bc10000000741883fe5872138d460283f8637e05b86300000039d87e",
+        "0289c339de0f83de000000f745bc10000000740583fe5873260fb64dd483fe59",
+        "720c81f9d20000000f82bb00000083fe56720c81f9800000000f82aa0000000f",
+        "b64df6f745bc04000000741889da29f283fa08730b0fafd183c203c1ea03eb11",
+        "89caeb0dba6300000029f20fafd1c1ea0483fa087605ba080000008955c88b4d",
+        "ec0faf4de40faf4dc8d1e9a174b7e80283f864740e0fafc131d2b964000000f7",
+        "f189c1894dc40fb645d48b55d86bd22501d025ff0000008945c03b45c4732a8b",
+        "4dc4d1e9ba0100000039c87305ba0200000001f283fa637605ba6300000052ff",
+        "75d089f9e8d7cb9900ff45d8e987feffff8b4f04c1e91c83e10f0fbe997cb9e8",
+        "0231f68d04f5e8b8e8020fb60801d9f745bc01000000745e8b157cb7e80285d2",
+        "0f8497000000030d78b7e8028b55fc39ca0f8c86000000518b0d8cb7e80201d9",
+        "39ca597d0a29caf7c201000000756e8b0d7cb7e80283f9647321500fb645d46b",
+        "d63701d031d251b964000000f7f1595839ca7349eb053b4dfc75420fb6480185",
+        "c9743a8945e08b45fcd1e831d2f7f18b4de00fb65411028955d08d45cc505289",
+        "f9e81ac299008b4dcc3b0d88b7e802760c4951ff75d089f9e803cb99004683fe",
+        "050f823cffffff89ec9d618b1518e54f02e97a807900",
     ),
     "B2": (
         0x047d6e50,
@@ -1158,12 +1470,12 @@ CODE_PARTS = {           # name -> (address, hex chunks); growth_cave.py build v
         "0e0f1112130e12111f2320211622240f130e12111f2320211622240f130e1211",
         "1f2320211622240f00040608080a0a0c1003030404040404020c0c0b0a090807",
         "0606070808050607080506080803030404484e565b464c545c484e585c3e4246",
-        "4a032d000000000000000000000000001b0000031f2311001d00010125000000",
-        "20000203212024002100030512141518220004050f170e160000000000000000",
+        "4a032d000000000000000000000000001b031f23110000001d01250000000000",
+        "2003212024000000210512141518220022050f170e1619000000000000000000",
         "0000000000000000000000000000000000000000000000000000000000000000",
         "0200000200000102030103040000000000000100040102000000000000000000",
         "00000000000101020301010201030101020103010001020300010203601480d2",
-        "e0000000ffffffff334d8000000100000300000000000000000000",
+        "e0000000ffffffffff0000000001000003000000334d80000000000000000000",
     ),
 }
 
@@ -1206,16 +1518,25 @@ def lua_block():
         '-- Generated by growth_cave.py (do not edit by hand; test_growth.py checks this block)',
     ]
     for name, key in (('CAVE_CURVE', 'curve'), ('CAVE_B1', 'B1'), ('CAVE_FOCUS', 'focus'),
-                      ('CAVE_B2', 'B2'), ('CAVE_HB', 'HB'), ('CAVE_WALK', 'walk'),
-                      ('CAVE_DATA', 'data'), ('CAVE_SEASON', 'season')):
+                      ('CAVE_B2', 'B2'), ('CAVE_HB', 'HB'), ('CAVE_WALK', 'walk')):
         at = part(key)[0]
         size = sizes.get(key, len(bytes.fromhex(part(key)[1])))
         lines += ['local %s = 0x%08x' % (name, at), 'local %s_SIZE = %d' % (name, size)]
-    lines += ['', 'local BLOCKS = {']
+    lines += ['local CAVE_CFG = 0x%08x' % CFG, 'local CAVE_CFG_SIZE = %d' % CFG_SIZE]
+    for name, key in (('CAVE_DATA', 'data'), ('CAVE_SEASON', 'season')):
+        at = part(key)[0]
+        size = sizes.get(key, len(bytes.fromhex(part(key)[1])))
+        lines += ['local %s = 0x%08x' % (name, at), 'local %s_SIZE = %d' % (name, size)]
+    lines += ['', 'local B2_DECLINE_START_OFF = 82 -- 1-based byte offset of imm8 in `cmp ebx, 0x1f`',
+              'local AGE_MULT_BASE = { 1.50, 1.50, 1.50, 1.25, 1.25, 1.25, 1.25, 1.00, 1.00, 1.00,',
+              '                         0.75, 0.75, 0.75, 0.50, 0.50 } -- ages 15..29; 30+ = 0.25',
+              '', 'local BLOCKS = {']
     for label, key in (('age curve code', 'curve'), ('exp award code', 'B1'),
                        ('training scale code', 'focus'), ('exp award code 2', 'B2'),
-                       ('hash chain', 'HB'), ('season walk code', 'walk'),
-                       ('growth tables', 'data'), ('season tables', 'season')):
+                       ('hash chain', 'HB'), ('season walk code', 'walk')):
+        lines.append('    { "%s", CAVE_%s, "%s" },' % (label, key.upper(), lua_block_hex(key)))
+    lines.append('    { "v9 config block", CAVE_CFG, "%s" },' % cfg_image().hex())
+    for label, key in (('growth tables', 'data'), ('season tables', 'season')):
         lines.append('    { "%s", CAVE_%s, "%s" },' % (label, key.upper(), lua_block_hex(key)))
     lines += ['}', '', 'local SITES = {']
     names = {AWARD: 'exp award entry', SEASON_CALL: 'season age walk',

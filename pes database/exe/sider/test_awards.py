@@ -65,16 +65,27 @@ def test_generator():
     assert lua_code_hex(source) == ac.CODE_HEX, "SeasonAwards.lua CODE_HEX != awards_cave"
     assert ac.CAVE >= 0x03FC9774, "cave must stay after MatchRatings.lua's cave"
     assert ac.cave_end() < 0x03FC9DA0, "cave must end before the function at 0x03fc9da0"
+    assert ac.GLOBAL_FACTOR == 0x024FEBBC, "v1 typo 0x024FBBC must stay fixed"
     assert ac.patched_site()[0] == 0xE9
     config = ac.config_image()
     assert struct.unpack("<I", config[ac.OFF_ENABLED:ac.OFF_ENABLED + 4])[0] == 1
     assert struct.unpack("<I", config[ac.OFF_MIN:ac.OFF_MIN + 4])[0] == 5
+    assert struct.unpack("<I", config[ac.OFF_FLAGS:ac.OFF_FLAGS + 4])[0] == 0x0F
+    assert struct.unpack("<I", config[ac.OFF_MIN_MINUTES:ac.OFF_MIN_MINUTES + 4])[0] == 15
+    assert struct.unpack("<I", config[ac.OFF_GOAL_BONUS:ac.OFF_GOAL_BONUS + 4])[0] == 3
     assert struct.unpack("<f", config[ac.OFF_HALF:ac.OFF_HALF + 4])[0] == 0.5
     # the score arithmetic the cave runs, in Python
     assert ac.reference_score(400, 5) == 80
     assert ac.reference_score(450, 5) == 90
     assert ac.reference_score(5, 2) == 3                  # (int)(2.5 + 0.5)
     assert ac.reference_score(18, 4, factor=2.0) == 10    # round(4.5)=5 -> 5*2+0.5 -> 10
+    # balanced stats: 80 + (10*3 + 5*2 + 1*1 - 2*1 - 1*5)/10 = 80 + 34/10 = 83
+    assert ac.reference_score(400, 5, goals=10, assists=5, yellows=2, reds=1,
+                              goal_bonus=3, assist_bonus=2, app_bonus=1,
+                              yellow_pen=1, red_pen=5, max_bonus=12, max_score=110) == 83
+    # bonus clamp + max_score clamp
+    assert ac.reference_score(500, 5, goals=100, goal_bonus=5,
+                              max_bonus=12, max_score=110) == 110
     assert ac.reference_passes(5, 5) and not ac.reference_passes(4, 5)
     print("ok 1: cave code matches the generator and the module, cave inside the zero run")
 
@@ -112,9 +123,19 @@ def test_install():
     assert writes == [] and "AWARDS = false" in lines[-1], lines
     restore(g, clean)
 
-    # an out-of-range MIN_MATCHES is refused
-    lines, reads, writes = tm.run(g, set_setting(source, "MIN_MATCHES", "10000"))
-    assert writes == [] and "MIN_MATCHES must be between" in lines[-1], lines
+    # an out-of-range MIN_MATCHES or v2 setting / bad preset is refused
+    for name, bad in (("MIN_MATCHES", "10000"), ("MIN_MINUTES", "121"),
+                      ("GOAL_BONUS", "51"), ("MAX_SCORE", "49"),
+                      ("PRESET", '"bogus"'), ("AWARD_UEFA", "1")):
+        lines, reads, writes = tm.run(g, set_setting(source, name, bad))
+        assert writes == [] and "RESULT: nothing written. Settings:" in lines[-1], (name, bad, lines)
+        restore(g, clean)
+
+    # preset "attackers" writes expected weights
+    lines, reads, writes = tm.run(g, set_setting(source, "PRESET", '"attackers"'))
+    assert writes and "SeasonAwards v2 [attackers]" in lines[-1], lines[-1]
+    assert struct.unpack("<I", g.read(ac.CAVE + ac.OFF_GOAL_BONUS, 4))[0] == 5
+    assert struct.unpack("<I", g.read(ac.CAVE + ac.OFF_MAX_SCORE, 4))[0] == 120
     restore(g, clean)
 
     # a tampered site (already a jmp): already modified
@@ -260,8 +281,14 @@ class World:
             season, pid = struct.unpack("<Ii", gm.read(arg(0), 8))
             rec = gm.reg("ecx")
             idx = (rec - (mode + MATCH_BASE_OFF)) // ac.MATCH_STRIDE
-            rating = world.presence[(idx, pid)]
-            gm.write(world.slot_buf + ac.SLOT_RATING, struct.pack("<I", (rating & 0x7F) << 7))
+            entry = world.presence[(idx, pid)]
+            if isinstance(entry, tuple):
+                rating, mins, goals, assists, yellows, reds = entry
+            else:
+                rating, mins, goals, assists, yellows, reds = entry, 90, 0, 0, 0, 0
+            word = (mins & 0x7F) | ((rating & 0x7F) << 7) | ((reds & 1) << 18) | ((yellows & 3) << 19)
+            gm.write(world.slot_buf + ac.SLOT_GOALS, struct.pack("<BB", goals & 0xFF, assists & 0xFF))
+            gm.write(world.slot_buf + ac.SLOT_RATING, struct.pack("<I", word))
             return world.slot_buf
 
         def fcn_grow(gm, arg):
@@ -325,6 +352,8 @@ def test_cave():
         return g.call(ac.CAVE + ac.CODE_OFF, args=(vec, 0), ecx=this)
 
     # --- 1: two nominated candidates + two squad members above MIN_MATCHES ---
+    # Default "balanced" preset gives (5 // 5) * APP_BONUS(1) / 10 = 0 bonus on 5 clean 0G/0A games,
+    # keeping exact base scores 80 and 90.
     vec, _buf = world.vector([(0x07E0, 7777, 55), (0x07E0, 8888, 50)], capacity=2)
     run_cave(vec, world.this)
     adds = struct.unpack("<I", g.read(ac.CAVE + ac.OFF_ADDS, 4))[0]
@@ -343,6 +372,45 @@ def test_cave():
     assert g.read(world.record + 0x64, 1) == b"\x07"
     assert world.resolve_args, "the cave must resolve the user club"
     assert world.resolve_args[0] == (world.club_key_season, world.club_key_id)
+
+    # --- 1b: v2 bugfix check (C_ADDS resets per call) + per-award flag gating ---
+    uefa_restore = (ac.CLASS_UEFA, g.read(ac.CLASS_UEFA, 0x34))
+    clean.append(uefa_restore)
+    for off in (0x30, 0x2C):
+        g.write(ac.CLASS_UEFA + off, struct.pack("<I", world.getter))
+    for off in (0x14, 0x18):
+        g.write(ac.CLASS_UEFA + off, struct.pack("<I", world.marker))
+    uefa = g.alloc(size=4)
+    g.write(uefa, struct.pack("<I", ac.CLASS_UEFA))
+    vec_u, _ = world.vector([(0x07E0, 7777, 55), (0x07E0, 8888, 50)], capacity=8)
+    run_cave(vec_u, uefa)
+    assert struct.unpack("<I", g.read(ac.CAVE + ac.OFF_ADDS, 4))[0] == 2, "C_ADDS must reset for UEFA"
+    # Turning off FLAG_UEFA skips UEFA cleanly
+    g.write(ac.CAVE + ac.OFF_FLAGS, struct.pack("<I", ac.FLAG_WORLD))
+    vec_u2, _ = world.vector([(0x07E0, 7777, 55), (0x07E0, 8888, 50), (0x07E0, 6666, 45)], capacity=8)
+    run_cave(vec_u2, uefa)
+    assert struct.unpack("<I", g.read(ac.CAVE + ac.OFF_ADDS, 4))[0] == 0
+    g.write(ac.CAVE + ac.OFF_FLAGS, struct.pack("<I", ac.DEFAULT_FLAGS))
+
+    # --- 1c: v2 real G/A/card bonuses + MIN_MINUTES cameo exclusion ---
+    saved_presence = dict(world.presence)
+    for i in range(5):
+        # 1001: 90 min, rating 80, 2G 1A per game => 10G 5A (0YC, 0RC) -> 80 + (30+10+1)//10 = 84
+        world.presence[(i, 1001)] = (80, 90, 2, 1, 0, 0)
+        # 1002: 90 min, rating 90, 0G 0A, 1Y 1R per game => 5Y 5R -> 90 + (1-5-25)/10 = 90 - 2 = 88
+        world.presence[(i, 1002)] = (90, 90, 0, 0, 1, 1)
+    # 1003: 5 appearances but one is a 5-min cameo -> only 4 counted (< MIN_MATCHES=5)
+    world.presence[(4, 1003)] = (99, 5, 5, 5, 0, 0)
+    vec_s, _ = world.vector([(0x07E0, 7777, 55)], capacity=8)
+    run_cave(vec_s, world.this)
+    merged_s, _ = world.contents(vec_s)
+    # Wait: 3 candidates popped into staged; top 1 stays? Here 7777 + 1001 + 1002 = 3 total -> staged!
+    assert world.staged() == [(0x07E0, 7777), (0x07E0, 1001), (0x07E0, 1002)], world.staged()
+    # Now add a 2nd nominee so 1002 (88) stays and check 1001 (84) beats 83 nominee
+    vec_s2, _ = world.vector([(0x07E0, 7777, 83), (0x07E0, 8888, 50)], capacity=8)
+    run_cave(vec_s2, world.this)
+    assert world.staged() == [(0x07E0, 8888), (0x07E0, 7777), (0x07E0, 1001)], world.staged()
+    world.presence = saved_presence
 
     # --- 2: AWARDS = false (cave data switched off): nothing is added ---
     # three nominated candidates so the vanilla count<3 fill path stays out

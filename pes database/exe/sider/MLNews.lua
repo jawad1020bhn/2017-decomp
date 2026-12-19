@@ -113,22 +113,68 @@ local m = {}
 -- Set to false to run all safety checks and log without writing anything to memory.
 local WRITE = true
 
--- Master League only for the ranking item; the decisive-fixture stories
--- (0x19) run in Master League and BL alike. true arms every story the
--- cave carries (ranking, decisive fixture, world story, leader,
--- signing, window, staff card, queue re-arm); false leaves the game
--- alone. The per-story gates live in the cave itself (news_cave.py).
+-- Master switch: true arms the enabled story families below; false leaves
+-- the game completely untouched (per-story gates live in news_cave.py).
 local ENABLE = true
 
--- How far the club's place must be from the event-31 reference before the
--- first of the month arms the news. 3 = a three-place gap; 0 = any move.
+-- How far the club's place must move from the event-31 reference before a
+-- movement card (0x44) fires and updates the reference. Smaller gaps emit
+-- the daily standing card instead. 3 = three-place move; 0 = any move.
 local THRESHOLD = 3
+
+-- Max yesterday matchday digest cards (0x16/0x17/0x18) posted each morning.
+-- Stage-priority walk always posts Finals (0x35) before Semi-finals (0x34)
+-- before Quarter-finals (0x33). Range: 0..20 (0 disables the digest).
+-- Quick preset selector:
+--   "nextgen"  -> rich daily football newspaper (default)
+--   "ultra"    -> maximum headlines & transfer frenzy across all boards
+--   "balanced" -> lighter v3-style daily volume
+--   "custom"   -> use the exact numbers listed below
+local PRESET = "nextgen"
+
+-- Matchday digest (Competition board 0x16/0x17/0x18)
+local DIGEST_MAX = 24       -- max digest cards per morning (0..60)
+local DIGEST_DAYS = 3       -- rolling lookback window in days (1..7)
+
+-- Safety headroom & player quality filter
+local RESERVE_SLOTS = 24    -- always keep >= N free slots in the 200-slot table (0..100)
+local STAR_MIN_OVR = 0      -- optional min OVR for 0x30/0x31/0x37 (0 = off, e.g. 80 for stars only)
+
+-- Transfer-window intensity multipliers
+local BOOST_WINDOW = 2      -- cap multiplier in Jan, Jul, Aug (1..5)
+local BOOST_DEADLINE = 3    -- cap multiplier on 31 Jan / 31 Aug (1..6)
+
+-- Daily caps for Transfer & Growth story families
+local MAX_SIGNINGS = 15     -- Transfer board: AI completed signings (0x2c, 0..40)
+local MAX_BIDS = 8          -- Transfer board: active bids & interest (0x2b, 0..30)
+local MAX_BUZZ = 6          -- Transfer board: target buzz, 4 rotating headlines (0x2e, 0..30)
+local MAX_WATCH = 6         -- Transfer board: contract / departure watch (0x2f, 0..30)
+local MAX_SURGE = 2         -- Growth board: daily player surge spotlight (0x30, 0..10)
+local MAX_BREAK = 2         -- Growth + Staff Report: daily breakout watch (0x31, 0..10)
+local MAX_STARS = 15        -- Growth board: world rising star candidates (0x37, 0..40; reader picks top OVR)
+
+-- Per-story toggles (all 15 true by default):
+local WORLD_HEADLINE = true   -- After-match: pick biggest match (derby > rivalry > final > SF > QF > R16 > league)
+local DECISIVE_FIX = true     -- Competition board: decisive fixture watch (0x19)
+local LEADER_CARD = true      -- General board: league leader / title race (0x45)
+local SIGNINGS = true         -- Transfer board: AI completed signings (0x2c)
+local STAFF_DAILY = true      -- ML Staff Report: daily card (0x27)
+local DEADLINE_DAY = true     -- Competition board: deadline day card (0x36, 31 Jan / 31 Aug)
+local RUMOR_QUEUE = true      -- Clear stuck rumor-queue bit 0 + run fcn_036250cf
+local RANKING_CARD = true     -- General board: ranking movement & standing cards (0x44)
+local TRANSFER_BIDS = true    -- Transfer board: active transfer bids / club interest (0x2b)
+local MARKET_BUZZ = true      -- Transfer board: transfer target buzz (0x2e)
+local DEPARTURE_WATCH = true  -- Transfer board: contract / departure watch (0x2f)
+local PLAYER_SURGE = true     -- Growth board: daily player surge spotlight (0x30)
+local BREAKOUT_WATCH = true   -- Growth + Staff Report: daily breakout watch (0x31)
+local RISING_STAR = true      -- Growth board: world rising star feature (0x37)
+local TRANSFER_BOOST = true   -- Auto-boost transfer coverage in Jan/Jul/Aug & Deadline Day
 
 -- ======================= end of settings =========================
 
-local CAVE = 0x02597700            -- .code tail of zeros, after MLRanking's cave
-local DATA_SIZE = 0x8               -- ENABLE and THRESHOLD the cave reads
-local CODE_OFF = 0x8
+local CAVE = 0x02598a00            -- .code tail of zeros (after NoFoulReplay & MatchRatings v4)
+local DATA_SIZE = 0x40              -- 16 u32 config fields (MLNews v4)
+local CODE_OFF = 0x40
 
 -- fcn_03676016 starts with "e8 rel32" (call fcn_0381c0e5) at 0x03676021. The
 -- patch keeps the call and only moves its target to the cave, which does its
@@ -148,91 +194,76 @@ local FCN_REPLAY = 0x0381c0e5
 local SITE2_NAME = "after-match call"
 local SITE2 = 0x036c2225
 local SITE2_BYTES = "e8bb9e1500"
-local AM_OFF = 0x862
+local AM_OFF = 0xd52
 
 -- The cave code, generated by news_cave.py (test_news.py checks that it
 -- matches news_cave.assemble() byte for byte).
 local CODE_HEX =
-    "60833d00775902000f844d080000a1e003650285c00f84400800008b703085f6" ..
-    "0f843508000083ec6089e5c7455c000000008d450050e80e6d310183c404e81a" ..
-    "11270189c1e89f1c270183f80c0f8504010000c745101f0000000fb786b0cbc2" ..
-    "008945148d7d148d5d105753e853e12b0183c40884c00f85db000000c7451800" ..
-    "0000008d7d1c8d5d185368c61710025789f1e84c6b28018d7d1c578d8ecc84cc" ..
-    "00e8850bba0085c00f8ea90000003d8a0200000f879e00000089451c8b8e50c1" ..
-    "e40085c97508898650c1e40089c129c87902f7d83b05047759027d09c7455c01" ..
-    "000000eb72c74510440000008d7d108d8630a5e400b9c8000000833844750b8b" ..
-    "501c3b15b8b16202744d83c0244975ea8b451c898650c1e400c7451400000000" ..
-    "c74518000000008d45188d5d148d4d105068c4ee4f0268d4ee4f0268c4171002" ..
-    "68b8b1620253516894ee4f028d8ef0dedd00e860c0bb0031db3b9ee8ec5f000f" ..
-    "8dc001000081fb2c0100007e088dbe40e85f00eb0e69c3240200008dbe802e55" ..
-    "0001c70fb7076683f8380f848f0100006683f8390f84850100006683f83a0f84" ..
-    "7b0100006683f8670f84710100000fb74f4e6683f9ff741951e8f3b1280185c0" ..
-    "0f84590100006683785c050f854e0100000fb70750e81704310183c40484c00f" ..
-    "843a01000083bf08020000010f852d0100000fb7178d8630a5e40031c981f9c8" ..
-    "0000007d15833819750a663950200f840b01000083c02441ebe3c74534000000" ..
-    "008b45343d282300000f8df000000069c84c0200008d964c156f0001ca0fb742" ..
-    "0625ff0f000083f835757d0fb742048945308d453050e8c9ec2b0183c4048945" ..
-    "540fb70f894d388d453850e8b4ec2b0183c4043b455475508b453469c84c0200" ..
-    "008d964c156f0001ca8b420889c125ffff0000c1e010c1e91066c1c90881e1ff" ..
-    "ff000009c88b4d0089ca81e1ffff0000c1e110c1ea1066c1ca0881e2ffff0000" ..
-    "09d139c87602eb0983453401e950ffffff0fb7078945480fb78eb0cbc200894d" ..
-    "40c7454400000000c7453c190000008d45445068a8ba4f0268b8ba4f028d4548" ..
-    "508d4500508d4540508d453c506878ba4f028d8ef0dedd00e89abebb00eb0043" ..
-    "e934feffffc74510450000008d7d108d8630a5e400b9c8000000833845750b8b" ..
-    "501c3b15b8b16202744483c0244975eac7451400000000c74518000000008d45" ..
-    "188d5d148d4d105068c4ee4f0268d4ee4f0268c417100268b8b1620253516894" ..
-    "ee4f028d8ef0dedd00e829bebb0031db8d863864d00069cbdc01000001c8833d" ..
-    "30ea4f0200750c837804000f84b3000000eb1b0fb710663b152cea4f02750f8b" ..
-    "50043b1530ea4f020f84960000008b481c83f901740e83f918740983f9190f85" ..
-    "8000000089c78d8630a5e400b9c800000083382c750f8b1739500475088b5704" ..
-    "395008745f83c0244975e68b178955208b5704895524c745282c000000c7452c" ..
-    "00000000c74530000000008d4530508d470c50686cea4f0268640a10028d4534" ..
-    "50e80369310183c4048d4534508d452c508d4528508d4520508d8ef0dedd00e8" ..
-    "53bdbb004383fb460f8222ffffffe8ea0c270189c1e86f18270183f80c756b83" ..
-    "be04cfdd00007562c74520270000008d7d208d8630a5e400b9c8000000833827" ..
-    "75088b501c3b5500744083c0244975edc7452400000000c74528000000008d45" ..
-    "28506860e74f026870e74f026854eb0f028d4500508d452450576830e74f028d" ..
-    "8ef0dedd00e8cdbcbb00e86e0c270189c1e8f317270183f80c740983f80d0f85" ..
-    "9300000083be04cfdd00000f85860000008b450089c1c1e91081e1ff00000083" ..
-    "f901740583f908756ec1e81883f81f7566c74520360000008d7d208d8630a5e4" ..
-    "00b9c8000000833836750b8b501c3b1540406202744183c0244975eac7452400" ..
-    "000000c74528000000008d4528506868bb4f026878bb4f0268e46f0e02684040" ..
-    "62028d452450576838bb4f028d8ef0dedd00e820bcbb00e8c10b270189c1e846" ..
-    "17270183f80c740983f80d0f850e02000083be04cfdd00000f85010200000fb7" ..
-    "86b0cbc20085c00f84f2010000483d6d0100000f83e601000069c0140200008d" ..
-    "9e2cd5bf0001c30fb783940100003dc80000007605b8c8000000894538c7453c" ..
-    "00000000c74550000000008b453c3b45380f8da80100000fbf1443ff453c6683" ..
-    "faff0f84970100005289f1e807ae280185c074d789c70fb7470666a9004074cb" ..
-    "0fb74f046683f9ff74c125ff0f000083f833740c83f834741083f8357414ebab" ..
-    "c7452016000000eb10c7452017000000eb07c745201800000066894d2c0fb7d1" ..
-    "31c93b8ee8ec5f007d8169c1240200008dbe802e550001c7663917740341ebe2" ..
-    "837f5c030f8561ffffff66837f4eff0f8556ffffff8b971402000081e20000f8" ..
-    "0181fa000008000f843effffffc7453000000000c74534000000008d45345068" ..
-    "e66f0e028d45305089f1e8f464280185c074048b00eb038b4530508d452c50e8" ..
-    "8e592c0183c40884c07542c7453000000000c74534010000008d45345068e66f" ..
-    "0e028d45305089f1e8b664280185c074048b00eb038b4530508d452c50e85059" ..
-    "2c0183c40884c00f84befeffff8d8630a5e400b9c80000008b55203910750e0f" ..
-    "b7552c663950200f849efeffff83c0244975e50fb796b0cbc200895524c74528" ..
-    "000000008d4528506868bb4f026878bb4f028d452c508d4500508d4524508d45" ..
-    "20506838bb4f028d8ef0dedd00e805babb00ff4550837d50060f8c4cfeffff83" ..
-    "c460837d5c017569c74510440000008d7d108d8630a5e400b9c8000000833844" ..
-    "750b8b501c3b15b8b16202744483c0244975eac7451400000000c74518000000" ..
-    "008d45188d5d148d4d105068c4ee4f0268d4ee4f0268c417100268b8b1620253" ..
-    "516894ee4f028d8ef0dedd00e886b9bb00833d0077590200742183bef4f9d500" ..
-    "007518f786e804d60001000000740783a6e804d600fee86cd1080161e87c4128" ..
-    "01c360833d00775902000f8478010000a1e003650285c00f846b0100008b7030" ..
-    "85f60f846001000083ec4089e56683be0006dd00ff0f854a0100008d450050e8" ..
-    "a564310183c4048b450089c381e3ffff000089c1c1e91081e1ff00000089c2c1" ..
-    "ea184a7552497506b90c0000004b89c8480fb690f780590283f902753a89d883" ..
-    "e003753389d8894d08b96400000031d2f7f185d2750f89d8b99001000031d2f7" ..
-    "f185d2750aba1d0000008b4d08eb08ba1c0000008b4d0889d8c1e11009c8c1e2" ..
-    "1809d0894504c74518000000008d7d1c8d5d185368c61710025789f1e8a26228" ..
-    "010fb77d1c85ff0f849800000031db81fb282300000f8d8a00000069c34c0200" ..
-    "0001f0054c156f000fb71081faffff0000746c66f74006004074640fb7480483" ..
-    "f938745b83f939745683f93a745183f967744c8b48083b4d0475440fb7480c39" ..
-    "f9743c0fb7481039f97434a1e00365028b783431db89d869c02005000005c03b" ..
-    "05008b0407c1e8073cff740b0fb6c86689944e0006dd004383fb0272d8eb0643" ..
-    "e96affffff83c44061e8ef3f2801c31f1c1f1e1f1e1f1f1e1f1e1f"
+    "60833d008a5902000f84570b0000a1e003650285c00f844a0b00008b703085f60f843f0b000083ec6089e5c7455c000000008d450050e8d659310183c404f705" ..
+    "0c8a5902800000000f8419010000e8d2fd260189c1e85709270183f80c0f8504010000c745101f0000000fb786b0cbc2008945148d7d148d5d105753e80bce2b" ..
+    "0183c40884c00f85db000000c74518000000008d7d1c8d5d185368c61710025789f1e8045828018d7d1c578d8ecc84cc00e83df8b90085c00f8ea90000003d8a" ..
+    "0200000f879e00000089451c8b8e50c1e40085c97508898650c1e40089c129c87902f7d83b05048a59027d09c7455c01000000eb72c74510440000008d7d108d" ..
+    "8630a5e400b9c8000000833844750b8b501c3b15b8b16202744d83c0244975ea8b451c898650c1e400c7451400000000c74518000000008d45188d5d148d4d10" ..
+    "5068c4ee4f0268d4ee4f0268c417100268b8b1620253516894ee4f028d8ef0dedd00e818adbb00f7050c8a5902020000000f84ce01000031db3b9ee8ec5f000f" ..
+    "8dc001000081fb2c0100007e088dbe40e85f00eb0e69c3240200008dbe802e550001c70fb7076683f8380f848f0100006683f8390f84850100006683f83a0f84" ..
+    "7b0100006683f8670f84710100000fb74f4e6683f9ff741951e89b9e280185c00f84590100006683785c050f854e0100000fb70750e8bff0300183c40484c00f" ..
+    "843a01000083bf08020000010f852d0100000fb7178d8630a5e40031c981f9c80000007d15833819750a663950200f840b01000083c02441ebe3c74534000000" ..
+    "008b45343d282300000f8df000000069c84c0200008d964c156f0001ca0fb7420625ff0f000083f835757d0fb742048945308d453050e871d92b0183c4048945" ..
+    "540fb70f894d388d453850e85cd92b0183c4043b455475508b453469c84c0200008d964c156f0001ca8b420889c125ffff0000c1e010c1e91066c1c90881e1ff" ..
+    "ff000009c88b4d0089ca81e1ffff0000c1e110c1ea1066c1ca0881e2ffff000009d139c87602eb0983453401e950ffffff0fb7078945480fb78eb0cbc200894d" ..
+    "40c7454400000000c7453c190000008d45445068a8ba4f0268b8ba4f028d4548508d4500508d4540508d453c506878ba4f028d8ef0dedd00e842abbb00eb0043" ..
+    "e934fefffff7050c8a5902040000007469c74510450000008d7d108d8630a5e400b9c8000000833845750b8b501c3b15b8b16202744483c0244975eac7451400" ..
+    "000000c74518000000008d45188d5d148d4d105068c4ee4f0268d4ee4f0268c417100268b8b1620253516894ee4f028d8ef0dedd00e8c5aabb00e84809000089" ..
+    "454cf7050c8a5902080000000f8409010000a1208a59020faf454c894550c745540000000031db8b45543b45500f8de80000008d863864d00069cbdc01000001" ..
+    "c8833d30ea4f0200750c837804000f84bd000000eb1b0fb710663b152cea4f02750f8b50043b1530ea4f020f84a00000008b481c83f901740e83f918740983f9" ..
+    "190f858a00000089c78d8630a5e400b9c800000083382c750f8b1739500475088b5704395008746983c0244975e6e86c08000072668b178955208b5704895524" ..
+    "c745282c000000c7452c00000000c74530000000008d4530508d470c50686cea4f0268640a10028d453450e86155310183c4048d4534508d452c508d4528508d" ..
+    "4520508d8ef0dedd00e8b1a9bb00ff45544383fb460f820cffffff0fb786b0cbc200894524c7452800000000f7050c8a5902000100007443a1108a59020faf45" ..
+    "4c894538c745202b0000008b452431d2b946000000f7f1895534c7453c00000000c745406cea4f02c74544640a1002c7454803000000e831060000f7050c8a59" ..
+    "02000200007446a1148a59020faf454c894538c745202e0000008b45246bc00531d2b946000000f7f1895534c7453c00000000c745406cea4f02c74544640a10" ..
+    "02c7454802000000e8df050000f7050c8a5902000400007449a1188a59020faf454c894538c745202f0000008b45246bc01183c00331d2b946000000f7f18955" ..
+    "34c7453c00000000c745406cea4f02c74544640a1002c7454802000000e88a050000f7050c8a5902000800007442a1248a5902894538c74520300000008b4524" ..
+    "6bc00331d2b946000000f7f1895534c7453c44e54f02c7454054e54f02c74544e4db0f02c745480c000000e83c050000f7050c8a5902001000007445a1288a59" ..
+    "02894538c74520310000008b45246bc00783c01331d2b946000000f7f1895534c7453c44e54f02c7454054e54f02c74544e4db0f02c745480c000000e8eb0400" ..
+    "00f7050c8a5902002000007445a11c8a5902894538c74520370000008b45246bc01383c00731d2b946000000f7f1895534c7453c44e54f02c7454054e54f02c7" ..
+    "4544e4db0f02c7454808000000e89a040000f7050c8a590210000000747ce842f7260189c1e8c702270183f80c756b83be04cfdd00007562c74520270000008d" ..
+    "7d208d8630a5e400b9c800000083382775088b501c3b5500744083c0244975edc7452400000000c74528000000008d4528506860e74f026870e74f026854eb0f" ..
+    "028d4500508d452450576830e74f028d8ef0dedd00e825a7bb00f7050c8a5902200000000f84ad000000e8b6f6260189c1e83b02270183f80c740983f80d0f85" ..
+    "9300000083be04cfdd00000f85860000008b450089c1c1e91081e1ff00000083f901740583f908756ec1e81883f81f7566c74520360000008d7d208d8630a5e4" ..
+    "00b9c8000000833836750b8b501c3b1540406202744183c0244975eac7452400000000c74528000000008d4528506868bb4f026878bb4f0268e46f0e02684040" ..
+    "62028d452450576838bb4f028d8ef0dedd00e868a6bb00e809f6260189c1e88e01270183f80c740983f80d0f858c02000083be04cfdd00000f857f020000833d" ..
+    "088a5902000f8472020000833d2c8a5902000f84650200000fb786b0cbc20085c00f8456020000483d6d0100000f834a020000c7455000000000c74554350000" ..
+    "00c74558010000008b45583b052c8a59020f87190200000fb78eb0cbc20029c10f8c0a02000081f96d0100000f83f601000069c9140200008d9e2cd5bf0001cb" ..
+    "0fb783940100003dc80000007605b8c8000000894538c7453c000000008b453c3b45380f8dbf0100000fbf1443ff453c6683faff0f84ae0100005289f1e8fd97" ..
+    "280185c074d789c70fb7470666a9004074cb0fb74f046683f9ff74c125ff0f00003b455475b783f833740c83f834741083f8357414eba6c7452016000000eb10" ..
+    "c7452017000000eb07c745201800000066894d2c0fb7d131c93b8ee8ec5f000f8d78ffffff69c1240200008dbe802e550001c7663917740341ebde837f5c030f" ..
+    "8558ffffff66837f4eff0f854dffffff8b971402000081e20000f80181fa000008000f8435ffffffc7453000000000c74534000000008d45345068e66f0e028d" ..
+    "45305089f1e8e14e280185c074048b00eb038b4530508d452c50e87b432c0183c40884c07542c7453000000000c74534010000008d45345068e66f0e028d4530" ..
+    "5089f1e8a34e280185c074048b00eb038b4530508d452c50e83d432c0183c40884c00f84b5feffff8d8630a5e400b9c80000008b55203910750e0fb7552c6639" ..
+    "50200f8495feffff83c0244975e5e88c02000072680fb796b0cbc200895524c74528000000008d4528506868bb4f026878bb4f028d452c508d4500508d452450" ..
+    "8d4520506838bb4f028d8ef0dedd00e8eba3bb00ff45508b45503b05088a59020f8c37feffffeb15ff4558e9d8fdffffff4d54837d54330f8dc4fdffff83c460" ..
+    "837d5c017569c74510440000008d7d108d8630a5e400b9c8000000833844750b8b501c3b15b8b16202744483c0244975eac7451400000000c74518000000008d" ..
+    "45188d5d148d4d105068c4ee4f0268d4ee4f0268c417100268b8b1620253516894ee4f028d8ef0dedd00e850a3bb00833d008a590200742df7050c8a59024000" ..
+    "0000742183bef4f9d500007518f786e804d60001000000740783a6e804d600fee82abb080161e83a2b2801c3837d38000f8e68010000f745480400000074248d" ..
+    "8630a5e400b9c80000008b55203910750c8b581c3b5d000f844101000083c0244975eac7452c00000000c7453000000000837d30460f83230100008b452c3b45" ..
+    "380f8d170100008b5d348dbe3864d00069cbdc01000001cf4383fb46720231db895d34ff4530833d30ea4f02007508837f040074bceb170fb717663b152cea4f" ..
+    "02750b8b57043b1530ea4f0274a3f745480100000074128b4f1c83f901749283f918748d83f9197488f7454802000000740b66837f0c000f8474fffffff74548" ..
+    "0800000074318b15348a590285d27427ff7704ff3789f1e89991280185c00f844dffffff0fb690c40000003b15348a59020f823affffff8d8630a5e400b9c800" ..
+    "00008b5d20391875138b17395004750c8b57043950080f8415ffffff83c0244975e3e83800000072358d4528508b453c85c075038d470c50ff7540ff75448d45" ..
+    "00508d4524508d452050578d8ef0dedd00e8a9a1bb00ff452ce9d3feffffc38d8630a5e400b9c800000031d28138ff00000075014283c0244975f13b15308a59" ..
+    "027702f9c3f8c3f7050c8a590200400000741d8b450089c1c1e91081e1ff00000083f901741083f908740b83f9077418b801000000c3c1e81883f81f750aa13c" ..
+    "8a590285c074e9c3a1388a590285c074dfc360833d008a5902000f84be020000f7050c8a5902010000000f84ae020000a1e003650285c00f84a10200008b7030" ..
+    "85f60f849602000083ec4089e56683be0006dd00ff0f85800200008d450050e86d4c310183c4048b450089c381e3ffff000089c1c1e91081e1ff00000089c2c1" ..
+    "ea184a7552497506b90c0000004b89c8480fb690659a590283f902753a89d883e003753389d8894d08b96400000031d2f7f185d2750f89d8b99001000031d2f7" ..
+    "f185d2750aba1d0000008b4d08eb08ba1c0000008b4d0889d8c1e11009c8c1e21809d0894504c74518000000008d7d1c8d5d185368c61710025789f1e86a4a28" ..
+    "010fb77d1c85ff0f84ce010000c7452000000000c745240000000031db81fb282300000f8d7701000069c34c02000001f0054c156f000fb71081faffff00000f" ..
+    "84550100000fb7480666f7c100400f84460100000fb7480483f9380f843901000083f9390f843001000083f93a0f842701000083f9670f841e0100008b48083b" ..
+    "4d040f85120100000fb7480c39f90f84060100000fb7481039f90f84fa00000089552cc74528010000000fb7480681e1ff0f000083f9357509814528b80b0000" ..
+    "eb2d83f9347509814528d0070000eb1f83f9337509814528e8030000eb1183f930720c83f9327707814528900100008b8e7c33ed0085c90f848c00000081f92c" ..
+    "0100007605b92c010000894d388b480cc1e90e81e1ff3f0000746e894d308b4810c1e90e81e1ff3f0000745d894d34895d3c31c93b4d38734d8d94ce1c2aed00" ..
+    "8b0289c381e3ffff03008b520481e2ffff03003b5d3075053b5534740a3b5d3475213b5530751cc1e81b83e00f85c0750981452810270000eb0c814528881300" ..
+    "00eb0341ebae8b5d3c8b45283b452076098945208b452c89452443e97dfeffff837d200074358b5524a1e00365028b783431db89d869c02005000005c03b0500" ..
+    "8b0407c1e8073cff740b0fb6c86689944e0006dd004383fb0272d883c44061e881262801c31f1c1f1e1f1e1f1f1e1f1e1f"
 local function hex(data)
     local out = {}
     for i = 1, #data do
@@ -268,24 +299,154 @@ local function number(name, v, lo, hi)
     return nil
 end
 
+local PRESETS = {
+    nextgen = {
+        DIGEST_MAX = 24, DIGEST_DAYS = 3, RESERVE_SLOTS = 24,
+        MAX_SIGNINGS = 15, MAX_BIDS = 8, MAX_BUZZ = 6, MAX_WATCH = 6,
+        MAX_SURGE = 2, MAX_BREAK = 2, MAX_STARS = 15,
+        BOOST_WINDOW = 2, BOOST_DEADLINE = 3,
+    },
+    ultra = {
+        DIGEST_MAX = 40, DIGEST_DAYS = 5, RESERVE_SLOTS = 16,
+        MAX_SIGNINGS = 25, MAX_BIDS = 15, MAX_BUZZ = 12, MAX_WATCH = 12,
+        MAX_SURGE = 4, MAX_BREAK = 4, MAX_STARS = 25,
+        BOOST_WINDOW = 2, BOOST_DEADLINE = 3,
+    },
+    balanced = {
+        DIGEST_MAX = 12, DIGEST_DAYS = 1, RESERVE_SLOTS = 30,
+        MAX_SIGNINGS = 10, MAX_BIDS = 3, MAX_BUZZ = 2, MAX_WATCH = 2,
+        MAX_SURGE = 1, MAX_BREAK = 1, MAX_STARS = 3,
+        BOOST_WINDOW = 1, BOOST_DEADLINE = 2,
+    },
+}
+
+local function resolved_caps()
+    local p = PRESETS[PRESET]
+    if p then
+        return {
+            DIGEST_MAX = p.DIGEST_MAX,
+            DIGEST_DAYS = p.DIGEST_DAYS,
+            RESERVE_SLOTS = p.RESERVE_SLOTS,
+            STAR_MIN_OVR = STAR_MIN_OVR,
+            MAX_SIGNINGS = p.MAX_SIGNINGS,
+            MAX_BIDS = p.MAX_BIDS,
+            MAX_BUZZ = p.MAX_BUZZ,
+            MAX_WATCH = p.MAX_WATCH,
+            MAX_SURGE = p.MAX_SURGE,
+            MAX_BREAK = p.MAX_BREAK,
+            MAX_STARS = p.MAX_STARS,
+            BOOST_WINDOW = p.BOOST_WINDOW,
+            BOOST_DEADLINE = p.BOOST_DEADLINE,
+        }
+    end
+    return {
+        DIGEST_MAX = DIGEST_MAX,
+        DIGEST_DAYS = DIGEST_DAYS,
+        RESERVE_SLOTS = RESERVE_SLOTS,
+        STAR_MIN_OVR = STAR_MIN_OVR,
+        MAX_SIGNINGS = MAX_SIGNINGS,
+        MAX_BIDS = MAX_BIDS,
+        MAX_BUZZ = MAX_BUZZ,
+        MAX_WATCH = MAX_WATCH,
+        MAX_SURGE = MAX_SURGE,
+        MAX_BREAK = MAX_BREAK,
+        MAX_STARS = MAX_STARS,
+        BOOST_WINDOW = BOOST_WINDOW,
+        BOOST_DEADLINE = BOOST_DEADLINE,
+    }
+end
+
 local function settings_fault()
-    if type(WRITE) ~= "boolean" then
-        return "WRITE must be true or false"
+    if PRESET ~= "custom" and not PRESETS[PRESET] then
+        return "PRESET must be nextgen, ultra, balanced, or custom"
     end
-    if type(ENABLE) ~= "boolean" then
-        return "ENABLE must be true or false"
+    local bools = {
+        { "WRITE", WRITE },
+        { "ENABLE", ENABLE },
+        { "WORLD_HEADLINE", WORLD_HEADLINE },
+        { "DECISIVE_FIX", DECISIVE_FIX },
+        { "LEADER_CARD", LEADER_CARD },
+        { "SIGNINGS", SIGNINGS },
+        { "STAFF_DAILY", STAFF_DAILY },
+        { "DEADLINE_DAY", DEADLINE_DAY },
+        { "RUMOR_QUEUE", RUMOR_QUEUE },
+        { "RANKING_CARD", RANKING_CARD },
+        { "TRANSFER_BIDS", TRANSFER_BIDS },
+        { "MARKET_BUZZ", MARKET_BUZZ },
+        { "DEPARTURE_WATCH", DEPARTURE_WATCH },
+        { "PLAYER_SURGE", PLAYER_SURGE },
+        { "BREAKOUT_WATCH", BREAKOUT_WATCH },
+        { "RISING_STAR", RISING_STAR },
+        { "TRANSFER_BOOST", TRANSFER_BOOST },
+    }
+    for _, item in ipairs(bools) do
+        if type(item[2]) ~= "boolean" then
+            return item[1] .. " must be true or false"
+        end
     end
-    local fault = number("THRESHOLD", THRESHOLD, 0, 1000)
-    if fault then
-        return fault
+    local ranges = {
+        { "THRESHOLD", THRESHOLD, 0, 1000 },
+        { "DIGEST_MAX", DIGEST_MAX, 0, 60 },
+        { "DIGEST_DAYS", DIGEST_DAYS, 1, 7 },
+        { "RESERVE_SLOTS", RESERVE_SLOTS, 0, 100 },
+        { "STAR_MIN_OVR", STAR_MIN_OVR, 0, 99 },
+        { "MAX_SIGNINGS", MAX_SIGNINGS, 0, 40 },
+        { "MAX_BIDS", MAX_BIDS, 0, 30 },
+        { "MAX_BUZZ", MAX_BUZZ, 0, 30 },
+        { "MAX_WATCH", MAX_WATCH, 0, 30 },
+        { "MAX_SURGE", MAX_SURGE, 0, 10 },
+        { "MAX_BREAK", MAX_BREAK, 0, 10 },
+        { "MAX_STARS", MAX_STARS, 0, 40 },
+        { "BOOST_WINDOW", BOOST_WINDOW, 1, 5 },
+        { "BOOST_DEADLINE", BOOST_DEADLINE, 1, 6 },
+    }
+    for _, r in ipairs(ranges) do
+        local fault = number(r[1], r[2], r[3], r[4])
+        if fault then
+            return fault
+        end
     end
     return nil
 end
 
+local function feature_flags()
+    local flags = 0
+    if WORLD_HEADLINE  then flags = flags + 0x0001 end
+    if DECISIVE_FIX    then flags = flags + 0x0002 end
+    if LEADER_CARD     then flags = flags + 0x0004 end
+    if SIGNINGS        then flags = flags + 0x0008 end
+    if STAFF_DAILY     then flags = flags + 0x0010 end
+    if DEADLINE_DAY    then flags = flags + 0x0020 end
+    if RUMOR_QUEUE     then flags = flags + 0x0040 end
+    if RANKING_CARD    then flags = flags + 0x0080 end
+    if TRANSFER_BIDS   then flags = flags + 0x0100 end
+    if MARKET_BUZZ     then flags = flags + 0x0200 end
+    if DEPARTURE_WATCH then flags = flags + 0x0400 end
+    if PLAYER_SURGE    then flags = flags + 0x0800 end
+    if BREAKOUT_WATCH  then flags = flags + 0x1000 end
+    if RISING_STAR     then flags = flags + 0x2000 end
+    if TRANSFER_BOOST  then flags = flags + 0x4000 end
+    return flags
+end
+
 local function build_image()
-    -- 0x00..0x03: ENABLE (u32), 0x04..0x07: THRESHOLD (u32),
-    -- then the cave code.
-    local block = u32_bytes(ENABLE and 1 or 0) .. u32_bytes(THRESHOLD)
+    local c = resolved_caps()
+    local block = u32_bytes(ENABLE and 1 or 0)
+        .. u32_bytes(THRESHOLD)
+        .. u32_bytes(c.DIGEST_MAX)
+        .. u32_bytes(feature_flags())
+        .. u32_bytes(c.MAX_BIDS)
+        .. u32_bytes(c.MAX_BUZZ)
+        .. u32_bytes(c.MAX_WATCH)
+        .. u32_bytes(c.MAX_STARS)
+        .. u32_bytes(c.MAX_SIGNINGS)
+        .. u32_bytes(c.MAX_SURGE)
+        .. u32_bytes(c.MAX_BREAK)
+        .. u32_bytes(c.DIGEST_DAYS)
+        .. u32_bytes(c.RESERVE_SLOTS)
+        .. u32_bytes(c.STAR_MIN_OVR)
+        .. u32_bytes(c.BOOST_WINDOW)
+        .. u32_bytes(c.BOOST_DEADLINE)
     local code = unhex(CODE_HEX)
     if #code == 0 then
         return nil
@@ -429,13 +590,15 @@ function m.init(ctx)
         return
     end
 
+    local c = resolved_caps()
     log(string.format(
-        "RESULT: installed. Ranking news: on the first of the month, a gap of "
-        .. "%d or more places from the event-31 reference arms the game's own "
-        .. "0x44 trigger (pending items are not re-armed). Decisive-fixture "
-        .. "news (0x19) on the Competition board any day; the After-match "
-        .. "screen shows yesterday's world match when no match of your own "
-        .. "was played.", THRESHOLD))
+        "RESULT: installed. MLNews v4 [%s] active (gap %d, digest %d/%dd, reserve %d, "
+        .. "flags 0x%04x, caps sig=%d bid=%d buzz=%d watch=%d surge=%d break=%d star=%d, "
+        .. "boost %dx/%dx, minOVR %d).",
+        PRESET, THRESHOLD, c.DIGEST_MAX, c.DIGEST_DAYS, c.RESERVE_SLOTS,
+        feature_flags(), c.MAX_SIGNINGS, c.MAX_BIDS, c.MAX_BUZZ, c.MAX_WATCH,
+        c.MAX_SURGE, c.MAX_BREAK, c.MAX_STARS,
+        c.BOOST_WINDOW, c.BOOST_DEADLINE, c.STAR_MIN_OVR))
 end
 
 return m
