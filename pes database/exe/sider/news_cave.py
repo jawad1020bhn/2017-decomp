@@ -1296,10 +1296,9 @@ digest_next_pass__:
     cmp dword ptr [ebp + 0x54], 0x33
     jge digest_pass__
 leave__:
-    add esp, 0x60
-    # batch J's standing card: every path converges here, the frame's
-    # memory still sits under esp, and the pushes below only reach
-    # [ebp+0x40..0x5c] -- past the flag this block has already read.
+    # batch J's standing card: every path converges here while the 0x60-byte
+    # frame at [ebp+0x00..0x5f] is still live above esp, so fcn_031538bf cannot
+    # overwrite [ebp+0x10..0x18] or race with an exception/APC.
     cmp dword ptr [ebp + 0x5C], 1
     jne queue_entry__
     mov dword ptr [ebp + 0x10], 0x{KIND_RANK:X}
@@ -1334,6 +1333,7 @@ stand_day_a__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
 queue_entry__:
+    add esp, 0x60
     cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
     je replay__
     test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_RUMOR_QUEUE:X}
