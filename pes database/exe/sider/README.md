@@ -32,15 +32,15 @@ Defaults and validation live in the linked Lua files. The references below retai
 | [MLCheck](MLCheck.lua) | Read-only check of the AI rating window and transfer-fee code. Six matches confirm those locations, not the whole executable. | [Build checks and live observations](#result-in-the-game-14-november-2026); `test_module.py` |
 | [MLMoney](MLMoney.lua) | Player values, salaries, contract years, budgets, income and prizes. With sufficient funds, tap **F6** in a focused ML game to move 4M of transfer funds into 1M of salary room; **F7** reverses it. Reopen Finance to refresh. | [Formulas, settings and verification](#mlmoney-values-wages-and-budgets); `money_cave.py`, `money_keys.py`, `test_money.py` |
 | [MLYear](MLYear.lua) | A **new** career starts in 2026/27 by default. An existing career keeps its year. | [Year and contract boundaries](#mlyearlua-version-1-a-new-career-starts-in-202627); `test_year.py` |
-| [MLTransfers](MLTransfers.lua) | AI recruitment: price ceilings, personas, rivals, squad needs, offers, sporting projects, trimming and a soft transfer-step fit rule. Requires the installed Money v7 valuation hook. To assess results, compare saves across a transfer window. | [Recruitment rules and observed windows](#mltransfers-ai-recruitment); `test_move_fit.py`, `test_transfers.py`, `test_need.py`, `test_offer.py`, `test_projects.py`, `test_trim.py` |
+| [MLTransfers](MLTransfers.lua) | AI recruitment (v11): price ceilings, personas, rivals, squad needs, offers, trimming, soft transfer-step fit, plus live x86-32 sporting projects, winter panic, incoming fit, outgrown/listed discount and 6 market presets (`nextgen` default; no wonderkid protection). Requires Money v7. | [Recruitment rules and observed windows](#mltransfers-ai-recruitment); `test_transfers_v11.py`, `test_move_fit.py`, `test_transfers.py`, `test_need.py`, `test_offer.py`, `test_projects.py`, `test_trim.py` |
 | [MLSimMatch](MLSimMatch.lua) | Skip Match and AI simulation: strength-based results, substitutions, ratings, scorers, extra time, penalties, cards, fatigue and injury. Not the played-match Team Spirit calculation. | [Simulation and tuning](#mlsimmatch-simulated-matches); `sim_cave.py`, `test_sim.py` |
-| [MatchRatings](MatchRatings.lua) | **v3:** after every **played** match, in all modes (not only Master League), the rating float at match-player `+0x1034` gets the player's goals, assists, shots on target, completed through balls, tackles won, interceptions, clearances, saves and dribbles beaten added and yellow/red cards, fouls and - for goalkeepers - goals conceded (in-frame shots faced minus saves) deducted, on top of the game's own rating. Simulated matches keep MLSimMatch's ratings. Play a match and compare the ratings screen or the ML staff report with `GOAL_BONUS` at 0. | `ratings_cave.py`, `test_ratings.py` |
+| [MatchRatings](MatchRatings.lua) | **v4:** after every **played** match, in all modes (not only Master League), the rating float at match-player `+0x1034` is adjusted with realistic pluses and minuses (open-play/PK goals, assists, non-goal shots on target vs missed shots, missed PKs, own goals, offsides, pass accuracy >=10 passes, through/long balls ok vs missed, dribbles/tackles ok vs failed, interceptions, clearances, fouls, yellow/red cards, GK saves/box saves/conceded, win/loss and GK/DF clean sheet or DF 2+ conceded for >=45 min), skips <5 min cameos, and applies a smooth soft cap above `SOFT_CAP_START` (8.0, `k=2.0`, clamp `3.0–10.0`) so 10/10 takes a historic game. Simulated matches keep MLSimMatch's ratings. | `ratings_cave.py`, `test_ratings.py` |
 | [NoFoulReplay](NoFoulReplay.lua) | The automatic in-match replay after an ordinary free-kick stoppage (the restart a foul or an offside awards) never starts: the cave returns before the trigger `fcn_02c1fe65` sends its replay messages, so play continues straight into the free kick. A penalty decision - which the game also records as restart `FREE_KICK` (5) but flags with `+0x1520 == 1` and/or `+0x153d`, the two markers its own predicate `fcn_0308c87d` reads - keeps its replay, as do goals, shots out for a goal kick or a corner and the pause-menu replay; a missing restart chain falls through to vanilla. `ENABLED = false` leaves every replay as the game shows it. Check `RESULT: installed` in `sider.log`, then commit a foul in a played match. | `foulreplay_cave.py`, `test_foulreplay.py` |
 | [SeasonAwards](SeasonAwards.lua) | The season player-of-the-year awards (World, UEFA, CONMEBOL, AFC) gain the user club's whole squad as candidates: each added player is scored exactly like the game's nominees (mean of the per-match rating field over the same match window, `MIN_MATCHES` appearances at least), the merged list is re-sorted with the game's own sorter and vanilla stages, promotes and announces the top three. `AWARDS = 0` leaves every award decision untouched. Check `RESULT: installed` in `sider.log`, then a season's award news. | `awards_cave.py`, `test_awards.py` |
 | [MLTeamSpirit](MLTeamSpirit.lua) | **v6:** updates form at **played match setup** when exactly one controller-slot-0 record matches either participant. An unrelated marked club no longer blocks it. If ownership is unclear, it keeps the previous value. Check the matchup, form and final 90–99 value in the log. | [Rules, examples and native reader](#mlteamspiritlua-version-6-team-spirit-follows-the-form-of-your-club); `test_spirit.py` |
 | [MLSimToDate](MLSimToDate.lua) | Off by default. In **Schedule**, highlight a future day, press **F8**, check the heading, then advance normally. **F9** cancels; **F10** toggles stopping for news. “Switched off” does not mean the hooks were uninstalled. | [Controls, early stops and optional date file](#install-and-use-the-in-game-control); `test_simdate.py`, `test_simdate_calendar.py` |
-| [MLGrowth](MLGrowth.lua) | **v8:** the tracked squad's exp and training follow an age curve x potential x playtime; every other player gets a hash-driven season on the attributes his position is rated by, with personal ceilings and five decline families. Nothing is stored, so a reload changes nothing. Check a season transition, not just startup OVR. | [Growth mechanics, §12](../MASTER_LEAGUE.md#122-the-growth-system); `growth_cave.py`, `test_growth.py`, `growth_twin.py` |
-| [MLRanking](MLRanking.lua) | The hidden club pecking order (place, points, level - what the AI, negotiation boldness and money formulas read) moves with real results: every played match adds `result x 50 + goal difference x 10` points to both ranked clubs, weighted by the opponent's place, divided by `SCALE` (50000 puts a champion season about +19 and a mid-table season about +5 on top of the game's own event credits). With `FORM` on (the default) each fixture's credit halves for every year past the last two seasons, read from the fixture's own date against the game's day-begin call, so old seasons count less without a single stored counter. Base points are never written, vanilla still sorts the table and rewrites the places, and right after that sort the cave re-runs the game's own level-band pass, so the levels follow the new places in the same run; `SCALE = 0` switches the movement off. Check `RESULT: installed` in `sider.log`, then the table after 28 Jun / 29 Dec. | [The club ranking, §16](../MASTER_LEAGUE.md#16-the-club-ranking); `ranking_cave.py`, `test_ranking.py` |
+| [MLGrowth](MLGrowth.lua) | **v9:** next-gen realistic growth & aging for every Master League player with presets (`nextgen` default, `realistic`, `wonderkids`, `harsh_aging`, `vanilla_plus`, `custom`). Fixes v8's single-year decline bug (now staggered multi-family progressive decline with a late-career cliff past `EXTRA_DECLINE_AGE`), sticky youth derailment past age 20, smooth headroom taper to `(top - value)`, consolidation on trajectory `q`, `F_W12`/`T_POSH` overlap on AMF/DMF/CMF, and 5th-selector truncation in `T_DECL`; adds already-elite (`>=88`) star protection and veteran (`28..33`) cognitive/passing growth, plus preset parity for the tracked squad (`RATE_SCALE`, `PLAYTIME_WEIGHT`, `DECLINE_START`, `DECLINE_TECH`). Reload-safe & save-safe. Check a season transition, not just startup OVR. | [Growth mechanics, §12](../MASTER_LEAGUE.md#122-the-growth-system); `growth_cave.py`, `test_growth.py`, `growth_twin.py` |
+| [MLRanking](MLRanking.lua) | The hidden club pecking order (place, points, level - what the AI, negotiation boldness and money formulas read) moves with real results (v2): presets `realistic` (default), `volatile`, `conservative`, `vanilla_plus`, or `custom`. Every played match adds signed `W/D/L` points (`150 / 50 / -20`) plus capped goal-difference points (`GD_MULT=12`, `GD_CAP=4`), an optional away-win bonus (`+15%` when positive), and knockout round multipliers (`R16=125%`, `QF=140%`, `SF=160%`, `Final=200%` on `word [match+0x06] & 0xfff` = `0x32`..`0x35`), weighted by the opponent's place, decayed by half per year beyond `FULL_YEARS` (default 2) when `FORM` is on, divided by `SCALE` (50000), and clamped to `[-MAX_DELTA, +MAX_DELTA]` (`120`, `0` disables). Base points are never written, vanilla still sorts the table and rewrites the places, and right after that sort the cave re-runs the game's own level-band pass (`fcn_036720d7`); `SCALE = 0` switches the movement off under any preset. Check `RESULT: installed` in `sider.log`, then the table after 28 Jun / 29 Dec. | [The club ranking, §16](../MASTER_LEAGUE.md#16-the-club-ranking); `ranking_cave.py`, `test_ranking.py` |
 | [MLNews](MLNews.lua) | The ranking news arms when the place really moved: on the first of every month in Master League, if the club's place is at least `THRESHOLD` (default 3) away from the event-31 reference at `mode+0xe4c150` and no `0x44` record is already pending, the cave posts the game's **own** trigger with the vanilla armer's byte-identical arguments through the game's own poster (`fcn_031538bf`). The item therefore lands on exactly the screens vanilla puts it on - the general news feed (`InfoNewsGeneral`, `fcn_03685f6c`) and the staff report (`fcn_036d0796`) - because nothing new is routed anywhere. No counter is stored: the gap, the pending check and the day all come from the mode object each run. The same cave also arms the Competition board's decisive-fixture item (kind `0x19`) any day in Master League or Business League: for every competition vanilla itself would name (never ids `0x38/0x39/0x3a/0x67`, host club grade 5, the competition's flag at `+0x208` = 1) that owns a fixture whose `round & 0xfff` is `0x35` and whose date is still ahead of today, with no `0x19` record pending for that competition - posted with `fcn_0360a350`'s own eight arguments through the game's own poster, so `fcn_036a91cc` / `fcn_036a8bf7` (InfoNewsCompe) read it exactly as they read vanilla's (test_reader proves it: the builder formats text `0x11601cd` from the cave's record). And the After-match screen gets a world story on the morning after a matchday: the cave's second block, hooked into that entry's own first call, fills the empty match-in-focus channel (`mode+0xdd0600`) with yesterday's finished world match -- never the user's own fixtures, never competitions `0x38/0x39/0x3a/0x67` -- and the game's own builders format it (test_reader_am: texts `0x11400e7`-`0xe9` reach the feed); the write lives only until the next day-begin clear or day-end overwrite, exactly like vanilla's own. The same day-begin path also keeps the rumor queue fed: the rumor poster `fcn_03624b9b` appends to the entry queue at `mode+0xd5f9f4` only while bit 0 of `mode+0xd604e8` is clear, and nothing in the game ever clears that bit, so after the first rumor entry of a save the queue dried up; the cave clears bit 0 (never bit 1, the training step's) only while the queue holds nothing pending, and the game's own poster feeds it again -- the staff-report and detail lines come back with the game's own texts (test_cave_queue). The leader card (kind `0x45`) arms once the same way: after the competition walk the cave posts vanilla's own second day-begin push -- byte-identical arguments, only while no `0x45` record is pending -- and the General board's readers (`fcn_036866a1` / `fcn_03686a42`) name the live leader from mode state on every render, so one arm stays true forever (test_cave_leader, test_reader_general: texts `0x11601bd` / `0x11601be` reach the feed). And on the window's own last day -- 31 Jan / 31 Aug, Master League or Business League, the day's news skip flag `mode+0xddcf04` clear, no `0x36` record pending -- the cave posts the Competition board's deadline-day card (kind `0x36`) with day_end's own eight constant arguments through the game's own poster, and the board's own builder reads it back (test_cave_window, test_reader_window: texts `0x11402c7`, `0x114035d`, `0x114035e` reach the feed). `ENABLE = false` leaves the game alone. Check `RESULT: installed` in `sider.log`, then the news on the first of a month after your club has moved three places, or on any day a decisive match is coming up. | [The news, §17](../MASTER_LEAGUE.md#17-the-news); `news_cave.py`, `test_news.py` |
 
 ## Developer workflow
@@ -512,11 +512,44 @@ real save, or that Sider's file callbacks arrive at a particular time.
 ## MLTransfers: AI recruitment
 
 Version 2 ran in the game: one transfer window played with it was read from two save
-files (see "What the second window showed" below). **Versions 3 to 10 have run in the
-emulator only.** Version 10 has a focused emulator check for its new routine, but has not
-been tested through a full transfer-planning run or a real game window. It needs
-`MLMoney.lua` version 7 as before. The price ceiling of version 1 is still there and is
-described in the next section.
+files (see "What the second window showed" below). **Versions 3 to 11 have run in the
+emulator only.** Version 11 keeps the existing `MLMoney.lua` version 7 dependency and
+moves its new runtime cleanly into the free tail of `MOOD_CAVE` (`0x03fc8b00..0x03fc911b`,
+leaving 485 bytes spare before `0x03fc9300`) with zero extra hook sites and zero size
+change to `CAVE_2` or `INCOMING_CAVE`.
+
+### New in version 11: live sporting projects, winter panic, incoming fit, outgrown/listed discount & presets
+
+Version 11 replaces the log-only `SPORTING_PROJECTS` setting of version 10 with real
+x86-32 code generated by `transfers_v11.py` and embeds it inside `MOOD_CAVE`:
+
+- **Layout**: `V11_CFG` at `0x03fc8b00` (64 B), `V11_CACHE` at `0x03fc8b40` (112 B,
+  zeroed on load), `V11_CODE` at `0x03fc8bc0..0x03fc911b` (1,371 B). Three in-place call
+  patches replace the original bytes inside `CAVE_2` (`0x047d4e54`) and `INCOMING_CAVE`
+  (`0x047d6625`, `0x047d6740`). `MOOD_CAVE` is written whenever `PERSONA`, `CEILING`, or
+  `INCOMING` is enabled so these calls never jump into uninitialized memory.
+- **Market presets (`PRESET`)**: `nextgen` (default, `flags = 0x0f`), `realistic`,
+  `dynamic_market`, `strict_loyalty` (`flags = 0x06`), `vanilla_plus` (`flags = 0x00`,
+  exact v10 behavior), or `custom`.
+- **Real `SPORTING_PROJECTS` (`0x01`)**: deterministic FNV-1a selection of up to
+  `PROJECT_COUNT` AI clubs from global rank `1..PROJECT_RANK_MAX` in `TOP_FIVE_LEAGUES`
+  (up to 8 league IDs, excluding the user club); cached per career seed and applied as
+  `+PROJECT_CEILING_BOOST%` ceiling expansion on priority need in both AI-to-AI and
+  `INCOMING` deals.
+- **Real `WINTER_PANIC` (`0x02`)**: `+WINTER_PANIC_PCT%` ceiling premium for clubs in
+  need during `WINTER_MONTH` (both AI-to-AI and `INCOMING`).
+- **Real `INCOMING_FIT` (`0x04`)**: soft transfer-step fit on `INCOMING` offers for the
+  user's contracted, unlisted players (`4`-point tolerance, `5%` per excess point capped
+  at `INCOMING_FIT_MAX%`, halved at age 30+, deterministic draw; never blocks `need` or
+  free/listed deals).
+- **Real `OUTGROWN_DISC` (`0x08`)**: `+OUTGROWN_DISC_PCT%` ceiling room for listed or
+  outgrown players (`channel == 1` or `[player + 0xb8] & 0x60000000`) in AI-to-AI deals.
+- **Explicitly excluded**: wonderkid protection is not implemented.
+- **Verified by**: `test_transfers_v11.py` (`ok 1..5`: bounds & patch sites,
+  `v11_ensure_projects` parity, `v11_limit_hook`, `v11_incoming_hook`, and `lupa` load
+  checks across all 6 presets, `PERSONA = false`, 5 fault rejections, and zero
+  wonderkid code) plus `test_move_fit.py`, `test_trim.py`, `test_transfers.py`,
+  `test_need.py`, `test_offer.py`, and `test_safety.py`.
 
 ### New in version 9: squad pressure
 
@@ -2448,28 +2481,41 @@ Read from the DLL's code and strings, not run:
   `0x03fc8900`-`0x03fc92ff` (0xa00 bytes: deal-mood data/routine and, when
   `PERSONA` is on, transfer-fit data at `0x03fc890c` and its routine at `0x03fc8a00`).
   The mood routine remains at `0x03fc8910`; `MLMoney.lua` uses `0x03fc9300`–`0x03fc943f`
-  for budget keys. `MatchRatings.lua` takes `0x03fc9460`–`0x03fc9710` (689 bytes, config
-  and cave code; v3 moved it here from `0x03fc9500`, which the conceded term would have
-  pushed into SeasonAwards' cave) in the same `.trace` run, 32 bytes clear of those keys
-  and 111 bytes before `SeasonAwards.lua`; it rewrites the `call fcn_03064aa1` at
-  `0x03056f33` and `0x03057015` (the 8-byte patterns start at `0x03056f30` and
-  `0x03057012`).
-  `SeasonAwards.lua` takes `0x03fc9780`–`0x03fc9b6c` (1,005 bytes, config and cave code)
+  for budget keys. `MatchRatings.lua` v4 moved out of `.trace` (`0x03fc9460`–`0x03fc977f`
+  is free again) to `0x02598400`–`0x02598942` (1,347 bytes: `0xc0` data + 1,155 code)
+  in the `.code` zero tail after `NoFoulReplay.lua` (`0x02598300`); it rewrites the
+  `call fcn_03064aa1` at `0x03056f33` and `0x03057015` (the 8-byte patterns start at
+  `0x03056f30` and `0x03057012`).
+  `SeasonAwards.lua` (v2) takes `0x03fc9780`–`0x03fc9ce3` (1,379 bytes: 144 B config/scratch + 1,235 B cave code, 189 B free before `0x03fc9da0`)
   in the same run, 12 bytes after MatchRatings' cave and ending before `0x03fc9da0`; it
   rewrites the five bytes at `0x03669c92`, the `55 89 E5 83 EC` prologue of the award
   stager `fcn_03669c92` (the `1C` at `0x03669c97` stays, the cave replays it).
-  `MLRanking.lua` version 2 takes `0x02597400`–`0x0259769d` (669 bytes: the 12-byte
-  config -- `SCALE`, `FORM` and the packed today dword -- plus 657 bytes of cave code)
-  in the tail of `.code`, 4.1 MB of zeros from `0x025973d8` that no other module uses
-  (`.trace` and `.xcode` are fully claimed); it rewrites the five bytes at `0x03675fb3`,
-  the `e8 rel32` call from `fcn_03675b95` to the ranking sorter `fcn_03673ef9`, into a
-  call to the cave (the cave credits the fixtures, runs that same sorter, then re-bands
-  the levels with `fcn_036720d7`, so vanilla sorts and levels either way). Version 1's
-  cave at `0x03fc9b70`–`0x03fc9d85` in `.trace` is free again: `0x03fc9b70`–`0x03fc9da0`
-  (560 bytes, after SeasonAwards' cave, before the function at `0x03fc9da0`).
-  `MLNews.lua` takes `0x02597700`–`0x02597d60` (1632 bytes: the 8-byte config --
-  `ENABLE` and `THRESHOLD` -- plus 1624 bytes of cave code in two blocks) in the
-  same `.code` run, 0x63 bytes after MLRanking's cave; it rewrites the five bytes
+  `MLRanking.lua` (v2) takes `0x02597400`–`0x02597777` (887 bytes: the 60-byte
+  config -- `SCALE`, `FORM`, packed today dword, `FULL_YEARS`, signed `WIN_PTS`,
+  `DRAW_PTS`, `LOSS_PTS`, `GD_MULT`, `GD_CAP`, `AWAY_BONUS`, `KO_R16`, `KO_QF`,
+  `KO_SF`, `KO_FINAL`, `MAX_DELTA` -- plus 827 bytes of cave code, 2,953 B free
+  before `NoFoulReplay` at `0x02598300`) in the tail of `.code`, 4.1 MB of zeros
+  from `0x025973d8` that no other module uses (`.trace` and `.xcode` are fully
+  claimed); it rewrites the five bytes at `0x03675fb3`, the `e8 rel32` call from
+  `fcn_03675b95` to the ranking sorter `fcn_03673ef9`, into a call to the cave
+  (the cave credits the fixtures, runs that same sorter, then re-bands the levels
+  with `fcn_036720d7`, so vanilla sorts and levels either way).
+  `MLNews.lua` (v4) takes `0x02598a00`–`0x02599a71` (4209 bytes: the 64-byte
+  config -- `ENABLE`, `THRESHOLD`, `DIGEST_MAX` (default 24, max 60), `FLAGS`
+  (15 feature bits, default `0x7fff`), daily caps `MAX_BIDS` (8, max 30),
+  `MAX_BUZZ` (6, max 30), `MAX_WATCH` (6, max 30), `MAX_STARS` (15, max 40),
+  `MAX_SIGNINGS` (15, max 40), `MAX_SURGE` (2, max 10), `MAX_BREAK` (2, max 10),
+  `DIGEST_DAYS` (3, 1..7), `RESERVE_SLOTS` (24, 0..100), `STAR_MIN_OVR` (0,
+  0..99), `BOOST_WINDOW` (2), `BOOST_DEADLINE` (3) -- plus 4145 bytes of cave
+  code in two blocks, in the `.code` zero run after `NoFoulReplay` at
+  `0x02598300` and `MatchRatings` v4 at `0x02598400`–`0x02598942`). v4 adds a
+  multi-day rolling digest lookback (outer stage priority across `DIGEST_DAYS`),
+  a live free-slot reserve guard (`RESERVE_SLOTS`) so native game story events
+  never starve, transfer-window intensity boosting (Jan/Jul/Aug and 31 Jan/Aug
+  Deadline Day), optional live OVR superstar filtering via `fcn_03822835`,
+  always-on per-pair dedup for multi-card daily spotlights, and a one-line
+  `PRESET` selector (`nextgen` / `ultra` / `balanced` / `custom`). It rewrites
+  the five bytes
   at `0x03676021`, the `e8 rel32` call that opens `fcn_03676016` (the day-begin
   step that asks events 31 and 45) and targets `fcn_0381c0e5`, into a call to the
   cave (the cave runs its first-of-month checks, posts the game's own `0x44` news
@@ -2510,16 +2556,18 @@ Read from the DLL's code and strings, not run:
   fills every slot the two-context config (`*(mode_obj+0x34) + 0x53bc0 +
   ctx*0x520`, `>> 7`, `0xff` = no slot) maps, though every reader in the exe
   reads slot 0, so the default config collapses to the one cell.
-  `MLGrowth.lua` version 8 uses what is left of the `.link` gaps:
+  `MLGrowth.lua` (v9) uses what is left of the `.link` gaps:
   `0x047d5b8c`-`0x047d5bde` (the age curve, 83 of the 84 bytes between
   `MLSimMatch.lua`'s hook code and its scoreline tables), `0x047d6377`-`0x047d63f6`
   (the exp award, 128 bytes, up to `MLTransfers.lua` version 6),
-  `0x047d6e50`-`0x047d6ec3` (the award arithmetic, 116 of the 174 bytes; version 7's
-  season walk was here), and `0x047d6efe`-`0x047d6f4b` (the training scale, 78 bytes,
-  still 20 short of `MLSimToDate.lua`'s hook).  Its season walk and tables moved out of
-  `.link` entirely: they sit in the `.trace` page behind the day step
-  `0x02e8b198`-`0x02e8b9b8` (the hash chain, 0x600 bytes of code, then 0x200 bytes
-  of tables), where no other module of the set lives.  The old `.xcode` gap
+  `0x047d6e50`-`0x047d6ec3` (the award arithmetic, 116 of the 174 bytes; `DECLINE_START`
+  imm8 patched at `0x047d6ea1`), and `0x047d6efe`-`0x047d6f4b` (the training scale,
+  78 bytes, still 20 short of `MLSimToDate.lua`'s hook).  Its season walk, 40-byte v9
+  runtime config (`0x02e8b770`-`0x02e8b797`, 8 active dwords + 2 reserved) and tables
+  live inside the exact same `.trace` page behind the day step `0x02e8b198`-`0x02e8b998`
+  (HB 43 B, walk 1,270 B ending at `0x02e8b6c6` with 170 B spare before `CFG`, then
+  512 B tables at `0x02e8b798`, with `F_W12` moved to `TBL+0x1f4` clear of `T_POSH` and
+  `T_DECL` storing all 5 selectors cleanly), where no other module of the set lives.  The old `.xcode` gap
   `0x047d3f07`-`0x047d3f9c` (the version-3 season award) is free again.
   `MLSimToDate.lua` also
   checks and uses `0x0298c0e0`-`0x0298c1ff` in the writable, zero-filled `.text` stub

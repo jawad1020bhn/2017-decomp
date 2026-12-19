@@ -1,77 +1,62 @@
--- MLGrowth.lua, version 8: a factor model for every Master League player
+-- MLGrowth.lua, version 9: next-gen realistic growth & aging for every Master League player
 -- (Sider Lua module).  Made for PES2017.exe sha256 44b0caaa...
 --
--- What the game does (MASTER_LEAGUE.md, section 12): Master League keeps growth
--- records for about fifty players only -- the user's squad and the youth team.  Every
--- other player of the game (19,871 of 19,921 in the test save) has no record, gets no
--- experience and is frozen for his whole career; once a season a walk over all players
--- raises only their age.  The fifty grow through one exp award, whose amount is the
--- same at every age.
+-- What version 9 upgrades over version 8 (no save file data is modified):
+--   1. Progressive multi-family AI decline: fixes v8's single-year `==` bug so veterans
+--      keep declining across pace, stamina, strength, technique and cognitive families
+--      (staggered every other year, then every year past EXTRA_DECLINE_AGE + pos shift).
+--   2. Sticky youth derailment: two consecutive bad draws before age 20 now penalize
+--      ceiling & talent for the player's whole career (v8 dropped the penalty at age 21).
+--   3. Smooth ceiling headroom: growth tapers smoothly relative to (top - value) instead
+--      of racing into a brick wall at the personal ceiling.
+--   4. Consolidation fix: post-breakout consolidation scales trajectory `q` by 3/4,
+--      matching growth_cave.py's Python model point for point.
+--   5. Star protection: already-elite (>= 88) attributes are protected from arbitrary
+--      scarcity-gate stalls in season 1.
+--   6. Veteran tactical/cognitive focus: ages 28..33 keep cognitive & passing growth alive
+--      even as pace declines.
+--   7. Presets & tracked-squad parity: choose a preset below (or "custom") to tune both
+--      the ~19,900 AI players AND your ~50 tracked squad players (rate scale, playtime
+--      weight, decline start age, technical decline ratio).
 --
--- What version 8 changes, in the running game only (no file is touched):
+-- Reload-safe & save-safe: every AI calculation is a pure hash of (player id, age, pos);
+-- nothing extra is written to the save file.
 --
---   A. The exp award fcn_038b2fc4 (the tracked fifty) keeps version 6's arithmetic: the
---      exp times an age curve, a potential scale and the playtime of the cycle; decline
---      dampened to a quarter except the physical fields from 31.  The youth steps of the
---      curve are eased (x1.50 at 15-17, x1.25 at 18-21): version 6 made 15-17 *faster*
---      than the game, which was the point the outcomes disagreed with.
---   C. The two training-focus calls of the after-match step run their exp through the
---      same curve and scale before the game turns it into levels.
---
---   B. The season walk (hook B) is now the whole growth model for the AI players, and no
---      longer a hand-set multiplier on the game's own rate.  Version 6 added 1.75/1.50/
---      ... points a season on one ability; a season now awards
---
---          points = BASE(age, archetype) x TRAJ(form) x PLAY(role) x HEAD(ceiling)
---
---      on up to twelve attributes the player's position is actually rated by (the game's
---      own weight rows: finishing, attack and ball control for a CF; defending for a CB),
---      the season reaching six to twelve of them, by the same hash.
---      Everything is a hash of (player id, age), so no state is stored and a reload
---      changes nothing:
---        - ARCH: four archetypes from the first hash byte (early 12%, normal 62%, late
---          12%, limited 14%): a fast starter who fades, the ordinary curve that peaks at
---          26-28, a late bloomer that is still growing at 30, and the academy product
---          who plateaus at 21.
---        - TRAJ: form is an AR(2)-shaped chain (0.5 of the age-2 draw, 0.3 of age-1,
---          0.2 of this one), so good seasons follow good ones.  A breakout season is
---          followed by a consolidation season; two bad draws in a row before 20 derail
---          a career for good (talent and ceiling down).
---        - PLAY: the season's role -- a starter, a rotation player, a fringe player --
---          from the same hash byte (AI minutes are not readable from the cave).
---        - HEAD: a personal ceiling of the ability, and a talent that sets how fast the
---          attributes climb to it, so the drag starts four points below the ceiling, not
---          at a fixed 75.  The universal 86+/89+ scarcity gates stay.
---        - DECLINE: five families with their own start age (pace 27, stamina 29,
---          strength 32, technique 33, cognitive 34) shifted by the position
---          (a GK three years later, a winger one year earlier), one point a season per
---          family, down to 45.
---
--- What the numbers are: `growth_twin.py` replays the model over the whole database for
--- twenty seasons and checks the outcomes the shape was solved for -- career gains of
--- +18..25 (elite), +10..15 (regular), +5..8 (squad), +2..4 (limited), a peak age of
--- 26-27, the elite at 1-2 per cent of the population, and a league mean that stops
--- moving.  Run it before changing a table here.
---
--- It first checks that the game holds the expected code at every place it touches and
--- that its caves are zero.  If anything differs it writes nothing and says so in
--- sider.log.
---
--- Install: copy this file into the "modules" folder next to sider.exe and add
---     lua.module = "MLGrowth.lua"
--- to sider.ini. The season walk now writes in the .trace page behind the day step
--- fcn_0362752f (0x02e8b198), where no other module of the set lives, so the load order
--- against MLSimMatch matters no longer; its other caves reuse the .link gaps of
--- version 7 (the exp award code sits where version 7's E1 was).
--- Remove the line and restart PES to restore vanilla growth; development already saved
--- by the game is not undone.
---
--- It needs no other module, and no other module needs it. Its write ranges are
--- separate from the matching SimMatch, Money, Transfers and SimToDate modules.
---
--- Uses only: log, memory.read, memory.write, string, table, tonumber.
+-- Uses only: log, memory.read, memory.write, string, table, tonumber, math.
 
 local m = {}
+
+-- ==================== SETTINGS ====================
+-- Presets: "nextgen" (default), "realistic", "wonderkids", "harsh_aging",
+--          "vanilla_plus" (exact v8 behavior), or "custom"
+local PRESET = "nextgen"
+
+-- Used only when PRESET = "custom":
+local FLAG_PROG_DECLINE  = true   -- staggered progressive multi-family AI decline
+local FLAG_STICKY_DERAIL = true   -- youth derailment persists past age 20
+local FLAG_SMOOTH_HEAD   = true   -- smooth headroom taper toward personal ceiling
+local FLAG_CONSOL_TRAJ   = true   -- post-breakout consolidation scales trajectory q
+local FLAG_STAR_PROTECT  = true   -- protect already-elite (>=88) players from stalls
+local FLAG_AGE_FOCUS     = true   -- ages 28..33 keep cognitive/passing growth alive
+local GROWTH_PCT         = 100    -- AI growth threshold scale % (25..250)
+local DECLINE_SHIFT      = 0      -- shift all 5 AI decline start ages (-6..6)
+local DECLINE_RATE       = 100    -- % chance per active AI decline trigger (0..100)
+local CEIL_BONUS         = 0      -- global AI ceiling shift (-10..10)
+local DERAIL_PEN         = 3      -- ceiling penalty after youth derailment (0..10)
+local DECLINE_FLOOR      = 45     -- AI decline minimum attribute floor (40..60)
+local EXTRA_DECLINE_AGE  = 34     -- steep every-year AI decline age (+pos shift, 28..50)
+local RATE_SCALE         = 1.00   -- tracked-squad exp curve multiplier (0.25..2.50)
+local DECLINE_START      = 29     -- tracked-squad full physical decline age (25..40)
+local DECLINE_TECH       = 0.35   -- tracked-squad non-physical decline ratio (0.00..1.00)
+local PLAYTIME_WEIGHT    = 0.25   -- tracked-squad min playtime factor (0.00..1.00)
+
+local PRESETS = {
+    nextgen      = { flags = 0x3F, growth_pct = 100, decline_shift =  0, decline_rate = 100, ceil_bonus =  0, derail_pen = 3, floor = 45, extra_age = 34, rate_scale = 1.00, decline_start = 29, decline_tech = 0.35, playtime_weight = 0.25 },
+    realistic    = { flags = 0x3F, growth_pct =  85, decline_shift =  0, decline_rate = 100, ceil_bonus = -2, derail_pen = 4, floor = 45, extra_age = 33, rate_scale = 0.85, decline_start = 29, decline_tech = 0.40, playtime_weight = 0.30 },
+    wonderkids   = { flags = 0x3F, growth_pct = 130, decline_shift =  1, decline_rate =  85, ceil_bonus =  3, derail_pen = 2, floor = 48, extra_age = 35, rate_scale = 1.25, decline_start = 31, decline_tech = 0.25, playtime_weight = 0.20 },
+    harsh_aging  = { flags = 0x3F, growth_pct =  95, decline_shift = -2, decline_rate = 100, ceil_bonus = -1, derail_pen = 5, floor = 42, extra_age = 32, rate_scale = 0.95, decline_start = 27, decline_tech = 0.55, playtime_weight = 0.30 },
+    vanilla_plus = { flags = 0x00, growth_pct = 100, decline_shift =  0, decline_rate = 100, ceil_bonus =  0, derail_pen = 3, floor = 45, extra_age = 34, rate_scale = 1.00, decline_start = 31, decline_tech = 0.25, playtime_weight = 0.20 },
+}
 
 -- Generated by growth_cave.py (do not edit by hand; test_growth.py checks this block)
 local CAVE_CURVE = 0x047d5b8c
@@ -85,11 +70,17 @@ local CAVE_B2_SIZE = 116
 local CAVE_HB = 0x02e8b198
 local CAVE_HB_SIZE = 43
 local CAVE_WALK = 0x02e8b1d0
-local CAVE_WALK_SIZE = 795
+local CAVE_WALK_SIZE = 1270
+local CAVE_CFG = 0x02e8b770
+local CAVE_CFG_SIZE = 40
 local CAVE_DATA = 0x0298c200
 local CAVE_DATA_SIZE = 236
 local CAVE_SEASON = 0x02e8b798
 local CAVE_SEASON_SIZE = 512
+
+local B2_DECLINE_START_OFF = 82 -- 1-based byte offset of imm8 in `cmp ebx, 0x1f`
+local AGE_MULT_BASE = { 1.50, 1.50, 1.50, 1.25, 1.25, 1.25, 1.25, 1.00, 1.00, 1.00,
+                         0.75, 0.75, 0.75, 0.50, 0.50 } -- ages 15..29; 30+ = 0.25
 
 local BLOCKS = {
     { "age curve code", CAVE_CURVE, "8d43f10fb68010c2980250db0424d80dd8c29802588d43f10fb68858c2980285c9742b8d469df7d883fe4b7c0883fb157f0383c00450db04245851db042458def9d9e8dbf1dbc1d9c9ddd8dec9c3ddd8d9eec3" },
@@ -97,9 +88,10 @@ local BLOCKS = {
     { "training scale code", CAVE_FOCUS, "5356575589e583ec10894df88b5f1cc1eb0783e33f8d45fc6a00508d472c50e8f61c06ff83c40c0fb6f0e85fecffffdb4518dec983ec04db1c24ff75148b4df8e8a6a7e4fe89ec5d5f5e5bc20800" },
     { "exp award code 2", CAVE_B2, "d902e835edffffdec9837d20027421db45f8d835dcc29802d9e8dbf1dbc1d80de0c29802d805e4c29802d9c9ddd8dec9d91aeb2cd9028b45188b0031c983f82677070fb68890c29802d905e8c2980283fb1f7c0885c97404ddd8d9e8dec9d91a89ec5d5f5e5b5589e581ec3c020000e909c10dff" },
     { "hash chain", CAVE_HB, "538b44240869c06bcaeb850344240c69c035aeb2c289c3c1eb0f31d869c02debd42789c3c1eb1031d85bc3" },
-    { "season walk code", CAVE_WALK, "fc609c89e583ec4889f783bfa8000000ff0f84f5020000a1e00365028b40308d804001d10089c1ff7730ff772ce8b3022b0084c00f85d2020000ff772c6a00e884ffffff83c4080fb6c80fb6d083e10fc1ea0383e2070fb6926cb9e8028855f40fb6895cb9e802884df50fb6848ab9b8e8028845f60fb6848ac9b8e8028945f88b471cc1e80783e03f8945fc83f80f0f827702000083f83c0f836e020000ff772cff75fce81fffffff83c4088845d40fb64df6837dfc1477368b45fc488945ecff772c50e8fffeffff83c4083c60731fff4decff772cff75ece8eafeffff83c4083c60730a498b45f883e8038945f8894dec8b45fc48ff772c50e8c9feffff83c4088b4dec3ce072068d0c49c1e902884df68b45fc83e80f83f8110f87830100000fb64df58d0cc98d0c4d98b7e8020fb60c08894df085c90f8466010000c745e80000000031c98b45fc29c851ff772c50e872feffff83c408590fb6c00fb69180b9e8020fafc20145e84183f90372d78b45e8c1e8083dff0000007605b8ff000000c1e8050fb680a0b8e8020fb655d4c1ea050fb692a9b8e8020fafc28945e485c00f84fc0000008b4f04c1e91c83e10f83f910720231c98d0c49c1e10281c1e0b7e802894de00fb655d4c1ea050fb692b1b8e8028955dcc745d8000000008b55d83b55dc0f83b90000008b45e00fb634108975d08d45cc505689f9e8dfc499008b75cc3b75f80f838f0000000fb64df6ba6300000029f20fafd1c1ea0483fa087605ba080000008955c80fb64dd483fe59720881f9d2000000726083fe56720881f98000000072538b4df00faf4de40faf4dc8d1e9894dc40fb645d48b55d86bd22501d025ff0000008945c03b45c4732a8b4dc4d1e9ba0100000039c87305ba0200000001f283fa637605ba6300000052ff75d089f9e844cd9900ff45d8e93bffffff8b4f04c1e91c83e10f0fbe997cb9e80231f68d04f5e8b8e8020fb60801d93b4dfc753f0fb6480385c974378945e08b45fcd1e831d2f7f18b4de00fb65411048955d08d45cc505289f9e8eec399008b4dcc83f92d760c4951ff75d089f9e8dacc99004683fe0572aa89ec9d618b1518e54f02e955827900" },
+    { "season walk code", CAVE_WALK, "fc609c89e583ec5089f783bfa8000000ff0f84d0040000a1e00365028b40308d804001d10089c1ff7730ff772ce8b3022b0084c00f85ad040000a170b7e8028945bcff772c6a00e87cffffff83c4080fb6c80fb6d083e10fc1ea0383e2070fb6926cb9e8028855f40fb6895cb9e802884df50fb6848ab9b8e8028845f60fb6848ac9b8e802030580b7e80283f82d7d05b82d00000083f8637e05b8630000008945f88b471cc1e80783e03f8945fc83f80f0f823004000083f83c0f8327040000ff772cff75fce8fdfeffff83c4088845d48b45fc48ff772c50e8eafeffff83c4088945b4c745b800000000f745bc02000000743fbb110000008b75fc83fe147e05be1400000039f37f6b8d43ffff772c50e8b2feffff83c4083c6073138d43feff772c50e89ffeffff83c4083c60722643ebd3837dfc14773c8b45b43c6073358b45fc83e802ff772c50e879feffff83c4083c60731fc745b8010000000fb64df685c9740449884df68b45f82b0584b7e8028945f8f745bc0800000075148b45b43ce0720d0fb64df68d0c49c1e902884df6c745f0000000008b45fc83e80f83f81177190fb64df58d0cc98d0c4d98b7e8020fb60c08894df085c97522f745bc200000000f84470200008b45fc83f81c0f823b02000083f8210f8732020000c745e80000000031c98b45fc29c851ff772c50e8d1fdffff83c408590fb6c00fb6918cb9e8020fafc20145e84183f90372d78b45e8c1e8083dff0000007605b8ff000000c1e8050fb680a0b8e802f745bc08000000741685c00f84d30100008b4db480f9e072068d0440c1e8020fb655d4c1ea050fb692a9b8e8020fafc28945e485c00f84a90100008b4f04c1e91c83e10f8d0c49c1e10281c1e0b7e802894de00fb655d4c1ea050fb692b1b8e8028955dcc745d8000000008b55d83b55dc0f836d0100008b45e00fb634108975d08b4df0f745bc20000000742b8b45fc83f81c722383f821771e89f083e80e83f8177714bbd30600000fa3c3730a83f9037305b90300000085c90f841c010000894dec8d45cc505689f9e8e4c399008b75cc8b5df8f745bc10000000741883fe5872138d460283f8637e05b86300000039d87e0289c339de0f83de000000f745bc10000000740583fe5873260fb64dd483fe59720c81f9d20000000f82bb00000083fe56720c81f9800000000f82aa0000000fb64df6f745bc04000000741889da29f283fa08730b0fafd183c203c1ea03eb1189caeb0dba6300000029f20fafd1c1ea0483fa087605ba080000008955c88b4dec0faf4de40faf4dc8d1e9a174b7e80283f864740e0fafc131d2b964000000f7f189c1894dc40fb645d48b55d86bd22501d025ff0000008945c03b45c4732a8b4dc4d1e9ba0100000039c87305ba0200000001f283fa637605ba6300000052ff75d089f9e8d7cb9900ff45d8e987feffff8b4f04c1e91c83e10f0fbe997cb9e80231f68d04f5e8b8e8020fb60801d9f745bc01000000745e8b157cb7e80285d20f8497000000030d78b7e8028b55fc39ca0f8c86000000518b0d8cb7e80201d939ca597d0a29caf7c201000000756e8b0d7cb7e80283f9647321500fb645d46bd63701d031d251b964000000f7f1595839ca7349eb053b4dfc75420fb6480185c9743a8945e08b45fcd1e831d2f7f18b4de00fb65411028955d08d45cc505289f9e81ac299008b4dcc3b0d88b7e802760c4951ff75d089f9e803cb99004683fe050f823cffffff89ec9d618b1518e54f02e97a807900" },
+    { "v9 config block", CAVE_CFG, "3f00000064000000000000006400000000000000030000002d000000220000000000000000000000" },
     { "growth tables", CAVE_DATA, "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0606060505050504040403030302020101010101010101010101010101010101010101010101010101010101010101010101010101010101000000000000000000000000000000001919191313130c0c0c050505010101010101010101010101010101010101010101010101010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010101000101010000111114141417141414171f1f1a25141413131111110f1111110f0f0f101f11110000803e0000a041cdcc4c3fcdcc4c3e0000803e" },
-    { "season tables", CAVE_SEASON, "100f0e0c0a070402010000000000000000000d0e0f0e0d0b090705040302010000000000050607090b0c0d0e0e0d0c0a07040100000012100e0b0805030100000000000000000000130e12111f2320211622240f2311120e1314151f2225202111120e1f231315251422202111120e1f2313152514222021111214130e15231f2520210f1512141125190f0e202124171112141525230e1f0f202110111f231225150e14190f1013111f231225150e14190f10130f1716241f2021250e1011121f0f111523251724120e20211f0f111523251724120e2021101d1a1b1c2420210e0f1112130e12111f2320211622240f130e12111f2320211622240f130e12111f2320211622240f00040608080a0a0c1003030404040404020c0c0b0a0908070606070808050607080506080803030404484e565b464c545c484e585c3e42464a032d000000000000000000000000001b0000031f2311001d0001012500000020000203212024002100030512141518220004050f170e1600000000000000000000000000000000000000000000000000000000000000000000000000000000020000020000010203010304000000000000010004010200000000000000000000000000000101020301010201030101020103010001020300010203601480d2e0000000ffffffff334d80000001000003000000000000000000000000000000" },
+    { "season tables", CAVE_SEASON, "100f0e0c0a070402010000000000000000000d0e0f0e0d0b090705040302010000000000050607090b0c0d0e0e0d0c0a07040100000012100e0b0805030100000000000000000000130e12111f2320211622240f2311120e1314151f2225202111120e1f231315251422202111120e1f2313152514222021111214130e15231f2520210f1512141125190f0e202124171112141525230e1f0f202110111f231225150e14190f1013111f231225150e14190f10130f1716241f2021250e1011121f0f111523251724120e20211f0f111523251724120e2021101d1a1b1c2420210e0f1112130e12111f2320211622240f130e12111f2320211622240f130e12111f2320211622240f00040608080a0a0c1003030404040404020c0c0b0a0908070606070808050607080506080803030404484e565b464c545c484e585c3e42464a032d000000000000000000000000001b031f23110000001d012500000000002003212024000000210512141518220022050f170e16190000000000000000000000000000000000000000000000000000000000000000000000000000000000020000020000010203010304000000000000010004010200000000000000000000000000000101020301010201030101020103010001020300010203601480d2e0000000ffffffffff0000000001000003000000334d80000000000000000000" },
 }
 
 local SITES = {
@@ -134,6 +126,126 @@ local function unhex(h)
     return table.concat(t)
 end
 
+local function u32_le(v)
+    v = math.floor(v)
+    if v < 0 then v = v + 4294967296 end
+    local b1 = v % 256; v = math.floor(v / 256)
+    local b2 = v % 256; v = math.floor(v / 256)
+    local b3 = v % 256; v = math.floor(v / 256)
+    local b4 = v % 256
+    return string.char(b1, b2, b3, b4)
+end
+
+local function f32_le(x)
+    if x == 0 then return "\0\0\0\0" end
+    local sign = 0
+    if x < 0 then sign = 1; x = -x end
+    local m, e = math.frexp(x)
+    local exp = e + 126
+    local frac = math.floor((m * 2 - 1) * 8388608 + 0.5)
+    if frac >= 8388608 then frac = 0; exp = exp + 1 end
+    local bits = sign * 2147483648 + exp * 8388608 + frac
+    return u32_le(bits)
+end
+
+local function is_int_range(v, lo, hi)
+    return type(v) == "number" and v == math.floor(v) and v >= lo and v <= hi
+end
+
+local function resolved_cfg()
+    if PRESET ~= "custom" then
+        return PRESETS[PRESET]
+    end
+    local flags = 0
+    if FLAG_PROG_DECLINE  then flags = flags + 0x01 end
+    if FLAG_STICKY_DERAIL then flags = flags + 0x02 end
+    if FLAG_SMOOTH_HEAD   then flags = flags + 0x04 end
+    if FLAG_CONSOL_TRAJ   then flags = flags + 0x08 end
+    if FLAG_STAR_PROTECT  then flags = flags + 0x10 end
+    if FLAG_AGE_FOCUS     then flags = flags + 0x20 end
+    return {
+        flags = flags,
+        growth_pct = GROWTH_PCT,
+        decline_shift = DECLINE_SHIFT,
+        decline_rate = DECLINE_RATE,
+        ceil_bonus = CEIL_BONUS,
+        derail_pen = DERAIL_PEN,
+        floor = DECLINE_FLOOR,
+        extra_age = EXTRA_DECLINE_AGE,
+        rate_scale = RATE_SCALE,
+        decline_start = DECLINE_START,
+        decline_tech = DECLINE_TECH,
+        playtime_weight = PLAYTIME_WEIGHT,
+    }
+end
+
+local function settings_fault()
+    if PRESET ~= "custom" and PRESETS[PRESET] == nil then
+        return "PRESET must be nextgen, realistic, wonderkids, harsh_aging, vanilla_plus or custom"
+    end
+    if PRESET == "custom" then
+        for _, pair in ipairs({
+            { "FLAG_PROG_DECLINE", FLAG_PROG_DECLINE },
+            { "FLAG_STICKY_DERAIL", FLAG_STICKY_DERAIL },
+            { "FLAG_SMOOTH_HEAD", FLAG_SMOOTH_HEAD },
+            { "FLAG_CONSOL_TRAJ", FLAG_CONSOL_TRAJ },
+            { "FLAG_STAR_PROTECT", FLAG_STAR_PROTECT },
+            { "FLAG_AGE_FOCUS", FLAG_AGE_FOCUS },
+        }) do
+            if type(pair[2]) ~= "boolean" then return pair[1] .. " must be boolean" end
+        end
+    end
+    local c = resolved_cfg()
+    if not is_int_range(c.growth_pct, 25, 250) then return "GROWTH_PCT must be 25..250" end
+    if not is_int_range(c.decline_shift, -6, 6) then return "DECLINE_SHIFT must be -6..6" end
+    if not is_int_range(c.decline_rate, 0, 100) then return "DECLINE_RATE must be 0..100" end
+    if not is_int_range(c.ceil_bonus, -10, 10) then return "CEIL_BONUS must be -10..10" end
+    if not is_int_range(c.derail_pen, 0, 10) then return "DERAIL_PEN must be 0..10" end
+    if not is_int_range(c.floor, 40, 60) then return "DECLINE_FLOOR must be 40..60" end
+    if not is_int_range(c.extra_age, 28, 50) then return "EXTRA_DECLINE_AGE must be 28..50" end
+    if type(c.rate_scale) ~= "number" or c.rate_scale < 0.25 or c.rate_scale > 2.50 then
+        return "RATE_SCALE must be 0.25..2.50"
+    end
+    if not is_int_range(c.decline_start, 25, 40) then return "DECLINE_START must be 25..40" end
+    if type(c.decline_tech) ~= "number" or c.decline_tech < 0.0 or c.decline_tech > 1.0 then
+        return "DECLINE_TECH must be 0.0..1.0"
+    end
+    if type(c.playtime_weight) ~= "number" or c.playtime_weight < 0.0 or c.playtime_weight > 1.0 then
+        return "PLAYTIME_WEIGHT must be 0.0..1.0"
+    end
+    return nil
+end
+
+local function build_cfg_bytes(c)
+    return u32_le(c.flags) .. u32_le(c.growth_pct) .. u32_le(c.decline_shift)
+        .. u32_le(c.decline_rate) .. u32_le(c.ceil_bonus) .. u32_le(c.derail_pen)
+        .. u32_le(c.floor) .. u32_le(c.extra_age) .. "\0\0\0\0\0\0\0\0"
+end
+
+local function build_data_bytes(base_img, c)
+    local mq = {}
+    for age = 15, 53 do
+        local mult_base = (age - 14 <= #AGE_MULT_BASE) and AGE_MULT_BASE[age - 14] or 0.25
+        local q = math.floor(mult_base * c.rate_scale * 4 + 0.5)
+        if q < 0 then q = 0 elseif q > 255 then q = 255 end
+        mq[#mq + 1] = string.char(q)
+    end
+    return string.sub(base_img, 1, 16)
+        .. table.concat(mq)
+        .. string.sub(base_img, 56, 216)
+        .. f32_le(0.25)
+        .. f32_le(20.0)
+        .. f32_le(1.0 - c.playtime_weight)
+        .. f32_le(c.playtime_weight)
+        .. f32_le(c.decline_tech)
+end
+
+local function build_b2_bytes(base_img, c)
+    return string.sub(base_img, 1, B2_DECLINE_START_OFF - 1)
+        .. string.char(c.decline_start)
+        .. string.sub(base_img, B2_DECLINE_START_OFF + 1)
+end
+
 local function check_bytes(name, addr, expected_hex)
     local got = memory.read(addr, #expected_hex / 2)
     local same = (got ~= nil and hex(got) == expected_hex)
@@ -143,9 +255,14 @@ local function check_bytes(name, addr, expected_hex)
 end
 
 function m.init(ctx)
-    log("MLGrowth 8: a factor model for every Master League player (archetypes, "
-        .. "correlated seasons, personal ceilings, five decline families, and the "
-        .. "training and exp awards on the same age curve)")
+    log("MLGrowth 9: next-gen realistic growth & aging for every Master League player")
+
+    local fault = settings_fault()
+    if fault then
+        log("RESULT: nothing written. Settings: " .. fault)
+        return
+    end
+    local cfg = resolved_cfg()
 
     -- 1. the code the cave jumps to and calls must be where it is
     local good = true
@@ -167,9 +284,7 @@ function m.init(ctx)
         end
     end
 
-    -- 3. every cave must be zero.  The season page is checked whole (HB, the walk and
-    --    its tables share it), then written block by block; a second module that took
-    --    part of it shows here before anything is written.
+    -- 3. every cave must be zero (CAVE_CFG lives inside the season page).
     local room = memory.read(CAVE_HB, CAVE_SEASON + CAVE_SEASON_SIZE - CAVE_HB)
     local empty = (room ~= nil and room == string.rep("\0", CAVE_SEASON + CAVE_SEASON_SIZE - CAVE_HB))
     log(string.format("check: %-22s at %08x  %s", "season page", CAVE_HB, empty and "empty" or "NOT EMPTY"))
@@ -192,6 +307,13 @@ function m.init(ctx)
     -- 4. write the caves first (nothing jumps to them yet)
     for _, b in ipairs(BLOCKS) do
         local img = unhex(b[3])
+        if b[2] == CAVE_CFG then
+            img = build_cfg_bytes(cfg)
+        elseif b[2] == CAVE_DATA then
+            img = build_data_bytes(img, cfg)
+        elseif b[2] == CAVE_B2 then
+            img = build_b2_bytes(img, cfg)
+        end
         memory.write(b[2], img)
         if memory.read(b[2], #img) ~= img then
             log("RESULT: the " .. b[1] .. " could not be written; the game's code is "
@@ -220,10 +342,10 @@ function m.init(ctx)
         end
     end
 
-    log("RESULT: installed. The season awards AI players points on the abilities their "
-        .. "position is rated by (archetype x form x role x ceiling), veterans decline "
-        .. "family by family, and the tracked squad's exp and training follow the age "
-        .. "curve.")
+    log(string.format("RESULT: installed. MLGrowth v9 [%s] active (flags=0x%02x, growth=%d%%, dec_shift=%+d, dec_rate=%d%%, ceil=%+d, derail=-%d, floor=%d, extra_age=%d, squad=%.2fx/dec@%d).",
+        PRESET, cfg.flags, cfg.growth_pct, cfg.decline_shift, cfg.decline_rate,
+        cfg.ceil_bonus, cfg.derail_pen, cfg.floor, cfg.extra_age,
+        cfg.rate_scale, cfg.decline_start))
 end
 
 return m

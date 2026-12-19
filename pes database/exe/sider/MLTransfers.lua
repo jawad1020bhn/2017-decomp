@@ -1,6 +1,22 @@
--- MLTransfers.lua, version 10: the transfers between the computer clubs in the PES 2017
+-- MLTransfers.lua, version 11: the transfers between the computer clubs in the PES 2017
 -- Master League (Sider Lua module). Made for PES2017.exe sha256 44b0caaa... and for
 -- MLMoney.lua version 7, whose player values it uses.
+--
+-- Version 11 upgrades (real x86-32 runtime inside MOOD_CAVE 0x03fc8900..0x03fc92ff):
+--   * Market presets (PRESET): "nextgen" (default), "realistic", "dynamic_market",
+--     "strict_loyalty", "vanilla_plus" (exact v10 behavior), or "custom".
+--   * Real SPORTING_PROJECTS: deterministic FNV-1a selection of up to PROJECT_COUNT AI
+--     clubs from global top PROJECT_RANK_MAX in TOP_FIVE_LEAGUES (excluding user club);
+--     +PROJECT_CEILING_BOOST% ceiling expansion for priority squad need positions in
+--     both AI-to-AI deals and INCOMING offers.
+--   * Real WINTER_PANIC: +WINTER_PANIC_PCT% ceiling premium for clubs in need during
+--     WINTER_MONTH (both AI-to-AI deals and INCOMING offers).
+--   * Real INCOMING_FIT: soft transfer-step fit on INCOMING offers for the user's
+--     contracted, unlisted players (same step-down rule as MOVE_FIT, halved at age 30+,
+--     capped at INCOMING_FIT_MAX%).
+--   * Real OUTGROWN_DISC: +OUTGROWN_DISC_PCT% ceiling room for listed or outgrown
+--     players seeking a move.
+--   * Note: Wonderkid protection is intentionally NOT included.
 --
 -- What it changes, in the running game only (no file is touched). Each part has its own
 -- switch in the settings below:
@@ -297,23 +313,44 @@ local NEED_GAP = 4
 -- 1 to 20.
 local NEED_BETTER = 1
 
--- Sporting projects / rebuilds (SPORTING_PROJECTS).
--- Independent sporting projects / rebuilds for top European AI clubs (like PSG / Man City),
--- preserving their existing personas. Five distinct qualifying clubs are chosen per Master
--- League career from the global top 15 clubs that belong to the top five first-division
--- leagues (England 17, Italy 18, Spain 19, France 20, Germany 50). The selection is drawn
--- once per career and remains strictly identical across save reloads, without mutating
--- personas, corrupting save files, or consuming match RNG.
--- For their priority squad need positions (their weakest positions), project clubs receive
--- rebuild recruitment assistance (up to 20% recruitment ceiling expansion), allowing them
--- to sign high-caliber targets for their squad gaps while preserving scouting, age bands,
--- rivalries, and seller protection.
+-- Version 11 market preset and runtime switches.
+-- PRESET options:
+--   "nextgen"        (default) balanced modern transfer market
+--   "realistic"      cautious spending, stronger incoming step-down resistance
+--   "dynamic_market" more rebuild projects, bigger winter panic & listed discounts
+--   "strict_loyalty" no sporting projects, no outgrown discount, high loyalty
+--   "vanilla_plus"   all v11 extensions off (exact v10 behavior)
+--   "custom"         uses the individual settings below unchanged
+local PRESET = "nextgen"
+
+-- Sporting projects / rebuilds (SPORTING_PROJECTS) — REAL x86-32 runtime in v11.
+-- Up to PROJECT_COUNT distinct qualifying AI clubs are selected deterministically
+-- from global rank 1..PROJECT_RANK_MAX in TOP_FIVE_LEAGUES (excluding the user club).
+-- For priority squad need positions, project clubs receive +PROJECT_CEILING_BOOST%
+-- recruitment ceiling expansion in both AI-to-AI and INCOMING deals.
 -- false: off.
 local SPORTING_PROJECTS = true
-local PROJECT_COUNT = 5          -- number of project clubs per career (5)
-local PROJECT_CEILING_BOOST = 20 -- up to 20% additional recruitment ceiling for priority need positions
-local PROJECT_RANK_MAX = 15      -- global rank 1 to 15
-local TOP_FIVE_LEAGUES = { 17, 18, 19, 20, 50 } -- Premier League, Serie A, La Liga, Ligue 1, Bundesliga
+local PROJECT_COUNT = 5          -- number of project clubs per career (1 to 15)
+local PROJECT_CEILING_BOOST = 20 -- additional ceiling % for priority need positions (0 to 100)
+local PROJECT_RANK_MAX = 15      -- global rank 1 to PROJECT_RANK_MAX (1 to 50)
+local TOP_FIVE_LEAGUES = { 17, 18, 19, 20, 50 } -- Premier League, Serie A, La Liga, Ligue 1, Bundesliga (max 8)
+
+-- Winter window panic premium (WINTER_PANIC) — REAL x86-32 runtime in v11.
+-- Adds +WINTER_PANIC_PCT% ceiling room when a club is in need during WINTER_MONTH.
+local WINTER_PANIC = true
+local WINTER_PANIC_PCT = 20      -- 0 to 100
+
+-- Soft transfer-step fit on INCOMING offers (INCOMING_FIT) — REAL x86-32 runtime in v11.
+-- Applies a deterministic step-down resistance when a weaker AI club bids for one of
+-- your contracted, unlisted players (tolerance 4 pts, 5%/pt capped at INCOMING_FIT_MAX%,
+-- halved at age 30+).
+local INCOMING_FIT = true
+local INCOMING_FIT_MAX = 20      -- 0 to 50
+
+-- Outgrown / listed realism discount (OUTGROWN_DISC) — REAL x86-32 runtime in v11.
+-- Grants +OUTGROWN_DISC_PCT% extra ceiling room when a player is listed or wants out.
+local OUTGROWN_DISC = true
+local OUTGROWN_DISC_PCT = 15     -- 0 to 100
 
 -- The personas. Each has a name and these numbers:
 --   free, listed, clubs   where it looks first, in percent of the positions it buys for:
@@ -926,6 +963,44 @@ local MOVE_FIT_ROUTINE = { 0x100, "a10c89fc0385c07472837db800756c8b45e825ff3f000
       .. "6bd205a10c89fc0339c20f47d08b431cc1e80783e03f83f81e7202d1ea8b4dd4334db469c96bcaeb85c1e918"
       .. "6bc964c1e90839d17202f8c3f9c3" }
 
+-- Version 11 extension cave inside MOOD_CAVE (0x03fc8b00..0x03fc911b, 485 B spare before MLMoney).
+-- NO wonderkid protection code exists here.
+local V11_CFG_OFFSET = 0x200
+local V11_CACHE_OFFSET = 0x240
+local V11_CACHE_SIZE = 112
+local V11_LIMIT_PATCH = { 0x047d4e54, "a134427d04", "e8673d7fff" }
+local V11_INCOMING_SAVE_PATCH = { 0x047d6625, "8b028b155cf85102", "e86a267fff909090" }
+local V11_INCOMING_HOOK_PATCH = { 0x047d6740, "a134427d04", "e868257fff" }
+local V11_ROUTINE = { 0x2c0, "609ca1008bfc0385c00f84bd00000089c6a1e003650285c0741c8b783085ff7415f7c601000000740d8b155cf8510289"
+      .. "f8e8170300008b4de40b4df085c97458f7c6020000007428a1148bfc0385c0741f8b4dc80fb649de39c175148b45fc8b"
+      .. "0d108bfc0383c164e8f20100008945fcf7c60100000074208b45e8e89c02000085c074148b45fc8b0d088bfc0383c164"
+      .. "e8ca0100008945fcf7c608000000742c8b45d083f801741085db7420f783b80000000000006074148b45fc8b0d308bfc"
+      .. "0383c164e8960100008945fc9d61a134427d04c3a3848bfc038b02a3888bfc038b155cf8510289158c8bfc03c3505351"
+      .. "52579ca1008bfc0385c00f845301000089c3a1848bfc0385c00f8444010000f7c301000000740b8b158c8bfc03e82b02"
+      .. "000083ff02756af7c302000000742da1148bfc0385c07424a1848bfc03e8370100003b05148bfc03751289f08b0d108b"
+      .. "fc0383c164e80501000089c6f7c3010000000f84eb000000a1888bfc03e8aa01000085c00f84d900000089f08b0d088b"
+      .. "fc0383c164e8d500000089c6e9c2000000f7c3040000000f84b60000008b0d188bfc0385c90f84a80000008b4d9485c9"
+      .. "0f849d00000083791c020f8593000000a1848bfc038b15888bfc03e8da00000085c0747f50a1848bfc038b158c8bfc03"
+      .. "e8c50000005a85c0746983c20429d07e626bc0058b0d188bfc0339c8760289c88b4d948b0985c974108b491cc1e90783"
+      .. "e13f83f91e7202d1e885c074368b15888bfc0369d2b179379e33158c8bfc038b4d948b0985c974060fb7492c31ca69d2"
+      .. "6bcaeb85c1ea186bd264c1ea0839c2730231f69d5f5a595b58a134427d04c35257f7e1bf6400000039fa7305f7f75f5a"
+      .. "c3b8ffffffff5f5ac353510fb780b0cbc20031c983f90c731c8d1c498d1c9d60bb16023b4304720a3b430877058b0359"
+      .. "5bc341ebdf31c0595bc35351568b886cadcc0081f98a0200007605b98a0200008db0cc84cc0031db39cb734a39167406"
+      .. "83c61043ebf20fb746080faf054c427d04030550427d04c1e8100fb64e0e83f9097605b9090000000fb69164427d0439"
+      .. "d07d0289d00fb6916e427d0439d07e0289d05e595bc331c05e595bc351528b0d448bfc0383f90f7605b90f00000031d2"
+      .. "39ca7314390495488bfc03740342ebf0b8010000005a59c331c05a59c35589e581ecd80000005356578945fc8955f8bf"
+      .. "c59d1c8185d2740831d769ff930100018b886cadcc0083f90f7605b90f0000008db0cc84cc0031db39cb7317333e69ff"
+      .. "93010001337e0469ff9301000183c61043ebe585ff740c3b3d408bfc030f841e010000893d408bfc03c705448bfc0300"
+      .. "000000c745f4000000008b45fc8b886cadcc0081f98a0200007605b98a020000894df08db0cc84cc0031db3b5df07358"
+      .. "8b4e0483f901724a3b0d0c8bfc0377428b1685d2743c3b55f8743753568b45fce8c30000005e5b85c074278b168b4df4"
+      .. "31c039c8730c39948528ffffff741340ebf083f932730b89948d28ffffff41894df483c61043eba38b5df48b0d048bfc"
+      .. "0383f90f7605b90f00000039cb765389fe85f67505be0100000031c039c8734469f60d66190081c65ff36e3c505189f0"
+      .. "c1e80889d92b4c240431d2f7f1595801c2568bb48528ffffff8bbc9528ffffff89bc8528ffffff89b49528ffffff5e40"
+      .. "ebba89d9890d448bfc0331c039c873118b948528ffffff891485488bfc0340ebeb5f5e5b89ec5dc3535156578bb0e8ec"
+      .. "5f0081fe2c0100007605be2c0100008d98802e550031c939f17359837b5c0175400fb7035131ff8b0d1c8bfc0383f908"
+      .. "7605b90800000039cf730d663b047d208bfc03740647ebef59eb165931ff83ff18730e8b84bb4801000039d0740c47eb"
+      .. "ed81c32402000041ebadb8010000005f5e595bc331c05f5e595bc3" }
+
 -- What MLMoney.lua must have put into its memory: name, address, bytes.
 local MONEY = {
     { "value routine", 0x047b0c90,
@@ -1344,14 +1419,73 @@ local function rivals_fault()
     return nil
 end
 
+local V11_PRESETS = {
+    nextgen        = { flags = 0x0f, proj_count = 5, proj_boost = 20, proj_rank_max = 15,
+                       winter_panic = 20, incoming_fit_max = 20, outgrown_disc = 15 },
+    realistic      = { flags = 0x0f, proj_count = 4, proj_boost = 15, proj_rank_max = 15,
+                       winter_panic = 15, incoming_fit_max = 25, outgrown_disc = 20 },
+    dynamic_market = { flags = 0x0f, proj_count = 8, proj_boost = 30, proj_rank_max = 20,
+                       winter_panic = 35, incoming_fit_max = 10, outgrown_disc = 25 },
+    strict_loyalty = { flags = 0x06, proj_count = 0, proj_boost = 0,  proj_rank_max = 15,
+                       winter_panic = 10, incoming_fit_max = 35, outgrown_disc = 0  },
+    vanilla_plus   = { flags = 0x00, proj_count = 0, proj_boost = 0,  proj_rank_max = 15,
+                       winter_panic = 0,  incoming_fit_max = 0,  outgrown_disc = 0  },
+}
+
+local function v11_effective()
+    local p = V11_PRESETS[PRESET]
+    if p then
+        return {
+            preset = PRESET,
+            flags = p.flags,
+            proj_count = p.proj_count,
+            proj_boost = p.proj_boost,
+            proj_rank_max = p.proj_rank_max,
+            winter_panic = p.winter_panic,
+            winter_month = WINTER_MONTH,
+            incoming_fit_max = p.incoming_fit_max,
+            outgrown_disc = p.outgrown_disc,
+        }
+    end
+    local flags = 0
+    if SPORTING_PROJECTS then flags = flags + 1 end
+    if WINTER_PANIC then flags = flags + 2 end
+    if INCOMING_FIT then flags = flags + 4 end
+    if OUTGROWN_DISC then flags = flags + 8 end
+    return {
+        preset = "custom",
+        flags = flags,
+        proj_count = round(PROJECT_COUNT),
+        proj_boost = round(PROJECT_CEILING_BOOST),
+        proj_rank_max = round(PROJECT_RANK_MAX),
+        winter_panic = round(WINTER_PANIC_PCT),
+        winter_month = WINTER_MONTH,
+        incoming_fit_max = round(INCOMING_FIT_MAX),
+        outgrown_disc = round(OUTGROWN_DISC_PCT),
+    }
+end
+
+local function u16(v)
+    return string.char(v % 256, math.floor(v / 256) % 256)
+end
+
 -- nil, or what is wrong with the settings
 local function projects_fault()
+    if type(PRESET) ~= "string" or (PRESET ~= "custom" and V11_PRESETS[PRESET] == nil) then
+        return "PRESET is not nextgen, realistic, dynamic_market, strict_loyalty, vanilla_plus or custom"
+    end
     if type(SPORTING_PROJECTS) ~= "boolean" then return "SPORTING_PROJECTS is not true or false" end
     if not is_number(PROJECT_COUNT, 1, 15) then return "PROJECT_COUNT is not a number from 1 to 15" end
     if not is_number(PROJECT_CEILING_BOOST, 0, 100) then return "PROJECT_CEILING_BOOST is not a number from 0 to 100" end
     if not is_number(PROJECT_RANK_MAX, 1, 50) then return "PROJECT_RANK_MAX is not a number from 1 to 50" end
-    if type(TOP_FIVE_LEAGUES) ~= "table" or #TOP_FIVE_LEAGUES < 1 then
-        return "TOP_FIVE_LEAGUES is not a list of league ids"
+    if type(WINTER_PANIC) ~= "boolean" then return "WINTER_PANIC is not true or false" end
+    if not is_number(WINTER_PANIC_PCT, 0, 100) then return "WINTER_PANIC_PCT is not a number from 0 to 100" end
+    if type(INCOMING_FIT) ~= "boolean" then return "INCOMING_FIT is not true or false" end
+    if not is_number(INCOMING_FIT_MAX, 0, 50) then return "INCOMING_FIT_MAX is not a number from 0 to 50" end
+    if type(OUTGROWN_DISC) ~= "boolean" then return "OUTGROWN_DISC is not true or false" end
+    if not is_number(OUTGROWN_DISC_PCT, 0, 100) then return "OUTGROWN_DISC_PCT is not a number from 0 to 100" end
+    if type(TOP_FIVE_LEAGUES) ~= "table" or #TOP_FIVE_LEAGUES < 1 or #TOP_FIVE_LEAGUES > 8 then
+        return "TOP_FIVE_LEAGUES is not a list of 1 to 8 league ids"
     end
     for i, lid in ipairs(TOP_FIVE_LEAGUES) do
         if not is_number(lid, 1, 65535) or lid ~= math.floor(lid) then
@@ -1433,6 +1567,16 @@ local function persona_image()
     return out
 end
 
+local function patch_bytes(buf, base, p)
+    local off = p[1] - base
+    local old = unhex(p[2])
+    local new = unhex(p[3])
+    if off < 0 or #old ~= #new or string.sub(buf, off + 1, off + #old) ~= old then
+        return nil
+    end
+    return string.sub(buf, 1, off) .. new .. string.sub(buf, off + #old + 1)
+end
+
 -- what goes into the memory: the ceilings, the highest rating of the second search by
 -- club level (255: none), the tables of persona_image, the routine, the last seven
 -- numbers (0 without PERSONA). nil: the module file is damaged
@@ -1455,7 +1599,7 @@ local function image()
                                round(AGE_SHIFT) } or { 0, 0, 0, 0, 0, 0, 0 }
     for _, v in ipairs(last) do out = out .. u32(v) end
     if #out ~= CAVE_SIZE then return nil end
-    return out
+    return patch_bytes(out, CAVE, V11_LIMIT_PATCH)
 end
 
 -- what goes into the memory of NEED. nil: the module file is damaged
@@ -1484,8 +1628,8 @@ local function pressure_image()
     return out .. string.rep("\0", PRESSURE_CAVE_SIZE - #out)
 end
 
--- what goes into the memory of DEAL_MOOD and the soft transfer-step fit. The latter
--- shares this reserved piece and is written whenever PERSONA is on, even if DEAL_MOOD is off.
+-- what goes into the memory of DEAL_MOOD, the soft transfer-step fit, and v11 runtime
+-- (V11_CFG at 0x200, V11_CACHE at 0x240, V11_CODE at 0x2c0).
 local function mood_image()
     local on = PERSONA and DEAL_MOOD
     local out = u32(on and round(on.mood) or 0)
@@ -1500,6 +1644,22 @@ local function mood_image()
     end
     if #out > MOVE_FIT_ROUTINE[1] then return nil end
     out = out .. string.rep("\0", MOVE_FIT_ROUTINE[1] - #out) .. unhex(MOVE_FIT_ROUTINE[2])
+    -- Append v11 config header (64 B at 0x200)
+    if #out > V11_CFG_OFFSET then return nil end
+    local cfg = v11_effective()
+    local t5 = ""
+    for i = 1, 8 do t5 = t5 .. u16(TOP_FIVE_LEAGUES[i] or 0) end
+    local v11_cfg = u32(cfg.flags) .. u32(cfg.proj_count) .. u32(cfg.proj_boost) .. u32(cfg.proj_rank_max)
+        .. u32(cfg.winter_panic) .. u32(cfg.winter_month) .. u32(cfg.incoming_fit_max) .. u32(#TOP_FIVE_LEAGUES)
+        .. t5 .. u32(cfg.outgrown_disc) .. u32(0) .. u32(0) .. u32(0)
+    if #v11_cfg ~= 64 then return nil end
+    out = out .. string.rep("\0", V11_CFG_OFFSET - #out) .. v11_cfg
+    -- Zeroed career cache + incoming scratch (112 B at 0x240)
+    if #out > V11_CACHE_OFFSET then return nil end
+    out = out .. string.rep("\0", V11_CACHE_OFFSET - #out) .. string.rep("\0", V11_CACHE_SIZE)
+    -- v11 x86-32 runtime code (at 0x2c0)
+    if #out > V11_ROUTINE[1] then return nil end
+    out = out .. string.rep("\0", V11_ROUTINE[1] - #out) .. unhex(V11_ROUTINE[2])
     if #out > MOOD_CAVE_SIZE then return nil end
     return out .. string.rep("\0", MOOD_CAVE_SIZE - #out)
 end
@@ -1512,6 +1672,10 @@ local function incoming_image()
     if code == nil or #code > INCOMING_CAVE_SIZE or not string.find(code, u32(CAVE + RIVALS_AT), 1, true) then
         return nil
     end
+    code = patch_bytes(code, INCOMING_CAVE, V11_INCOMING_SAVE_PATCH)
+    if code == nil then return nil end
+    code = patch_bytes(code, INCOMING_CAVE, V11_INCOMING_HOOK_PATCH)
+    if code == nil then return nil end
     return code .. string.rep("\0", INCOMING_CAVE_SIZE - #code)
 end
 
@@ -1598,13 +1762,15 @@ local function report_persona()
 end
 
 function m.init(ctx)
-    log("MLTransfers 10: the transfers of the computer clubs from the settings in MLTransfers.lua")
+    log("MLTransfers 11: the transfers of the computer clubs from the settings in MLTransfers.lua")
 
     local fault = settings_fault()
     if fault then
         log("RESULT: nothing written. Settings: " .. fault)
         return
     end
+    local v11 = v11_effective()
+    log(string.format("preset: %s (flags=0x%02x)", v11.preset, v11.flags))
     if CEILING == false and not SELL_SIDE and not PERSONA and not NEED and not INCOMING and #RIVALS == 0 then
         log("RESULT: nothing written. CEILING, SELL_SIDE, PERSONA, NEED and INCOMING are off and RIVALS is "
             .. "empty: the computer clubs choose as in the game.")
@@ -1614,7 +1780,8 @@ function m.init(ctx)
     local need_memory = need_image()
     local incoming_memory = incoming_image()
     local pressure_memory = pressure_image()
-    local mood_memory = PERSONA and mood_image() or string.rep("\0", MOOD_CAVE_SIZE)
+    local write_mood = (PERSONA or CEILING ~= false or INCOMING)
+    local mood_memory = write_mood and mood_image() or string.rep("\0", MOOD_CAVE_SIZE)
     local sites = { SITE }
     for _, site in ipairs(STAR_SITES) do sites[#sites + 1] = site end
     for _, site in ipairs(TRIM_SITES) do sites[#sites + 1] = site end
@@ -1622,7 +1789,7 @@ function m.init(ctx)
         for _, site in ipairs(NEED_SITES) do sites[#sites + 1] = site end
     end
     if INCOMING then sites[#sites + 1] = INCOMING_SITE end
-    if memory_image == nil or need_memory == nil or (PERSONA and mood_memory == nil)
+    if memory_image == nil or need_memory == nil or (write_mood and mood_memory == nil)
         or pressure_memory == nil or (INCOMING and incoming_memory == nil) then
         log("RESULT: nothing written. The module file is damaged (routine).")
         return
@@ -1715,7 +1882,7 @@ function m.init(ctx)
         memory.write(PRESSURE_CAVE, pressure_memory)
         written = (memory.read(PRESSURE_CAVE, PRESSURE_CAVE_SIZE) == pressure_memory)
     end
-    if written and PERSONA then
+    if written and write_mood then
         memory.write(MOOD_CAVE, mood_memory)
         written = (memory.read(MOOD_CAVE, MOOD_CAVE_SIZE) == mood_memory)
     end
@@ -1790,12 +1957,29 @@ function m.init(ctx)
             .. "him (no rival, its character wants him, a place in its plan, its ceiling), so none is lost")
         changed[#changed + 1] = "offers for your players"
     end
-    if SPORTING_PROJECTS then
-        log(string.format("sporting projects: %d qualifying AI clubs from global top %d of the top five leagues receive up to %d%% recruitment ceiling assistance for priority squad need positions",
-            round(PROJECT_COUNT), round(PROJECT_RANK_MAX), round(PROJECT_CEILING_BOOST)))
+    if math.floor(v11.flags % 2) == 1 then
+        log(string.format("sporting projects: %d qualifying AI clubs from global top %d of the top five leagues receive +%d%% recruitment ceiling boost for priority squad need positions (live x86-32)",
+            v11.proj_count, v11.proj_rank_max, v11.proj_boost))
+        changed[#changed + 1] = "sporting projects"
+    end
+    if math.floor(v11.flags / 2) % 2 == 1 then
+        log(string.format("winter panic: +%d%% ceiling premium for clubs in need during month %d (live x86-32)",
+            v11.winter_panic, v11.winter_month))
+        changed[#changed + 1] = "winter panic"
+    end
+    if math.floor(v11.flags / 4) % 2 == 1 then
+        log(string.format("incoming fit: soft step-down resistance up to %d%% on incoming offers for contracted, unlisted players (halved at age 30+, live x86-32)",
+            v11.incoming_fit_max))
+        changed[#changed + 1] = "incoming fit"
+    end
+    if math.floor(v11.flags / 8) % 2 == 1 then
+        log(string.format("outgrown/listed discount: +%d%% ceiling room for listed or outgrown players (live x86-32)",
+            v11.outgrown_disc))
+        changed[#changed + 1] = "outgrown/listed discount"
     end
     log("squad trimming: AI squad cap raised to 32 with mutual contract terminations enabled")
-    log("RESULT: installed. Changed: " .. table.concat(changed, ", ") .. ".")
+    log(string.format("RESULT: installed (v11, preset=%s, flags=0x%02x). Changed: %s.",
+        v11.preset, v11.flags, table.concat(changed, ", ")))
 end
 
 return m

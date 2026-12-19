@@ -77,8 +77,9 @@ INSTALLED = 'RESULT: installed. Changed: '
 CEILING_LABEL = 'price ceiling of the computer clubs'
 # the RESULT lines of MLTransfers.lua
 LABELS_T = (CEILING_LABEL, 'selling side', 'club personas', 'scouting', 'soft transfer-step fit', 'rivals',
-            'position need', 'mood of a deal', 'offers for your players')
-INSTALLED_T = INSTALLED + ', '.join(LABELS_T) + '.'
+            'position need', 'mood of a deal', 'offers for your players',
+            'sporting projects', 'winter panic', 'incoming fit', 'outgrown/listed discount')
+INSTALLED_T = 'RESULT: installed (v11, preset=nextgen, flags=0x0f). Changed: ' + ', '.join(LABELS_T) + '.'
 OFF_T = ('RESULT: nothing written. CEILING, SELL_SIDE, PERSONA, NEED and INCOMING are off and RIVALS is '
          'empty: the computer clubs choose as in the game.')
 NO_MONEY = 'RESULT: nothing written. MLMoney.lua is not installed'

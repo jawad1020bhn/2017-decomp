@@ -71,6 +71,7 @@ Self-check: `python3 ranking_cave.py` prints the layout, assembles the
 cave and checks it fits; `build` re-derives CODE_HEX and compares.
 """
 
+import struct
 from keystone import KS_ARCH_X86, KS_MODE_32, Ks
 try:                                    # keystone 0.9.2
     from keystone import KS_ASSEMBLER_SYNTAX_INTEL as _SYNTAX_INTEL
@@ -78,18 +79,40 @@ except ImportError:                      # keystone 0.9.1
     from keystone import KS_OPT_SYNTAX_INTEL as _SYNTAX_INTEL
 
 # ---------------------------------------------------------------- config ---
-# The cave sits in the tail of .code: 4.1 MB of zeros from 0x025973d8 to
-# 0x0298be00 at the end of the game's code section. .trace and .xcode are
-# fully claimed by the other modules (.xcode's run at 0x047d3a43 is
-# MLSimMatch.lua's cave), so this module takes the .code tail instead.
+# The cave sits in the tail of .code at 0x02597400, well before NoFoulReplay
+# at 0x02598300 (3,840 bytes available; MLNews v4 lives at 0x02598a00+).
 CAVE = 0x02597400             # where the module puts the cave (.code tail)
-CAVE_END = 0x0298BE00         # end of that zero run (exclusive)
-OFF_SCALE = 0x00              # u32: 0 -> treat as 1, so no divide by zero
+CAVE_END = 0x02598300         # end before NoFoulReplay's cave (exclusive)
+OFF_SCALE = 0x00              # u32: 0 -> no movement (vanilla)
 OFF_FORM = 0x04               # u32: non-zero -> age the fixtures
 OFF_TODAY = 0x08              # u32: packed date the cave fills (FORM only)
-CODE_OFF = 0x0c               # u32: code follows the config
+OFF_FULL_YEARS = 0x0C         # u32: seasons kept at full weight (0..10, default 2)
+OFF_WIN_PTS = 0x10            # i32: base points for a win (default 150)
+OFF_DRAW_PTS = 0x14           # i32: base points for a draw (default 50)
+OFF_LOSS_PTS = 0x18           # i32: base points for a loss (signed, default -20)
+OFF_GD_MULT = 0x1C            # u32: points per goal difference (default 12)
+OFF_GD_CAP = 0x20             # u32: max |goal difference| counted (default 4)
+OFF_AWAY_BONUS = 0x24         # u32: extra % for positive away results (default 15)
+OFF_KO_R16 = 0x28             # u32: round 0x32 multiplier % (default 125)
+OFF_KO_QF = 0x2C              # u32: round 0x33 multiplier % (default 140)
+OFF_KO_SF = 0x30              # u32: round 0x34 multiplier % (default 160)
+OFF_KO_FINAL = 0x34           # u32: round 0x35 multiplier % (default 200)
+OFF_MAX_DELTA = 0x38          # u32: clamp |delta| per club per run (default 120)
+CODE_OFF = 0x3C               # code follows the 60-byte config block
 
-DEFAULT_SCALE = 50000         # 50000 == the game's own points, unrescaled
+DEFAULT_SCALE = 50000         # realistic default divisor
+DEFAULT_FULL_YEARS = 2
+DEFAULT_WIN_PTS = 150
+DEFAULT_DRAW_PTS = 50
+DEFAULT_LOSS_PTS = -20
+DEFAULT_GD_MULT = 12
+DEFAULT_GD_CAP = 4
+DEFAULT_AWAY_BONUS = 15
+DEFAULT_KO_R16 = 125
+DEFAULT_KO_QF = 140
+DEFAULT_KO_SF = 160
+DEFAULT_KO_FINAL = 200
+DEFAULT_MAX_DELTA = 120
 
 SITE = 0x03675FB3             # the game's own `call fcn_03673ef9`
 SITE_BYTES = bytes.fromhex("e841dfffff")
@@ -189,7 +212,13 @@ date__:
 not_anniv__:
     dec eax
 anniv_ok__:
-    dec eax
+    mov edx, dword ptr [0x{CAVE:X} + 0x{OFF_FULL_YEARS:X}]
+    test edx, edx
+    jz sh_chk__
+    dec edx
+    sub eax, edx
+sh_chk__:
+    test eax, eax
     jge sh_pos__
     xor eax, eax
     jmp shift_push__
@@ -202,13 +231,18 @@ shift_zero__:
     xor eax, eax
 shift_push__:
     push eax
+    # Compute home raw points with KO round multiplier
     movzx eax, byte ptr [esi + 0x14]
     movzx ecx, byte ptr [esi + 0x17]
     call raw__
+    call apply_ko__
     push eax
+    # Compute away raw points with away bonus (if positive) + KO multiplier
     movzx eax, byte ptr [esi + 0x17]
     movzx ecx, byte ptr [esi + 0x14]
     call raw__
+    call apply_away__
+    call apply_ko__
     push eax
     mov eax, [esi + 0x0c]
     call row__
@@ -259,6 +293,19 @@ rloop__:
     mov eax, dword ptr [ebp + esi]
     cdq
     idiv dword ptr [0x{CAVE:X} + 0x{OFF_SCALE:X}]
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_DELTA:X}]
+    test ecx, ecx
+    jz no_dclamp__
+    cmp eax, ecx
+    jle dlo__
+    mov eax, ecx
+    jmp no_dclamp__
+dlo__:
+    neg ecx
+    cmp eax, ecx
+    jge no_dclamp__
+    mov eax, ecx
+no_dclamp__:
     movzx ecx, word ptr [edi + 0x0a]
     cmp word ptr [edi + 0x0c], 0
     jne cur_ok__
@@ -291,29 +338,77 @@ out__:
     ret
 
 raw__:
-    xor edx, edx
     cmp eax, ecx
     jg rw__
     jl rawl__
-    mov edx, 0x32
+    mov edx, dword ptr [0x{CAVE:X} + 0x{OFF_DRAW_PTS:X}]
     jmp rg__
 rw__:
-    mov edx, 0x96
+    mov edx, dword ptr [0x{CAVE:X} + 0x{OFF_WIN_PTS:X}]
     jmp rg__
 rawl__:
-    xor edx, edx
+    mov edx, dword ptr [0x{CAVE:X} + 0x{OFF_LOSS_PTS:X}]
 rg__:
     sub eax, ecx
-    cmp eax, 3
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_GD_CAP:X}]
+    cmp eax, ecx
     jle rg1__
-    mov eax, 3
+    mov eax, ecx
 rg1__:
-    cmp eax, -3
+    neg ecx
+    cmp eax, ecx
     jge rg2__
-    mov eax, -3
+    mov eax, ecx
 rg2__:
-    imul eax, 0x0a
+    imul eax, dword ptr [0x{CAVE:X} + 0x{OFF_GD_MULT:X}]
     add eax, edx
+    ret
+
+apply_away__:
+    test eax, eax
+    jle aa_ret__
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_AWAY_BONUS:X}]
+    test ecx, ecx
+    jz aa_ret__
+    add ecx, 0x64
+    imul eax, ecx
+    cdq
+    mov ecx, 0x64
+    idiv ecx
+aa_ret__:
+    ret
+
+apply_ko__:
+    movzx ecx, word ptr [esi + 6]
+    and ecx, 0xfff
+    cmp ecx, 0x35
+    je ak_fin__
+    cmp ecx, 0x34
+    je ak_sf__
+    cmp ecx, 0x33
+    je ak_qf__
+    cmp ecx, 0x32
+    je ak_r16__
+    ret
+ak_fin__:
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_KO_FINAL:X}]
+    jmp ak_mul__
+ak_sf__:
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_KO_SF:X}]
+    jmp ak_mul__
+ak_qf__:
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_KO_QF:X}]
+    jmp ak_mul__
+ak_r16__:
+    mov ecx, dword ptr [0x{CAVE:X} + 0x{OFF_KO_R16:X}]
+ak_mul__:
+    cmp ecx, 0x64
+    je ak_ret__
+    imul eax, ecx
+    cdq
+    mov ecx, 0x64
+    idiv ecx
+ak_ret__:
     ret
 
 weight__:
@@ -384,7 +479,14 @@ def _asm():
     text = ASM.format(
         MODE_OBJ=MODE_OBJ, OFF_MODE_DATA=OFF_MODE_DATA, OFF_COUNT=OFF_COUNT,
         MAX_ROWS=MAX_ROWS, CAVE=CAVE, OFF_FORM=OFF_FORM, OFF_TODAY=OFF_TODAY,
-        OFF_SCALE=OFF_SCALE, FCN_TODAY=FCN_TODAY, FCN_SORT=FCN_SORT,
+        OFF_SCALE=OFF_SCALE, OFF_FULL_YEARS=OFF_FULL_YEARS,
+        OFF_WIN_PTS=OFF_WIN_PTS, OFF_DRAW_PTS=OFF_DRAW_PTS,
+        OFF_LOSS_PTS=OFF_LOSS_PTS, OFF_GD_MULT=OFF_GD_MULT,
+        OFF_GD_CAP=OFF_GD_CAP, OFF_AWAY_BONUS=OFF_AWAY_BONUS,
+        OFF_KO_R16=OFF_KO_R16, OFF_KO_QF=OFF_KO_QF,
+        OFF_KO_SF=OFF_KO_SF, OFF_KO_FINAL=OFF_KO_FINAL,
+        OFF_MAX_DELTA=OFF_MAX_DELTA,
+        FCN_TODAY=FCN_TODAY, FCN_SORT=FCN_SORT,
         FCN_LEVELS=FCN_LEVELS, OFF_MATCHES=OFF_MATCHES, MATCH=MATCH,
         MATCHES=MATCHES, FLAGS_PLAYED=FLAGS_PLAYED, OFF_ROWS=OFF_ROWS,
         ROW=ROW, TODAY_M=today_m, TODAY_D=today_d)
@@ -420,10 +522,34 @@ def _u16(b, o):
     return int.from_bytes(b[o:o + 2], "little")
 
 
-def _raw(gf, ga):
-    res = 3 if gf > ga else 1 if gf == ga else 0
-    gd = max(-3, min(3, gf - ga))
-    return res * 50 + gd * 10
+def _c_div(a, b):
+    return int(a / b)
+
+
+def _raw(gf, ga, win_pts=DEFAULT_WIN_PTS, draw_pts=DEFAULT_DRAW_PTS,
+         loss_pts=DEFAULT_LOSS_PTS, gd_mult=DEFAULT_GD_MULT, gd_cap=DEFAULT_GD_CAP):
+    if gf > ga:
+        base = win_pts
+    elif gf == ga:
+        base = draw_pts
+    else:
+        base = loss_pts
+    gd = max(-gd_cap, min(gd_cap, gf - ga))
+    return base + gd * gd_mult
+
+
+def _ko_pct(rnd, ko_r16=DEFAULT_KO_R16, ko_qf=DEFAULT_KO_QF,
+            ko_sf=DEFAULT_KO_SF, ko_final=DEFAULT_KO_FINAL):
+    r = rnd & 0xFFF
+    if r == 0x35:
+        return ko_final
+    if r == 0x34:
+        return ko_sf
+    if r == 0x33:
+        return ko_qf
+    if r == 0x32:
+        return ko_r16
+    return 100
 
 
 def _weight(place):
@@ -431,21 +557,14 @@ def _weight(place):
 
 
 def update(count, rows, matches, scale=DEFAULT_SCALE, today=None,
-           form=True):
-    """What the cave writes into each row's points2 (mode + 0x0a).
-
-    `rows` is the raw table buffer (count rows of ROW bytes) and `matches`
-    the raw fixture table (MATCHES records of MATCH bytes); both are read,
-    never kept. `today` is the packed date the game supplies --
-    (year, month, day); `form` ages the fixtures by it, the same way the
-    cave does: shift = clamp(completed years - 1, 0, 16) for a fixture at
-    least two seasons old, else no shift. With `form=False` (or no
-    `today`) every fixture keeps full weight. The points are the game's
-    own: +0x0c says whether the cave added this round (then points2 is the
-    base), else points2 as it stands. The scale divides with signed
-    truncation, then the row clamps to 0..32767. Returns the rows buffer
-    with each points2 replaced.
-    """
+           form=True, full_years=DEFAULT_FULL_YEARS,
+           win_pts=DEFAULT_WIN_PTS, draw_pts=DEFAULT_DRAW_PTS,
+           loss_pts=DEFAULT_LOSS_PTS, gd_mult=DEFAULT_GD_MULT,
+           gd_cap=DEFAULT_GD_CAP, away_bonus=DEFAULT_AWAY_BONUS,
+           ko_r16=DEFAULT_KO_R16, ko_qf=DEFAULT_KO_QF,
+           ko_sf=DEFAULT_KO_SF, ko_final=DEFAULT_KO_FINAL,
+           max_delta=DEFAULT_MAX_DELTA):
+    """Exact Python mirror of MLRanking v2 cave arithmetic."""
     count = min(count, MAX_ROWS)
     if not scale:
         return rows                 # SCALE = 0: the cave writes nothing
@@ -453,7 +572,8 @@ def update(count, rows, matches, scale=DEFAULT_SCALE, today=None,
     acc = [0] * count
     for m in range(MATCHES):
         off = m * MATCH
-        if _u16(matches, off + 6) & FLAGS_PLAYED == 0:
+        rword = _u16(matches, off + 6)
+        if rword & FLAGS_PLAYED == 0:
             continue
         shift = 0
         if form and today is not None:
@@ -464,20 +584,31 @@ def update(count, rows, matches, scale=DEFAULT_SCALE, today=None,
                 age = ty - fy
                 if (tm, td) < (fm, fd):
                     age -= 1
-                shift = age - 1
+                shift = age - (full_years - 1 if full_years > 0 else 0)
                 if shift < 0:
                     shift = 0
                 elif shift > 16:
                     shift = 16
+        kp = _ko_pct(rword, ko_r16, ko_qf, ko_sf, ko_final)
         a = _row(out, count, _u32(matches, off + 0x0C))
         b = _row(out, count, _u32(matches, off + 0x10))
         g1, g2 = matches[off + 0x14], matches[off + 0x17]
+        rh = _raw(g1, g2, win_pts, draw_pts, loss_pts, gd_mult, gd_cap)
+        if kp != 100:
+            rh = _c_div(rh * kp, 100)
+        ra = _raw(g2, g1, win_pts, draw_pts, loss_pts, gd_mult, gd_cap)
+        if ra > 0 and away_bonus:
+            ra = _c_div(ra * (100 + away_bonus), 100)
+        if kp != 100:
+            ra = _c_div(ra * kp, 100)
         if a >= 0:
-            acc[a] += (_raw(g1, g2) * _weight(_place(out, b))) >> shift
+            acc[a] += (rh * _weight(_place(out, b))) >> shift
         if b >= 0:
-            acc[b] += (_raw(g2, g1) * _weight(_place(out, a))) >> shift
+            acc[b] += (ra * _weight(_place(out, a))) >> shift
     for i in range(count):
-        delta = int(acc[i] / scale)          # truncates toward zero
+        delta = _c_div(acc[i], scale)
+        if max_delta:
+            delta = max(-max_delta, min(max_delta, delta))
         p2 = _u16(out, i * ROW + 0x0A)
         base = _u16(out, i * ROW + 8)
         last = _u16(out, i * ROW + 0x0C)
@@ -506,14 +637,26 @@ def _pack16(buf, off, value):
 
 
 # ------------------------------------------------------------------ build --
-def config_image(scale=DEFAULT_SCALE, form=1):
-    return (int(scale).to_bytes(4, "little")
-            + int(form).to_bytes(4, "little")
-            + b"\0" * 4)
+def config_image(scale=DEFAULT_SCALE, form=1, full_years=DEFAULT_FULL_YEARS,
+                 win_pts=DEFAULT_WIN_PTS, draw_pts=DEFAULT_DRAW_PTS,
+                 loss_pts=DEFAULT_LOSS_PTS, gd_mult=DEFAULT_GD_MULT,
+                 gd_cap=DEFAULT_GD_CAP, away_bonus=DEFAULT_AWAY_BONUS,
+                 ko_r16=DEFAULT_KO_R16, ko_qf=DEFAULT_KO_QF,
+                 ko_sf=DEFAULT_KO_SF, ko_final=DEFAULT_KO_FINAL,
+                 max_delta=DEFAULT_MAX_DELTA):
+    block = bytearray(CODE_OFF)
+    struct.pack_into("<III", block, OFF_SCALE, int(scale), int(form), 0)
+    struct.pack_into("<I", block, OFF_FULL_YEARS, int(full_years))
+    struct.pack_into("<iii", block, OFF_WIN_PTS, int(win_pts), int(draw_pts), int(loss_pts))
+    struct.pack_into("<II", block, OFF_GD_MULT, int(gd_mult), int(gd_cap))
+    struct.pack_into("<I", block, OFF_AWAY_BONUS, int(away_bonus))
+    struct.pack_into("<IIII", block, OFF_KO_R16, int(ko_r16), int(ko_qf), int(ko_sf), int(ko_final))
+    struct.pack_into("<I", block, OFF_MAX_DELTA, int(max_delta))
+    return bytes(block)
 
 
-def build_image(scale=DEFAULT_SCALE, form=1):
-    return config_image(scale, form) + build_code()
+def build_image(scale=DEFAULT_SCALE, form=1, **kw):
+    return config_image(scale, form, **kw) + build_code()
 
 
 def patched_site():

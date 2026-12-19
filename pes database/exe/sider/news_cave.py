@@ -198,16 +198,97 @@ except ImportError:                      # keystone 0.9.1
     from keystone import KS_OPT_SYNTAX_INTEL as _SYNTAX_INTEL
 
 # ---------------------------------------------------------------- config ---
-# The cave sits in the tail of .code, right after MLRanking's cave: the
-# same verified run of zeros from 0x02597400 to 0x0298be00 (MLRanking ends
-# at 0x0259769d; this cave starts 0x63 bytes later).
-CAVE = 0x02597700             # where the module puts the cave (.code tail)
-CAVE_END = 0x0298BE00         # end of that zero run (exclusive)
+# v4 keeps the cave at 0x02598A00 in the verified zero run of .code
+# (after NoFoulReplay at 0x02598300 and MatchRatings v4 at 0x02598400..0x02598942),
+# leaving 4.1 MB of room up to 0x0298BE00.
+CAVE = 0x02598A00             # where the module puts the cave (.code tail)
+CAVE_END = 0x0298BE00         # end of verified zero run (exclusive)
 OFF_ENABLE = 0x00             # u32: 0 -> check and log, write nothing
 OFF_THRESHOLD = 0x04          # u32: place gap (absolute) that arms the news
-CODE_OFF = 0x08               # code follows the config
+OFF_DIGEST_MAX = 0x08         # u32: max matchday digest cards (0..60)
+OFF_FLAGS = 0x0C              # u32: per-feature enable bitfield (15 bits)
+OFF_MAX_BIDS = 0x10           # u32: max 0x2b transfer bid cards/day (0..30)
+OFF_MAX_BUZZ = 0x14           # u32: max 0x2e transfer buzz cards/day (0..30)
+OFF_MAX_WATCH = 0x18          # u32: max 0x2f departure watch cards/day (0..30)
+OFF_MAX_STARS = 0x1C          # u32: max 0x37 rising star candidates/day (0..40)
+OFF_MAX_SIGNINGS = 0x20       # u32: max 0x2c AI signing cards/day (0..40)
+OFF_MAX_SURGE = 0x24          # u32: max 0x30 player surge cards/day (0..10)
+OFF_MAX_BREAK = 0x28          # u32: max 0x31 breakout watch cards/day (0..10)
+OFF_DIGEST_DAYS = 0x2C        # u32: multi-day digest lookback days (1..7)
+OFF_RESERVE_SLOTS = 0x30      # u32: keep >= N free slots in 200-slot table (0..100)
+OFF_STAR_MIN_OVR = 0x34       # u32: optional min OVR filter for 0x30/0x31/0x37 (0..99)
+OFF_BOOST_WINDOW = 0x38       # u32: transfer-window cap multiplier (Jan/Jul/Aug, 1..5)
+OFF_BOOST_DEADLINE = 0x3C     # u32: deadline-day cap multiplier (31 Jan/Aug, 1..6)
+CODE_OFF = 0x40               # code follows the 64-byte config header
 
 DEFAULT_THRESHOLD = 3         # three places off the reference = news
+DEFAULT_DIGEST_MAX = 24       # next-gen rolling matchday digest cap (0..60)
+DEFAULT_MAX_BIDS = 8          # active transfer bids (0x2b, 0..30)
+DEFAULT_MAX_BUZZ = 6          # transfer target buzz (0x2e, 0..30)
+DEFAULT_MAX_WATCH = 6         # contract / departure watch (0x2f, 0..30)
+DEFAULT_MAX_STARS = 15        # rising star candidates (0x37, 0..40; reader picks top OVR)
+DEFAULT_MAX_SIGNINGS = 15     # completed AI signings (0x2c, 0..40)
+DEFAULT_MAX_SURGE = 2         # player surge spotlight (0x30, 0..10)
+DEFAULT_MAX_BREAK = 2         # breakout watch (0x31, 0..10; Growth + Staff)
+DEFAULT_DIGEST_DAYS = 3       # multi-day digest lookback (1..7)
+DEFAULT_RESERVE_SLOTS = 24    # always preserve 24 free slots for native events
+DEFAULT_STAR_MIN_OVR = 0      # 0 = off (all valid non-user players eligible)
+DEFAULT_BOOST_WINDOW = 2      # 2x transfer cards in Jan / Jul / Aug
+DEFAULT_BOOST_DEADLINE = 3    # 3x transfer cards on 31 Jan / 31 Aug
+
+# Per-feature bits inside OFF_FLAGS (all 15 enabled by default: 0x7FFF).
+FLAG_WORLD_HEADLINE = 0x0001  # smart scored After-match world headline picker
+FLAG_DECISIVE_FIX   = 0x0002  # Competition board 0x19 decisive fixture
+FLAG_LEADER_CARD    = 0x0004  # General board 0x45 leader / title race
+FLAG_SIGNINGS       = 0x0008  # Transfer board 0x2c AI signings
+FLAG_STAFF_DAILY    = 0x0010  # ML Staff Report 0x27 daily card
+FLAG_DEADLINE_DAY   = 0x0020  # Competition board 0x36 deadline day card
+FLAG_RUMOR_QUEUE    = 0x0040  # rumor queue bit-0 unstick + fcn_036250cf step
+FLAG_RANKING_CARD   = 0x0080  # General board 0x44 ranking / standing card
+FLAG_TRANSFER_BIDS  = 0x0100  # Transfer board 0x2b active bids & interest
+FLAG_MARKET_BUZZ    = 0x0200  # Transfer board 0x2e target buzz (4 headlines)
+FLAG_DEPART_WATCH   = 0x0400  # Transfer board 0x2f contract / departure watch
+FLAG_PLAYER_SURGE   = 0x0800  # Growth board 0x30 player surge spotlight
+FLAG_BREAKOUT_WATCH = 0x1000  # Growth + Staff 0x31 breakout watch
+FLAG_RISING_STAR    = 0x2000  # Growth board 0x37 world rising star (23 texts)
+FLAG_TRANSFER_BOOST = 0x4000  # Transfer-window (2x) & deadline-day (3x) boost
+DEFAULT_FLAGS       = 0x7FFF
+
+# Read-only Player* lookup for optional STAR_MIN_OVR filtering:
+# __thiscall(ecx=mode, pair_lo, pair_hi) -> Player* (ret 8), OVR = *(u8*)(p + 0xC4).
+FCN_PLAYER_PTR = 0x03822835
+OFF_PLAYER_OVR = 0xC4
+
+# New v3 card kinds (verified native readers in 036.c.xz)
+KIND_BID   = 0x2B             # InfoNewsTransfer fcn_03696e16
+KIND_BUZZ  = 0x2E             # InfoNewsTransfer fcn_036a5bee
+KIND_WATCH = 0x2F             # InfoNewsTransfer fcn_03697308
+KIND_SURGE = 0x30             # InfoNewsGrowth   fcn_0368e749
+KIND_BREAK = 0x31             # InfoNewsGrowth   fcn_0368eb03 + Staff 0367e7ad/eb58
+KIND_STAR  = 0x37             # InfoNewsGrowth   fcn_03692729 (23 texts!)
+
+# Growth global constants from vanilla fcn_0362299a (0x30/0x31)
+GROWTH_ARG5 = 0x20FDBE4       # record +0x20 (masked 0x3fff)
+GROWTH_ARG6 = 0x24FE554       # record +0x10/+0x14
+GROWTH_ARG7 = 0x24FE544       # record +0xc (buyer slot)
+
+# Real derby / rivalry table verified from fcn_0381e9c2 + fcn_0384fb19:
+# mode_data + 0xed2a1c, stride 8, count at mode_data + 0xed337c.
+# Entry dword0: bits 0..17 = club A, bits 27..30 = kind (0=classic derby).
+# Entry dword1: bits 0..17 = club B.
+# Club ids from match_record dwords (+0x0c/+0x10) are (dw >> 14) & 0x3fff,
+# matching fcn_03822d77(dw >> 14) bit for bit.
+OFF_DERBIES = 0xED2A1C
+OFF_DERBY_COUNT = 0xED337C
+DERBY_REC = 8
+DERBY_MAX_SCAN = 300
+SCORE_BASE = 1
+SCORE_R16 = 400               # rounds 0x30..0x32
+SCORE_QF = 1000               # round 0x33
+SCORE_SF = 2000               # round 0x34
+SCORE_FINAL = 3000            # round 0x35
+SCORE_RIVALRY = 5000          # derby table entry, kind != 0
+SCORE_DERBY = 10000           # derby table entry, kind == 0
 
 SITE = 0x03676021             # fcn_03676016's own first call (fcn_0381c0e5)
 SITE_BYTES = bytes.fromhex("e8bf601a00")
@@ -434,6 +515,8 @@ ASM = """
     push eax
     call 0x{FCN_TODAY:X}
     add esp, 4
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_RANKING_CARD:X}
+    jz after_rank__
     call 0x{FCN_MODEINFO:X}
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
@@ -518,6 +601,8 @@ rank_day_a__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
 after_rank__:
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_DECISIVE_FIX:X}
+    jz leader_entry__
     xor ebx, ebx
 comp_loop__:
     cmp ebx, dword ptr [esi + 0x{OFF_COMP_COUNT:X}]
@@ -653,6 +738,8 @@ comp_next__:
     inc ebx
     jmp comp_loop__
 leader_entry__:
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_LEADER_CARD:X}
+    jz deal_entry__
     mov dword ptr [ebp + 0x10], 0x{KIND_LEADER:X}
     lea edi, [ebp + 0x10]
     # same-day dedup, the rank block's own recipe: one leader card per
@@ -685,8 +772,21 @@ leader_day_a__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
 deal_entry__:
+    # v4: compute transfer-window intensity multiplier once (1x normal,
+    # OFF_BOOST_WINDOW in Jan/Jul/Aug, OFF_BOOST_DEADLINE on 31 Jan/Aug).
+    call calc_boost__
+    mov dword ptr [ebp + 0x4c], eax
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_SIGNINGS:X}
+    jz v3_cards_entry__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_SIGNINGS:X}]
+    imul eax, dword ptr [ebp + 0x4c]
+    mov dword ptr [ebp + 0x50], eax
+    mov dword ptr [ebp + 0x54], 0
     xor ebx, ebx
 deal_loop__:
+    mov eax, dword ptr [ebp + 0x54]
+    cmp eax, dword ptr [ebp + 0x50]
+    jge v3_cards_entry__
     lea eax, [esi + 0x{OFF_DEALS:X}]
     imul ecx, ebx, 0x{DEAL_REC:X}
     add eax, ecx
@@ -727,6 +827,8 @@ deal_dedup_next__:
     add eax, 0x24
     dec ecx
     jnz deal_dedup__
+    call check_reserve__
+    jc v3_cards_entry__
     mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_LO:X}]
     mov dword ptr [ebp + 0x20], edx
     mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}]
@@ -754,11 +856,134 @@ deal_dedup_next__:
     push eax
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
+    inc dword ptr [ebp + 0x54]
 deal_next__:
     inc ebx
     cmp ebx, 0x{DEAL_COUNT:X}
     jb deal_loop__
+v3_cards_entry__:
+    # v4: six real-data story families fed from the live non-user deal pool
+    # via the shared helper post_pool__, rotating daily by event_day % 70,
+    # with transfer-window boost ([ebp+0x4c]), reserve-slot guard, and
+    # optional live OVR filter (STAR_MIN_OVR via fcn_03822835).
+    movzx eax, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
+    mov dword ptr [ebp + 0x24], eax
+    mov dword ptr [ebp + 0x28], 0
+    # 1) 0x2b Transfer Bids (skip completed=1 | req buyer=2 => 3), boosted!
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_TRANSFER_BIDS:X}
+    jz v3_buzz__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_BIDS:X}]
+    imul eax, dword ptr [ebp + 0x4c]
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x20], 0x{KIND_BID:X}
+    mov eax, dword ptr [ebp + 0x24]
+    xor edx, edx
+    mov ecx, 0x{DEAL_COUNT:X}
+    div ecx
+    mov dword ptr [ebp + 0x34], edx
+    mov dword ptr [ebp + 0x3c], 0
+    mov dword ptr [ebp + 0x40], 0x{DEAL_ARG6:X}
+    mov dword ptr [ebp + 0x44], 0x{DEAL_ARG5:X}
+    mov dword ptr [ebp + 0x48], 3
+    call post_pool__
+v3_buzz__:
+    # 2) 0x2e Market Buzz (req buyer=2), boosted!
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_MARKET_BUZZ:X}
+    jz v3_watch__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_BUZZ:X}]
+    imul eax, dword ptr [ebp + 0x4c]
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x20], 0x{KIND_BUZZ:X}
+    mov eax, dword ptr [ebp + 0x24]
+    imul eax, eax, 5
+    xor edx, edx
+    mov ecx, 0x{DEAL_COUNT:X}
+    div ecx
+    mov dword ptr [ebp + 0x34], edx
+    mov dword ptr [ebp + 0x3c], 0
+    mov dword ptr [ebp + 0x40], 0x{DEAL_ARG6:X}
+    mov dword ptr [ebp + 0x44], 0x{DEAL_ARG5:X}
+    mov dword ptr [ebp + 0x48], 2
+    call post_pool__
+v3_watch__:
+    # 3) 0x2f Departure Watch (req buyer=2), boosted!
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_DEPART_WATCH:X}
+    jz v3_surge__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_WATCH:X}]
+    imul eax, dword ptr [ebp + 0x4c]
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x20], 0x{KIND_WATCH:X}
+    mov eax, dword ptr [ebp + 0x24]
+    imul eax, eax, 11
+    add eax, 3
+    xor edx, edx
+    mov ecx, 0x{DEAL_COUNT:X}
+    div ecx
+    mov dword ptr [ebp + 0x34], edx
+    mov dword ptr [ebp + 0x3c], 0
+    mov dword ptr [ebp + 0x40], 0x{DEAL_ARG6:X}
+    mov dword ptr [ebp + 0x44], 0x{DEAL_ARG5:X}
+    mov dword ptr [ebp + 0x48], 2
+    call post_pool__
+v3_surge__:
+    # 4) 0x30 Growth Player Surge (same-day=4 | ovr filter=8 => 0xC)
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_PLAYER_SURGE:X}
+    jz v3_break__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_SURGE:X}]
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x20], 0x{KIND_SURGE:X}
+    mov eax, dword ptr [ebp + 0x24]
+    imul eax, eax, 3
+    xor edx, edx
+    mov ecx, 0x{DEAL_COUNT:X}
+    div ecx
+    mov dword ptr [ebp + 0x34], edx
+    mov dword ptr [ebp + 0x3c], 0x{GROWTH_ARG7:X}
+    mov dword ptr [ebp + 0x40], 0x{GROWTH_ARG6:X}
+    mov dword ptr [ebp + 0x44], 0x{GROWTH_ARG5:X}
+    mov dword ptr [ebp + 0x48], 0x0C
+    call post_pool__
+v3_break__:
+    # 5) 0x31 Growth + Staff Breakout Watch (same-day=4 | ovr filter=8 => 0xC)
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_BREAKOUT_WATCH:X}
+    jz v3_star__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_BREAK:X}]
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x20], 0x{KIND_BREAK:X}
+    mov eax, dword ptr [ebp + 0x24]
+    imul eax, eax, 7
+    add eax, 13
+    xor edx, edx
+    mov ecx, 0x{DEAL_COUNT:X}
+    div ecx
+    mov dword ptr [ebp + 0x34], edx
+    mov dword ptr [ebp + 0x3c], 0x{GROWTH_ARG7:X}
+    mov dword ptr [ebp + 0x40], 0x{GROWTH_ARG6:X}
+    mov dword ptr [ebp + 0x44], 0x{GROWTH_ARG5:X}
+    mov dword ptr [ebp + 0x48], 0x0C
+    call post_pool__
+v3_star__:
+    # 6) 0x37 Growth World Rising Star candidates (ovr filter=8)
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_RISING_STAR:X}
+    jz staff_entry__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_MAX_STARS:X}]
+    mov dword ptr [ebp + 0x38], eax
+    mov dword ptr [ebp + 0x20], 0x{KIND_STAR:X}
+    mov eax, dword ptr [ebp + 0x24]
+    imul eax, eax, 13
+    add eax, 7
+    xor edx, edx
+    mov ecx, 0x{DEAL_COUNT:X}
+    div ecx
+    mov dword ptr [ebp + 0x34], edx
+    mov dword ptr [ebp + 0x3c], 0x{GROWTH_ARG7:X}
+    mov dword ptr [ebp + 0x40], 0x{GROWTH_ARG6:X}
+    mov dword ptr [ebp + 0x44], 0x{GROWTH_ARG5:X}
+    mov dword ptr [ebp + 0x48], 0x08
+    call post_pool__
 staff_entry__:
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_STAFF_DAILY:X}
+    jz window_entry__
     # batch H: the staff board's daily card (kind 0x27) -- armed every
     # day in Master League only, unlike the window card: the reader
     # fcn_0367c341 lives on that board alone.  arg4 points at the
@@ -805,6 +1030,8 @@ staff_day_a__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
 window_entry__:
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_DEADLINE_DAY:X}
+    jz after_window__
     call 0x{FCN_MODEINFO:X}
     mov ecx, eax
     call 0x{FCN_MODEKIND:X}
@@ -875,15 +1102,35 @@ after_window__:
 digest_mode_ok__:
     cmp dword ptr [esi + 0x{OFF_SKIP_FLAG:X}], 0
     jne leave__
+    cmp dword ptr [0x{CAVE:X} + 0x{OFF_DIGEST_MAX:X}], 0
+    je leave__
+    cmp dword ptr [0x{CAVE:X} + 0x{OFF_DIGEST_DAYS:X}], 0
+    je leave__
     movzx eax, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
     test eax, eax
     jz leave__
     dec eax
     cmp eax, 0x{CAL_DAY_MAX:X}
     jae leave__
-    imul eax, eax, 0x{CAL_STRIDE:X}
+    mov dword ptr [ebp + 0x50], 0
+    # v4: 3-pass stage priority (Finals 0x35 > Semi-finals 0x34 > Quarter-finals 0x33)
+    # across a rolling multi-day lookback window (1 .. OFF_DIGEST_DAYS days back).
+    # So a Final from 2 days ago still outranks a Quarter-final from yesterday!
+    mov dword ptr [ebp + 0x54], 0x35
+digest_pass__:
+    mov dword ptr [ebp + 0x58], 1
+digest_day_loop__:
+    mov eax, dword ptr [ebp + 0x58]
+    cmp eax, dword ptr [0x{CAVE:X} + 0x{OFF_DIGEST_DAYS:X}]
+    ja digest_next_pass__
+    movzx ecx, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
+    sub ecx, eax
+    jl digest_next_pass__
+    cmp ecx, 0x{CAL_DAY_MAX:X}
+    jae digest_next_day__
+    imul ecx, ecx, 0x{CAL_STRIDE:X}
     lea ebx, [esi + 0x{OFF_CAL:X}]
-    add ebx, eax
+    add ebx, ecx
     movzx eax, word ptr [ebx + 0x{CAL_COUNT:X}]
     cmp eax, 0x{CAL_SLOTS:X}
     jbe digest_cnt_ok__
@@ -891,15 +1138,14 @@ digest_mode_ok__:
 digest_cnt_ok__:
     mov dword ptr [ebp + 0x38], eax
     mov dword ptr [ebp + 0x3c], 0
-    mov dword ptr [ebp + 0x50], 0
 digest_slot__:
     mov eax, dword ptr [ebp + 0x3c]
     cmp eax, dword ptr [ebp + 0x38]
-    jge leave__
+    jge digest_next_day__
     movsx edx, word ptr [ebx + eax*2]
     inc dword ptr [ebp + 0x3c]
     cmp dx, -1
-    je leave__
+    je digest_next_day__
     push edx
     mov ecx, esi
     call 0x{FCN_MATCH_REC:X}
@@ -913,6 +1159,8 @@ digest_slot__:
     cmp cx, 0xffff
     je digest_slot__
     and eax, 0xfff
+    cmp eax, dword ptr [ebp + 0x54]
+    jne digest_slot__
     cmp eax, 0x33
     je digest_k16__
     cmp eax, 0x34
@@ -1015,6 +1263,8 @@ digest_dedup_next__:
     add eax, 0x24
     dec ecx
     jnz digest_dedup_loop__
+    call check_reserve__
+    jc leave__
     movzx edx, word ptr [esi + 0x{OFF_EVENT_DAY:X}]
     mov dword ptr [ebp + 0x24], edx
     mov dword ptr [ebp + 0x28], 0
@@ -1034,8 +1284,17 @@ digest_dedup_next__:
     lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
     call 0x{FCN_POST:X}
     inc dword ptr [ebp + 0x50]
-    cmp dword ptr [ebp + 0x50], 0x{DIGEST_MAX:X}
+    mov eax, dword ptr [ebp + 0x50]
+    cmp eax, dword ptr [0x{CAVE:X} + 0x{OFF_DIGEST_MAX:X}]
     jl digest_slot__
+    jmp leave__
+digest_next_day__:
+    inc dword ptr [ebp + 0x58]
+    jmp digest_day_loop__
+digest_next_pass__:
+    dec dword ptr [ebp + 0x54]
+    cmp dword ptr [ebp + 0x54], 0x33
+    jge digest_pass__
 leave__:
     add esp, 0x60
     # batch J's standing card: every path converges here, the frame's
@@ -1077,6 +1336,8 @@ stand_day_a__:
 queue_entry__:
     cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
     je replay__
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_RUMOR_QUEUE:X}
+    jz replay__
     cmp dword ptr [esi + 0x{OFF_QUEUE_COUNT:X}], 0
     jne replay__
     test dword ptr [esi + 0x{OFF_RUMOR_FLAG:X}], 1
@@ -1087,6 +1348,195 @@ rumor_step__:
 replay__:
     popad
     call 0x{FCN_REPLAY:X}
+    ret
+
+# Reusable pool poster for v3 card families (0x2b, 0x2e, 0x2f, 0x30, 0x31, 0x37).
+# Inputs via [ebp]:
+#   +0x00 packed today       +0x20 kind u32         +0x24 event_day u32
+#   +0x28 zero u32           +0x34 start idx 0..69  +0x38 max_posts
+#   +0x3c arg7_ptr (0 -> edi+buyer)  +0x40 arg6_ptr +0x44 arg5_ptr
+#   +0x48 mode_flags (bit0: skip step 1/0x18/0x19, bit1: buyer!=0, bit2: same-day dedup)
+post_pool__:
+    cmp dword ptr [ebp + 0x38], 0
+    jle pp_done__
+    # If mode_flags & 4 (same-day dedup), bail immediately if kind+today exists
+    test dword ptr [ebp + 0x48], 4
+    jz pp_begin__
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+    mov edx, dword ptr [ebp + 0x20]
+pp_day_chk__:
+    cmp dword ptr [eax], edx
+    jne pp_day_nxt__
+    mov ebx, dword ptr [eax + 0x1c]
+    cmp ebx, dword ptr [ebp]
+    je pp_done__
+pp_day_nxt__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz pp_day_chk__
+pp_begin__:
+    mov dword ptr [ebp + 0x2c], 0
+    mov dword ptr [ebp + 0x30], 0
+pp_loop__:
+    cmp dword ptr [ebp + 0x30], 0x{DEAL_COUNT:X}
+    jae pp_done__
+    mov eax, dword ptr [ebp + 0x2c]
+    cmp eax, dword ptr [ebp + 0x38]
+    jge pp_done__
+    mov ebx, dword ptr [ebp + 0x34]
+    lea edi, [esi + 0x{OFF_DEALS:X}]
+    imul ecx, ebx, 0x{DEAL_REC:X}
+    add edi, ecx
+    # Advance rotating index for next iteration
+    inc ebx
+    cmp ebx, 0x{DEAL_COUNT:X}
+    jb pp_idx_ok__
+    xor ebx, ebx
+pp_idx_ok__:
+    mov dword ptr [ebp + 0x34], ebx
+    inc dword ptr [ebp + 0x30]
+    # Skip empty / user pair (same gate as 0x2c deal_loop__)
+    cmp dword ptr [0x{USER_PAIR_HI:X}], 0
+    jne pp_chk_user__
+    cmp dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}], 0
+    je pp_loop__
+    jmp pp_chk_step__
+pp_chk_user__:
+    movzx edx, word ptr [edi + 0x{OFF_DEAL_PAIR_LO:X}]
+    cmp dx, word ptr [0x{USER_PAIR_LO:X}]
+    jne pp_chk_step__
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}]
+    cmp edx, dword ptr [0x{USER_PAIR_HI:X}]
+    je pp_loop__
+pp_chk_step__:
+    test dword ptr [ebp + 0x48], 1
+    jz pp_chk_buyer__
+    mov ecx, dword ptr [edi + 0x{OFF_DEAL_STEP:X}]
+    cmp ecx, 1
+    je pp_loop__
+    cmp ecx, 0x18
+    je pp_loop__
+    cmp ecx, 0x19
+    je pp_loop__
+pp_chk_buyer__:
+    test dword ptr [ebp + 0x48], 2
+    jz pp_chk_ovr__
+    cmp word ptr [edi + 0x{OFF_DEAL_BUYER:X}], 0
+    je pp_loop__
+pp_chk_ovr__:
+    # Optional live OVR filter (mode_flags & 8 and OFF_STAR_MIN_OVR > 0)
+    test dword ptr [ebp + 0x48], 8
+    jz pp_dedup__
+    mov edx, dword ptr [0x{CAVE:X} + 0x{OFF_STAR_MIN_OVR:X}]
+    test edx, edx
+    jz pp_dedup__
+    push dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}]
+    push dword ptr [edi + 0x{OFF_DEAL_PAIR_LO:X}]
+    mov ecx, esi
+    call 0x{FCN_PLAYER_PTR:X}
+    test eax, eax
+    jz pp_loop__
+    movzx edx, byte ptr [eax + 0x{OFF_PLAYER_OVR:X}]
+    cmp edx, dword ptr [0x{CAVE:X} + 0x{OFF_STAR_MIN_OVR:X}]
+    jb pp_loop__
+pp_dedup__:
+    # v4: ALWAYS run per-pair dedup so multi-card daily spotlights (e.g.
+    # MAX_SURGE=2, MAX_BREAK=2) never emit the same player twice.
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+    mov ebx, dword ptr [ebp + 0x20]
+pp_dedup_loop__:
+    cmp dword ptr [eax], ebx
+    jne pp_dedup_nxt__
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_LO:X}]
+    cmp dword ptr [eax + 4], edx
+    jne pp_dedup_nxt__
+    mov edx, dword ptr [edi + 0x{OFF_DEAL_PAIR_HI:X}]
+    cmp dword ptr [eax + 8], edx
+    je pp_loop__
+pp_dedup_nxt__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz pp_dedup_loop__
+pp_post__:
+    call check_reserve__
+    jc pp_done__
+    lea eax, [ebp + 0x28]
+    push eax
+    mov eax, dword ptr [ebp + 0x3c]
+    test eax, eax
+    jnz pp_arg7_ok__
+    lea eax, [edi + 0x{OFF_DEAL_BUYER:X}]
+pp_arg7_ok__:
+    push eax
+    push dword ptr [ebp + 0x40]
+    push dword ptr [ebp + 0x44]
+    lea eax, [ebp]
+    push eax
+    lea eax, [ebp + 0x24]
+    push eax
+    lea eax, [ebp + 0x20]
+    push eax
+    push edi
+    lea ecx, [esi + 0x{OFF_NEWS_SELF:X}]
+    call 0x{FCN_POST:X}
+    inc dword ptr [ebp + 0x2c]
+    jmp pp_loop__
+pp_done__:
+    ret
+
+# Returns CF=1 if free slots in the 200-slot news table <= OFF_RESERVE_SLOTS.
+check_reserve__:
+    lea eax, [esi + 0x{OFF_NEWS:X}]
+    mov ecx, 0x{NEWS_SLOTS:X}
+    xor edx, edx
+cr_loop__:
+    cmp dword ptr [eax], 0x{KIND_FREE:X}
+    jne cr_nxt__
+    inc edx
+cr_nxt__:
+    add eax, 0x{NEWS_REC:X}
+    dec ecx
+    jnz cr_loop__
+    cmp edx, dword ptr [0x{CAVE:X} + 0x{OFF_RESERVE_SLOTS:X}]
+    ja cr_ok__
+    stc
+    ret
+cr_ok__:
+    clc
+    ret
+
+# Returns transfer-window intensity multiplier in eax (clamped >= 1).
+# Jan/Jul/Aug -> OFF_BOOST_WINDOW; 31 Jan / 31 Aug -> OFF_BOOST_DEADLINE.
+calc_boost__:
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_TRANSFER_BOOST:X}
+    jz cb_one__
+    mov eax, dword ptr [ebp]
+    mov ecx, eax
+    shr ecx, 0x10
+    and ecx, 0xff
+    cmp ecx, 1
+    je cb_jan_aug__
+    cmp ecx, 8
+    je cb_jan_aug__
+    cmp ecx, 7
+    je cb_window__
+cb_one__:
+    mov eax, 1
+    ret
+cb_jan_aug__:
+    shr eax, 0x18
+    cmp eax, 0x1f
+    jne cb_window__
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_BOOST_DEADLINE:X}]
+    test eax, eax
+    jz cb_one__
+    ret
+cb_window__:
+    mov eax, dword ptr [0x{CAVE:X} + 0x{OFF_BOOST_WINDOW:X}]
+    test eax, eax
+    jz cb_one__
     ret
 """
 
@@ -1104,6 +1554,8 @@ ASM_AM = """
     pushad
     cmp dword ptr [0x{CAVE:X} + 0x{OFF_ENABLE:X}], 0
     je am_replay__
+    test dword ptr [0x{CAVE:X} + 0x{OFF_FLAGS:X}], 0x{FLAG_WORLD_HEADLINE:X}
+    jz am_replay__
     mov eax, [0x{MODE_OBJ:X}]
     test eax, eax
     je am_replay__
@@ -1179,17 +1631,23 @@ am_pack__:
     movzx edi, word ptr [ebp + 0x1c]
     test edi, edi
     jz am_leave__
+    # Smart scored headline picker: scan every played world match from
+    # yesterday and keep the highest-scoring one (classic derby > rivalry
+    # > final > semi-final > quarter-final > R16 > regular league match).
+    mov dword ptr [ebp + 0x20], 0
+    mov dword ptr [ebp + 0x24], 0
     xor ebx, ebx
 am_loop__:
     cmp ebx, 0x{FIXTURES:X}
-    jge am_leave__
+    jge am_commit__
     imul eax, ebx, 0x{FIXTURE_REC:X}
     add eax, esi
     add eax, 0x{OFF_FIXTURES:X}
     movzx edx, word ptr [eax + 0x{FX_OWN:X}]
     cmp edx, 0xffff
     je am_next__
-    test word ptr [eax + 0x{FX_ROUND:X}], 0x{PLAYED_BIT:X}
+    movzx ecx, word ptr [eax + 0x{FX_ROUND:X}]
+    test cx, 0x{PLAYED_BIT:X}
     jz am_next__
     movzx ecx, word ptr [eax + 0x{FX_COMP:X}]
     cmp ecx, 0x38
@@ -1209,6 +1667,100 @@ am_loop__:
     movzx ecx, word ptr [eax + 0x{FX_AWAY:X}]
     cmp ecx, edi
     je am_next__
+    mov dword ptr [ebp + 0x2c], edx
+    mov dword ptr [ebp + 0x28], 0x{SCORE_BASE:X}
+    movzx ecx, word ptr [eax + 0x{FX_ROUND:X}]
+    and ecx, 0xfff
+    cmp ecx, 0x35
+    jne am_chk_sf__
+    add dword ptr [ebp + 0x28], 0x{SCORE_FINAL:X}
+    jmp am_chk_derby__
+am_chk_sf__:
+    cmp ecx, 0x34
+    jne am_chk_qf__
+    add dword ptr [ebp + 0x28], 0x{SCORE_SF:X}
+    jmp am_chk_derby__
+am_chk_qf__:
+    cmp ecx, 0x33
+    jne am_chk_r16__
+    add dword ptr [ebp + 0x28], 0x{SCORE_QF:X}
+    jmp am_chk_derby__
+am_chk_r16__:
+    cmp ecx, 0x30
+    jb am_chk_derby__
+    cmp ecx, 0x32
+    ja am_chk_derby__
+    add dword ptr [ebp + 0x28], 0x{SCORE_R16:X}
+am_chk_derby__:
+    # Check real derby / rivalry table (mode + 0xed2a1c, count + 0xed337c)
+    # using the same club-id normalization as fcn_0381e9c2 + fcn_03822d77.
+    mov ecx, dword ptr [esi + 0x{OFF_DERBY_COUNT:X}]
+    test ecx, ecx
+    jz am_compare__
+    cmp ecx, 0x{DERBY_MAX_SCAN:X}
+    jbe am_d_cnt_ok__
+    mov ecx, 0x{DERBY_MAX_SCAN:X}
+am_d_cnt_ok__:
+    mov dword ptr [ebp + 0x38], ecx
+    mov ecx, dword ptr [eax + 0x{FX_HOME:X}]
+    shr ecx, 0xe
+    and ecx, 0x3fff
+    jz am_compare__
+    mov dword ptr [ebp + 0x30], ecx
+    mov ecx, dword ptr [eax + 0x{FX_AWAY:X}]
+    shr ecx, 0xe
+    and ecx, 0x3fff
+    jz am_compare__
+    mov dword ptr [ebp + 0x34], ecx
+    mov dword ptr [ebp + 0x3c], ebx
+    xor ecx, ecx
+am_derby_loop__:
+    cmp ecx, dword ptr [ebp + 0x38]
+    jae am_derby_done__
+    lea edx, [esi + ecx*8 + 0x{OFF_DERBIES:X}]
+    mov eax, dword ptr [edx]
+    mov ebx, eax
+    and ebx, 0x3ffff
+    mov edx, dword ptr [edx + 4]
+    and edx, 0x3ffff
+    cmp ebx, dword ptr [ebp + 0x30]
+    jne am_derby_swap__
+    cmp edx, dword ptr [ebp + 0x34]
+    je am_derby_hit__
+am_derby_swap__:
+    cmp ebx, dword ptr [ebp + 0x34]
+    jne am_derby_next__
+    cmp edx, dword ptr [ebp + 0x30]
+    jne am_derby_next__
+am_derby_hit__:
+    shr eax, 0x1b
+    and eax, 0xf
+    test eax, eax
+    jnz am_rival_hit__
+    add dword ptr [ebp + 0x28], 0x{SCORE_DERBY:X}
+    jmp am_derby_done__
+am_rival_hit__:
+    add dword ptr [ebp + 0x28], 0x{SCORE_RIVALRY:X}
+    jmp am_derby_done__
+am_derby_next__:
+    inc ecx
+    jmp am_derby_loop__
+am_derby_done__:
+    mov ebx, dword ptr [ebp + 0x3c]
+am_compare__:
+    mov eax, dword ptr [ebp + 0x28]
+    cmp eax, dword ptr [ebp + 0x20]
+    jbe am_next__
+    mov dword ptr [ebp + 0x20], eax
+    mov eax, dword ptr [ebp + 0x2c]
+    mov dword ptr [ebp + 0x24], eax
+am_next__:
+    inc ebx
+    jmp am_loop__
+am_commit__:
+    cmp dword ptr [ebp + 0x20], 0
+    je am_leave__
+    mov edx, dword ptr [ebp + 0x24]
     mov eax, [0x{MODE_OBJ:X}]
     mov edi, [eax + 0x34]
     xor ebx, ebx
@@ -1226,10 +1778,6 @@ am_slot_next__:
     inc ebx
     cmp ebx, 2
     jb am_slot_loop__
-    jmp am_leave__
-am_next__:
-    inc ebx
-    jmp am_loop__
 am_leave__:
     add esp, 0x40
 am_replay__:
@@ -1243,19 +1791,46 @@ am_dim__:
 
 def _asm_am():
     return ASM_AM.format(
-        CAVE=CAVE, OFF_ENABLE=OFF_ENABLE, MODE_OBJ=MODE_OBJ,
+        CAVE=CAVE, OFF_ENABLE=OFF_ENABLE, OFF_FLAGS=OFF_FLAGS,
+        FLAG_WORLD_HEADLINE=FLAG_WORLD_HEADLINE,
+        MODE_OBJ=MODE_OBJ,
         OFF_MODE_DATA=OFF_MODE_DATA, FCN_TODAY=FCN_TODAY, KEY_USER=KEY_USER,
         FCN_LOOKUP=FCN_LOOKUP, FCN_REPLAY=FCN_REPLAY,
         AM_CHANNEL=AM_CHANNEL, SLOT_CFG=SLOT_CFG, SLOT_STRIDE=SLOT_STRIDE,
         FIXTURES=FIXTURES, FIXTURE_REC=FIXTURE_REC,
         OFF_FIXTURES=OFF_FIXTURES, FX_OWN=FX_OWN, FX_COMP=FX_COMP,
         FX_ROUND=FX_ROUND, FX_DATE=FX_DATE, FX_HOME=FX_HOME, FX_AWAY=FX_AWAY,
-        PLAYED_BIT=PLAYED_BIT)
+        PLAYED_BIT=PLAYED_BIT,
+        OFF_DERBIES=OFF_DERBIES, OFF_DERBY_COUNT=OFF_DERBY_COUNT,
+        DERBY_MAX_SCAN=DERBY_MAX_SCAN,
+        SCORE_BASE=SCORE_BASE, SCORE_R16=SCORE_R16, SCORE_QF=SCORE_QF,
+        SCORE_SF=SCORE_SF, SCORE_FINAL=SCORE_FINAL,
+        SCORE_RIVALRY=SCORE_RIVALRY, SCORE_DERBY=SCORE_DERBY)
 
 
 def _asm():
     return ASM.format(
         CAVE=CAVE, OFF_ENABLE=OFF_ENABLE, OFF_THRESHOLD=OFF_THRESHOLD,
+        OFF_DIGEST_MAX=OFF_DIGEST_MAX, OFF_FLAGS=OFF_FLAGS,
+        OFF_MAX_BIDS=OFF_MAX_BIDS, OFF_MAX_BUZZ=OFF_MAX_BUZZ,
+        OFF_MAX_WATCH=OFF_MAX_WATCH, OFF_MAX_STARS=OFF_MAX_STARS,
+        OFF_MAX_SIGNINGS=OFF_MAX_SIGNINGS, OFF_MAX_SURGE=OFF_MAX_SURGE,
+        OFF_MAX_BREAK=OFF_MAX_BREAK, OFF_DIGEST_DAYS=OFF_DIGEST_DAYS,
+        OFF_RESERVE_SLOTS=OFF_RESERVE_SLOTS, OFF_STAR_MIN_OVR=OFF_STAR_MIN_OVR,
+        OFF_BOOST_WINDOW=OFF_BOOST_WINDOW, OFF_BOOST_DEADLINE=OFF_BOOST_DEADLINE,
+        FLAG_DECISIVE_FIX=FLAG_DECISIVE_FIX, FLAG_LEADER_CARD=FLAG_LEADER_CARD,
+        FLAG_SIGNINGS=FLAG_SIGNINGS, FLAG_STAFF_DAILY=FLAG_STAFF_DAILY,
+        FLAG_DEADLINE_DAY=FLAG_DEADLINE_DAY, FLAG_RUMOR_QUEUE=FLAG_RUMOR_QUEUE,
+        FLAG_RANKING_CARD=FLAG_RANKING_CARD,
+        FLAG_TRANSFER_BIDS=FLAG_TRANSFER_BIDS, FLAG_MARKET_BUZZ=FLAG_MARKET_BUZZ,
+        FLAG_DEPART_WATCH=FLAG_DEPART_WATCH, FLAG_PLAYER_SURGE=FLAG_PLAYER_SURGE,
+        FLAG_BREAKOUT_WATCH=FLAG_BREAKOUT_WATCH, FLAG_RISING_STAR=FLAG_RISING_STAR,
+        FLAG_TRANSFER_BOOST=FLAG_TRANSFER_BOOST,
+        FCN_PLAYER_PTR=FCN_PLAYER_PTR, OFF_PLAYER_OVR=OFF_PLAYER_OVR,
+        KIND_FREE=KIND_FREE,
+        KIND_BID=KIND_BID, KIND_BUZZ=KIND_BUZZ, KIND_WATCH=KIND_WATCH,
+        KIND_SURGE=KIND_SURGE, KIND_BREAK=KIND_BREAK, KIND_STAR=KIND_STAR,
+        GROWTH_ARG5=GROWTH_ARG5, GROWTH_ARG6=GROWTH_ARG6, GROWTH_ARG7=GROWTH_ARG7,
         MODE_OBJ=MODE_OBJ, OFF_MODE_DATA=OFF_MODE_DATA,
         MODE_KIND_ML=MODE_KIND_ML, MODE_KIND_BL=MODE_KIND_BL,
         KIND_WINDOW=KIND_WINDOW, OFF_SKIP_FLAG=OFF_SKIP_FLAG,
@@ -1456,22 +2031,50 @@ def should_arm_story(enable, comp_id, host_grade, valid, flag, already_armed,
                for c, rnd, date in fixtures)
 
 
-def should_am_fill(enable, channel, fixtures, today, user_id):
+def score_am_fixture(rnd, home_dw, away_dw, derbies=()):
+    """Score one played yesterday world match for After-match headline priority.
+
+    Matches ASM_AM's exact weighting: classic derby > rivalry > final >
+    semi-final > quarter-final > R16/late knockout > regular match.
+    `derbies` is an iterable of (club_a, club_b, kind) where kind 0 = derby.
+    """
+    score = SCORE_BASE
+    stage = rnd & 0xFFF
+    if stage == 0x35:
+        score += SCORE_FINAL
+    elif stage == 0x34:
+        score += SCORE_SF
+    elif stage == 0x33:
+        score += SCORE_QF
+    elif 0x30 <= stage <= 0x32:
+        score += SCORE_R16
+    hid = (home_dw >> 14) & 0x3FFF
+    aid = (away_dw >> 14) & 0x3FFF
+    if hid and aid and derbies:
+        for a, b, kind in derbies[:DERBY_MAX_SCAN]:
+            a &= 0x3FFFF
+            b &= 0x3FFFF
+            if (hid == a and aid == b) or (hid == b and aid == a):
+                score += SCORE_DERBY if (kind & 0xF) == 0 else SCORE_RIVALRY
+                break
+    return score
+
+
+def should_am_fill(enable, channel, fixtures, today, user_id, derbies=(),
+                   world_headline=True):
     """The block-2 decision, in Python: which fixture id to write (or None).
 
     `fixtures` is the list of (own, comp, round, packed_date, home, away)
-    for the whole pool; the cave scans all 9000 the same way. The gates
-    are the After-match entry's own world -- it has no mode gate either:
-    the match in focus still empty (day-begin cleared it), and a finished
-    (round bit 14) fixture of yesterday that is not one of the user's
-    own games and not one of the four special competitions. Yesterday is
-    today's packed date minus one day, month and year rolling over.
+    for the whole pool; the cave scans all 9000 the same way and picks the
+    highest-scoring match (classic derby > rivalry > final > semi-final >
+    quarter-final > R16 > regular match). Earlier slot breaks ties.
     """
-    if not enable:
+    if not enable or not world_headline:
         return None
     if channel != 0xFFFF:
         return None
     yesterday = _day_before(today)
+    best_score, best_own = 0, None
     for own, comp, rnd, date, home, away in fixtures:
         if own == 0xFFFF:
             continue
@@ -1481,11 +2084,12 @@ def should_am_fill(enable, channel, fixtures, today, user_id):
             continue
         if date != yesterday:
             continue
-        if user_id is not None and user_id not in (home, away):
-            return own
-        if user_id is None:
-            return own
-    return None
+        if user_id is not None and user_id in (home & 0xFFFF, away & 0xFFFF):
+            continue
+        s = score_am_fixture(rnd, home, away, derbies=derbies)
+        if s > best_score:
+            best_score, best_own = s, own
+    return best_own
 
 
 def _day_before(packed):
@@ -1613,13 +2217,39 @@ def should_arm_staff(enable, mode_kind, skip_flag, has_staff):
 
 
 # ------------------------------------------------------------------ build --
-def config_image(enable=1, threshold=DEFAULT_THRESHOLD):
-    return (int(enable).to_bytes(4, "little")
-            + int(threshold).to_bytes(4, "little"))
+def config_image(enable=1, threshold=DEFAULT_THRESHOLD,
+                 digest_max=DEFAULT_DIGEST_MAX, flags=DEFAULT_FLAGS,
+                 max_bids=DEFAULT_MAX_BIDS, max_buzz=DEFAULT_MAX_BUZZ,
+                 max_watch=DEFAULT_MAX_WATCH, max_stars=DEFAULT_MAX_STARS,
+                 max_signings=DEFAULT_MAX_SIGNINGS, max_surge=DEFAULT_MAX_SURGE,
+                 max_break=DEFAULT_MAX_BREAK, digest_days=DEFAULT_DIGEST_DAYS,
+                 reserve_slots=DEFAULT_RESERVE_SLOTS,
+                 star_min_ovr=DEFAULT_STAR_MIN_OVR,
+                 boost_window=DEFAULT_BOOST_WINDOW,
+                 boost_deadline=DEFAULT_BOOST_DEADLINE):
+    vals = (enable, threshold, digest_max, flags,
+            max_bids, max_buzz, max_watch, max_stars,
+            max_signings, max_surge, max_break, digest_days,
+            reserve_slots, star_min_ovr, boost_window, boost_deadline)
+    return b"".join(int(v).to_bytes(4, "little") for v in vals)
 
 
-def build_image(enable=1, threshold=DEFAULT_THRESHOLD):
-    return config_image(enable, threshold) + build_code()
+def build_image(enable=1, threshold=DEFAULT_THRESHOLD,
+                digest_max=DEFAULT_DIGEST_MAX, flags=DEFAULT_FLAGS,
+                max_bids=DEFAULT_MAX_BIDS, max_buzz=DEFAULT_MAX_BUZZ,
+                max_watch=DEFAULT_MAX_WATCH, max_stars=DEFAULT_MAX_STARS,
+                max_signings=DEFAULT_MAX_SIGNINGS, max_surge=DEFAULT_MAX_SURGE,
+                max_break=DEFAULT_MAX_BREAK, digest_days=DEFAULT_DIGEST_DAYS,
+                reserve_slots=DEFAULT_RESERVE_SLOTS,
+                star_min_ovr=DEFAULT_STAR_MIN_OVR,
+                boost_window=DEFAULT_BOOST_WINDOW,
+                boost_deadline=DEFAULT_BOOST_DEADLINE):
+    return config_image(
+        enable, threshold, digest_max, flags,
+        max_bids, max_buzz, max_watch, max_stars,
+        max_signings, max_surge, max_break, digest_days,
+        reserve_slots, star_min_ovr, boost_window, boost_deadline
+    ) + build_code()
 
 
 def patched_site():

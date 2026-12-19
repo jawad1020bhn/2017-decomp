@@ -1,99 +1,71 @@
--- MatchRatings.lua, version 3: better player ratings after every played match
+-- MatchRatings.lua, version 4: realistic player ratings after every played match
 -- (Sider Lua module, all game modes - not only Master League).
 -- Made for PES2017.exe sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f.
 --
 -- What it changes, in the running game only (no file is touched):
 --   After a played match the game's own rating float at match-player +0x1034 is
---   adjusted by the player's match stats before any consumer sees it:
+--   adjusted using verified match stats, pass accuracy, team result, clean sheet,
+--   goals conceded and a smooth soft cap so 10/10 takes a truly historic game:
 --
---       new = clamp(old + goals * GOAL_BONUS + assists * ASSIST_BONUS
---                        + shots_on_target * SHOT_BONUS
---                        + completed_through_balls * THROUGH_BONUS
---                        + tackles_won * TACKLE_BONUS
---                        + interceptions * INTERCEPT_BONUS
---                        + clearances * CLEAR_BONUS
---                        + saves * SAVE_BONUS
---                        + dribbles_beaten * DRIBBLE_BONUS
---                        - yellows * YELLOW_PENALTY - reds * RED_PENALTY
---                        - fouls * FOUL_PENALTY
---                        - max(0, inframe_faced - saves) * CONCEDED_PENALTY,
---                   RATING_MIN, RATING_MAX)
+--     non_pk_goals = max(0, goals(0x00) - pk_goals(0x03))
+--     sot_no_goal  = max(0, on_target(0x09) - goals(0x00))   (no double-count)
+--     shots_miss   = max(0, shots(0x05) - on_target(0x09))
+--     pk_miss      = max(0, pk_shots(0x0c) - pk_goals(0x03))
+--     through_miss = max(0, through_att(0x11) - through_ok(0x12))
+--     long_miss    = max(0, long_att(0x13) - long_ok(0x14))
+--     dribble_fail = max(0, dribble_att(0x35) - dribble_ok(0x36))
+--     tackle_fail  = max(0, tackle_att(0x25) - tackle_ok(0x26))
+--     gk_conceded  = max(0, inframe_faced(0x6e) - saves(0x6f))
 --
---   The conceded term is the goalkeeper's goals conceded: in-frame shots
---   faced (stat 0x6e) minus saves (stat 0x6f) counts the on-target shots he
---   did not stop. Only the opposing team's goalkeeper ever accumulates those
---   stats (the shot handler sets him as the stat context), so no position
---   lookup is needed and outfield players are unaffected; own goals are not
---   GK-faced shots and do not count.
+--     delta = non_pk_goals * GOAL_BONUS + pk_goals * PK_GOAL_BONUS
+--           + assists * ASSIST_BONUS
+--           + sot_no_goal * SHOT_BONUS - shots_miss * SHOT_MISS_PENALTY
+--           - pk_miss * PK_MISS_PENALTY - own_goals * OWN_GOAL_PENALTY
+--           - offsides * OFFSIDE_PENALTY
+--           + through_ok * THROUGH_BONUS - through_miss * THROUGH_MISS_PENALTY
+--           + long_ok * LONG_PASS_BONUS - long_miss * LONG_PASS_MISS_PENALTY
+--           + dribble_ok * DRIBBLE_BONUS - dribble_fail * DRIBBLE_FAIL_PENALTY
+--           + tackle_ok * TACKLE_BONUS - tackle_fail * TACKLE_FAIL_PENALTY
+--           + intercepts * INTERCEPT_BONUS + clears * CLEAR_BONUS
+--           - fouls * FOUL_PENALTY - yellows * YELLOW_PENALTY - reds * RED_PENALTY
+--           + saves * SAVE_BONUS + saves_box * SAVE_BOX_BONUS
+--           - gk_conceded * CONCEDED_PENALTY
+--           + clamp((pass_ok/pass_att - PASS_ACC_BASELINE) * PASS_ACC_WEIGHT, -0.45, +0.30)  [if >= 10 passes]
+--           + WIN_BONUS / -LOSS_PENALTY + GK/DF clean sheet - DF conceded (2+)             [if >= 45 min]
 --
---   The vanilla rating stays the base: fcn_03063366 still computes it from the
---   match contributions, the module only adds the stat delta on top. All the
---   weights, the clamp and the master switch are settings at the top of this file.
+--     raw = old + delta
+--     if SOFT_CAP_K > 0 and raw > SOFT_CAP_START and RATING_MAX > SOFT_CAP_START:
+--         excess = raw - SOFT_CAP_START
+--         raw = SOFT_CAP_START + (RATING_MAX - SOFT_CAP_START) * excess / (excess + SOFT_CAP_K)
+--     new = clamp(raw, RATING_MIN, RATING_MAX)
+--
+--   Players who did not play (+0xfec == 0xff) or played under 5 minutes
+--   (+0xfed - +0xfec < 5) are skipped so vanilla's 0.0 ("no rating") stays 0.0.
+--   With the defaults (SOFT_CAP_START = 8.0, SOFT_CAP_K = 2.0, RATING_MIN = 3.0),
+--   ordinary games sit near 6.0-7.0, strong games 7.5-8.5, braces/hat-tricks
+--   ~8.6-9.3, and bad/red-card games drop to 3.0-4.8 instead of inflating to 10.0.
+--   Set SOFT_CAP_K = 0 to disable the soft cap and use pure linear clamping.
 --
 -- How it is done (addresses all from the decompiled source, see ratings_cave.py):
---   * The match scene task fcn_02bfba7c runs the after-match state machine
---     fcn_03056e2d, which calls fcn_03064aa1 twice per match:
---         0x03056f30  phase 1 -> 2 (the main after-match sequence; the call is the
---                     e8 at 0x03056f33)
---         0x03057012  phase 0, gated by state != 0x37 and +0x14 == 2 (the call is
---                     the e8 at 0x03057015)
---     Both sites begin "57 89 f1 e8 .. .. .. .." (push edi; mov ecx, esi;
---     call fcn_03064aa1). Only the 5-byte call is rewritten, to call the cave
---     in the unused run of zeros in .trace at 0x03fc9460 (32 bytes after the
---     budget keys of MLMoney.lua, which end at 0x03fc943f; the cave ends at
---     0x03fc9711, clear of SeasonAwards.lua's cave at 0x03fc9780). The opcode
---     stays e8; only rel32 changes.
---   * The cave runs the original fcn_03064aa1 first - with the argument the
---     site already pushed - so the vanilla rating is written fresh on every
---     invocation and the adjustment never compounds even though the game calls
---     the function twice. Then, for team 0/1 x slot 0..31 of the match player
---     objects (player = match_state + 0x3804 + team * 0x28e30 + slot * 0x12b0,
---     match_state = [this + 0xa240] + 0x317fc), skipping the non-players
---     (+0xfec == -1), it reads the stat counts with the game's own getter
---     fcn_02f7daa0(stat, kind 5) and writes the clamped result back.
---   * Stat ids on the match player object (player + 8 + id * 0x24). Each id is
---     confirmed twice: by the {name, handler} table at 0x01f25c38 where every
---     handler pushes its id (CardYellow pushes 0x2d, GKSave pushes 0x6f, ...),
---     and by the fcn_02f7db4f(id, period, 1) increments in the match event
---     handlers:
---         0x00 goals        fcn_03060c98 (goal event), summary byte +8,
---                           stats screen column 0
---         0x04 assists      the same goal event, summary byte +9, column 3
---         0x09 on target    StatsPlayerShootSuccess: shot handler fcn_0306147b
---                           (flag +0x4b) and the goal handler
---         0x12 throughs     StatsPlayerPassThrouhSuccess: pass handler
---                           fcn_03061c18 counts 0x11 always, 0x12 on target
---         0x26 tackles      StatsPlayerTackleSuccess: fcn_0305ecb3 counts the
---                           total 0x25 always, 0x26 on success
---         0x3e cuts         StatsPlayerCutPass (passes cut = interceptions):
---                           fcn_03061f76, next to the attempt counter 0x3d
---         0x2a clearances   StatsPlayerClear: fcn_0305ec53
---         0x6e in frame     StatsPlayerGKInframeShootFaced: the goalkeeper
---                           branch of the shot handler, flag +0x4c; only the
---                           opposing team's keeper is the stat context
---         0x6f saves        StatsPlayerGKSave: the same branch, flag +0x4d;
---                           with 0x6e it gives the conceded count
---         0x36 dribbles     StatsPlayerDribbleSuccess: fcn_0305eb0b counts
---                           the total 0x35 and 0x36 on success
---         0x2d yellow       booking handlers fcn_0306457f/fcn_030624bb,
---                           2-bit summary field in fcn_03704b6f
---         0x2e red          the same handlers, 1-bit summary field
---         0x2b fouls        StatsPlayerFoul: fcn_030624bb, before the cards
---     The stats screen fcn_032153c6 reads the same ids back for its columns,
---     which is the second confirmation. Cross completions (0x16) were left
---     out: the name table has the stat, but no handler ever increments it.
---   * Consumers of +0x1034 are unchanged: after_matches_2 (fcn_036101d9 ->
---     fcn_03705515 -> fcn_03704b6f) stores round(+0x1034 * 10) clamped to 100
---     into the per-player summary bits 7..13, and the ML staff report
---     fcn_03633dc9 sums it the same way.
---   * Simulated matches are not touched: Skip Match and AI-vs-AI keep using
---     fcn_03708cc4, which MLSimMatch.lua owns. This hook lives in the played
---     match scene and runs for every mode that plays a match (exhibition,
---     Master League, cups, leagues, ...).
+--   * fcn_03056e2d calls fcn_03064aa1 twice per match:
+--         0x03056f30  phase 1 -> 2 (e8 at 0x03056f33)
+--         0x03057012  phase 0, state != 0x37 and +0x14 == 2 (e8 at 0x03057015)
+--     Both sites begin "57 89 f1 e8 .. .. .. ..". Only the 5-byte call is
+--     rewritten to jump into the cave at 0x02598400 in the 4.1 MB zero tail of
+--     .code (after MLRanking 0x02597400, MLNews 0x02597700 and NoFoulReplay
+--     0x02598300; ends at 0x02598943).
+--   * The cave calls the original fcn_03064aa1 first so vanilla writes +0x1034
+--     fresh on every invocation and the adjustment never compounds.
+--   * All stat ids are confirmed twice: handler table at 0x01f25c38 and event
+--     handlers in 030.c (raw asm for 0x01 own goal at 0x0306108f). Team score
+--     uses fcn_02f7c85b(5) and played position uses fcn_02f7dbaf() (0=GK,
+--     1..3=DF, 4..12=MF/FW, 13=unknown). Cross completions (0x16) are omitted
+--     because PES2017's pass handler never increments 0x16.
+--   * Simulated matches are not touched (MLSimMatch.lua owns fcn_03708cc4).
 --
--- The module first checks that the game holds the expected code at both sites
--- and that the cave is empty. If anything differs, it writes nothing and logs
--- why in sider.log; a failed site write restores the sites already changed.
+-- The module first checks that both sites hold the expected code and that the
+-- cave is empty. If anything differs it writes nothing and logs why; a failed
+-- site write restores every site already changed.
 --
 -- Install: copy this file into the "modules" folder next to sider.exe and add
 --     lua.module = "MatchRatings.lua"
@@ -112,48 +84,76 @@ local WRITE = true
 -- Master switch: false leaves every played match exactly as the game rates it.
 local RATINGS = true
 
--- Rating points added per goal and per assist (0.0 to 3.0).
-local GOAL_BONUS = 0.6
-local ASSIST_BONUS = 0.4
+-- Scoring & attacking (0.0 to 3.0; PK miss / own goal 0.0 to 5.0).
+-- Open-play/FK goals and non-goal shots on target are separated so goals are
+-- not double-counted as shots on target.
+local GOAL_BONUS = 0.45             -- per open-play / FK goal
+local PK_GOAL_BONUS = 0.25          -- per in-match penalty goal
+local ASSIST_BONUS = 0.30           -- per assist
+local SHOT_BONUS = 0.08             -- per shot on target that did not score
+local SHOT_MISS_PENALTY = 0.05      -- per off-target / blocked shot
+local PK_MISS_PENALTY = 0.75        -- per missed in-match penalty
+local OWN_GOAL_PENALTY = 0.85       -- per own goal
+local OFFSIDE_PENALTY = 0.06        -- per offside
 
--- Rating points added per shot on target, per completed through ball
--- (the module's chance-creation count) and per tackle won (0.0 to 3.0 each).
-local SHOT_BONUS = 0.2
-local THROUGH_BONUS = 0.15
-local TACKLE_BONUS = 0.15
+-- Passing & creativity.
+-- Pass accuracy applies only when passes attempted >= 10, clamped to [-0.45, +0.30].
+local PASS_ACC_BASELINE = 0.80      -- neutral pass completion ratio (0.0 to 1.0)
+local PASS_ACC_WEIGHT = 1.50        -- delta per 1.00 accuracy gap (0.0 to 5.0; 0 = off)
+local THROUGH_BONUS = 0.10          -- per completed through ball
+local THROUGH_MISS_PENALTY = 0.03   -- per failed through ball
+local LONG_PASS_BONUS = 0.04        -- per completed long ball
+local LONG_PASS_MISS_PENALTY = 0.02 -- per failed long ball
 
--- Rating points added per interception (passes cut), per clearance, per save
--- and per dribble beaten (0.0 to 3.0 each).
-local INTERCEPT_BONUS = 0.1
-local CLEAR_BONUS = 0.05
-local SAVE_BONUS = 0.1
-local DRIBBLE_BONUS = 0.05
+-- Dribbling (0.0 to 3.0 each).
+local DRIBBLE_BONUS = 0.06          -- per dribble beaten
+local DRIBBLE_FAIL_PENALTY = 0.04   -- per failed dribble
 
--- Rating points subtracted per yellow and per red card (0.0 to 3.0 / 0.0 to 5.0).
-local YELLOW_PENALTY = 0.3
-local RED_PENALTY = 1.0
+-- Defending & duels (0.0 to 3.0 each).
+local TACKLE_BONUS = 0.10           -- per tackle won
+local TACKLE_FAIL_PENALTY = 0.05    -- per failed tackle
+local INTERCEPT_BONUS = 0.07        -- per pass cut (interception)
+local CLEAR_BONUS = 0.04            -- per clearance
 
--- Rating points subtracted per foul committed (0.0 to 3.0).
-local FOUL_PENALTY = 0.1
+-- Discipline.
+local FOUL_PENALTY = 0.08           -- per foul committed (0.0 to 3.0)
+local YELLOW_PENALTY = 0.30         -- per yellow card (0.0 to 3.0)
+local RED_PENALTY = 1.20            -- per red card (0.0 to 5.0)
 
--- Rating points subtracted per goal conceded by a goalkeeper (on-target
--- shots faced and not saved; 0.0 to 3.0).
-local CONCEDED_PENALTY = 0.5
+-- Goalkeeping (only goalkeepers accumulate stats 0x6e/0x6f/0x70).
+local SAVE_BONUS = 0.10             -- per save (0.0 to 3.0)
+local SAVE_BOX_BONUS = 0.08         -- extra per save inside the box (stacks with SAVE_BONUS)
+local CONCEDED_PENALTY = 0.45       -- per GK goal conceded (in-frame faced - saves)
 
--- Clamp of the adjusted rating; the game's own scale is 0.0 to 10.0 and the
--- summary writer clamps round(rating * 10) to 100 anyway (0.0 <= MIN < MAX <= 10.0).
-local RATING_MIN = 0.0
+-- Match result & clean sheet (applies when player played >= 45 minutes).
+local GK_CLEAN_SHEET_BONUS = 0.35   -- GK with 0 team goals conceded (0.0 to 3.0)
+local DF_CLEAN_SHEET_BONUS = 0.20   -- CB/LB/RB with 0 team goals conceded (0.0 to 3.0)
+local DF_CONCEDED_PENALTY = 0.10    -- CB/LB/RB per goal conceded beyond the 1st (0.0 to 2.0)
+local WIN_BONUS = 0.15              -- team win (0.0 to 2.0)
+local LOSS_PENALTY = 0.15           -- team loss (0.0 to 2.0)
+
+-- Scale & anti-10/10 soft cap.
+-- Above SOFT_CAP_START, rating gain compresses asymptotically toward RATING_MAX:
+--   final = start + (max - start) * excess / (excess + SOFT_CAP_K)
+-- With 8.0 / 2.0: 8.5 -> 8.40, 9.0 -> 8.67, 10.0 -> 9.00, 12.5 -> 9.38.
+-- Set SOFT_CAP_K = 0 to disable compression.
+local SOFT_CAP_START = 8.0          -- 0.0 to 10.0 (below RATING_MAX when SOFT_CAP_K > 0)
+local SOFT_CAP_K = 2.0              -- 0.0 to 20.0 (0 = off; >= max - start keeps slope <= 1)
+local RATING_MIN = 3.0              -- 0.0 <= MIN < MAX <= 10.0
 local RATING_MAX = 10.0
 
 -- ======================= end of settings =========================
 
-local CAVE = 0x03fc9460            -- .trace run of zeros, 32 bytes after MLMoney.lua's keys
-local DATA_SIZE = 0x50
-local CODE_OFF = 0x50
+local CAVE = 0x02598400            -- .code tail of zeros, after NoFoulReplay.lua (0x02598300)
+local DATA_SIZE = 0xC0
+local CODE_OFF = 0xC0
+
+-- Fixed pass-accuracy guardrails matching ratings_cave.py.
+local PASS_MIN = 10.0
+local PASS_LO = -0.45
+local PASS_HI = 0.30
 
 -- push edi; mov ecx, esi; call fcn_03064aa1  ->  the same push/mov, call the cave.
--- The address is where the 8-byte pattern starts; the call is at address + 3 and
--- the cave sits at (CAVE + CODE_OFF) - (address + 8) from its return address.
 local SITES = {
     { "after-match 1", 0x03056f30, "5789f1e869db0000" },
     { "after-match 2", 0x03057012, "5789f1e887da0000" },
@@ -162,26 +162,43 @@ local SITES = {
 -- The cave code, generated by ratings_cave.py (test_ratings.py checks that it
 -- matches ratings_cave.assemble() byte for byte).
 local CODE_HEX =
-    "8f056094fc03890d6494fc03e8e0b509ff609ca16494fc038b8040a2000085c0" ..
-    "0f843302000005fc170300a36894fc0331db89d869c0308e020003056894fc03" ..
-    "a36c94fc0331f689f069c0b012000003056c94fc03050438000080b8ec0f0000" ..
-    "ff0f84de010000a37094fc030f57d26a056a0089c1e87645fbfef30f2ac8f30f" ..
-    "590d7494fc03f30f58d16a056a048b0d7094fc03e85745fbfef30f2ac8f30f59" ..
-    "0d7894fc03f30f58d16a056a098b0d7094fc03e83845fbfef30f2ac8f30f590d" ..
-    "7c94fc03f30f58d16a056a128b0d7094fc03e81945fbfef30f2ac8f30f590d80" ..
-    "94fc03f30f58d16a056a268b0d7094fc03e8fa44fbfef30f2ac8f30f590d8494" ..
-    "fc03f30f58d16a056a3e8b0d7094fc03e8db44fbfef30f2ac8f30f590d8894fc" ..
-    "03f30f58d16a056a2a8b0d7094fc03e8bc44fbfef30f2ac8f30f590d8c94fc03" ..
-    "f30f58d16a056a6f8b0d7094fc03e89d44fbfef30f2ac8f30f590d9094fc03f3" ..
-    "0f58d16a056a368b0d7094fc03e87e44fbfef30f2ac8f30f590d9494fc03f30f" ..
-    "58d16a056a2d8b0d7094fc03e85f44fbfef30f2ac8f30f590d9894fc03f30f5c" ..
-    "d16a056a2e8b0d7094fc03e84044fbfef30f2ac8f30f590d9c94fc03f30f5cd1" ..
-    "6a056a2b8b0d7094fc03e82144fbfef30f2ac8f30f590da094fc03f30f5cd16a" ..
-    "056a6e8b0d7094fc03e80244fbfef30f2ac86a056a6f8b0d7094fc03e8ef43fb" ..
-    "fef30f2ac0f30f5cc80f57c0f30f5fc8f30f590da494fc03f30f5cd1a17094fc" ..
-    "03f30f108034100000f30f58c2f30f5f05a894fc03f30f5d05ac94fc03f30f11" ..
-    "80341000004683fe200f8cf8fdffff4383fb020f8cd9fdffff9d61ff256094fc" ..
-    "03"
+    "8f0500845902890d04845902e8d0c5ac00609ca1048459028b8040a2000085c0" ..
+    "0f842704000005fc170300a3088459020f57e431db89d869c0308e0200030508" ..
+    "845902a30c8459026a0589c1e84a439e00a31484590289d883f00169c0308e02" ..
+    "000305088459026a0589c1e82b439e00a31884590231f689f069c0b012000003" ..
+    "050c84590205043800000fb688ec0f000081f9ff0000000f849c0300000fb690" ..
+    "ed0f000029ca83fa050f8c8a03000089151c845902a3108459020f57d2b80000" ..
+    "0000ba03000000e89c030000f30f590520845902f30f58d0b803000000e87303" ..
+    "0000f30f590524845902f30f58d0b804000000e85d030000f30f590528845902" ..
+    "f30f58d0b809000000ba00000000e855030000f30f59052c845902f30f58d0b8" ..
+    "05000000ba09000000e83a030000f30f590530845902f30f5cd0b80c000000ba" ..
+    "03000000e81f030000f30f590534845902f30f5cd0b801000000e8f6020000f3" ..
+    "0f590538845902f30f5cd0b82c000000e8e0020000f30f59053c845902f30f5c" ..
+    "d0b80d000000e8ca0200000f28d80f2f1dac845902723eb80e000000e8b40200" ..
+    "00f30f5ec3f30f5fc4f30f5d05b0845902f30f5c0540845902f30f5905448459" ..
+    "02f30f5f05b4845902f30f5d05b8845902f30f58d0b812000000e876020000f3" ..
+    "0f590548845902f30f58d0b811000000ba12000000e86e020000f30f59054c84" ..
+    "5902f30f5cd0b814000000e845020000f30f590550845902f30f58d0b8130000" ..
+    "00ba14000000e83d020000f30f590554845902f30f5cd0b836000000e8140200" ..
+    "00f30f590558845902f30f58d0b835000000ba36000000e80c020000f30f5905" ..
+    "5c845902f30f5cd0b826000000e8e3010000f30f590560845902f30f58d0b825" ..
+    "000000ba26000000e8db010000f30f590564845902f30f5cd0b83e000000e8b2" ..
+    "010000f30f590568845902f30f58d0b82a000000e89c010000f30f59056c8459" ..
+    "02f30f58d0b82b000000e886010000f30f590570845902f30f5cd0b82d000000" ..
+    "e870010000f30f590574845902f30f5cd0b82e000000e85a010000f30f590578" ..
+    "845902f30f5cd0b86f000000e844010000f30f59057c845902f30f58d0b87000" ..
+    "0000e82e010000f30f590580845902f30f58d0b86e000000ba6f000000e82601" ..
+    "0000f30f590584845902f30f5cd0833d1c8459022d7c77a1148459028b0d1884" ..
+    "590239c87f047c0ceb12f30f581594845902eb08f30f5c15988459028b0d1084" ..
+    "5902e868539e008b0d1884590285c9751d85c0750af30f581588845902eb2f83" ..
+    "f803772af30f58158c845902eb2083f9027c1b83f801721683f803771149f30f" ..
+    "2ac1f30f590590845902f30f5cd0a110845902f30f108034100000f30f58c2f3" ..
+    "0f100da08459020f2fcc7635f30f101d9c8459020f2fc37628f30f102da88459" ..
+    "02f30f5ceb0f2fec7617f30f5cc3f30f58c8f30f59e8f30f5ee9f30f58eb0f28" ..
+    "c5f30f5f05a4845902f30f5d05a8845902f30f1180341000004683fe200f8c34" ..
+    "fcffff4383fb020f8ce8fbffff9d61ff25008459026a05508b0d10845902e87d" ..
+    "519e00f30f2ac0c352e8e7ffffff0f28d858e8defffffff30f5cd8f30f5fdc0f" ..
+    "28c3c3"
 
 local function hex(data)
     local out = {}
@@ -251,18 +268,38 @@ local function settings_fault()
         return "RATINGS must be true or false"
     end
     local fault = number("GOAL_BONUS", GOAL_BONUS, 0, 3)
+        or number("PK_GOAL_BONUS", PK_GOAL_BONUS, 0, 3)
         or number("ASSIST_BONUS", ASSIST_BONUS, 0, 3)
         or number("SHOT_BONUS", SHOT_BONUS, 0, 3)
+        or number("SHOT_MISS_PENALTY", SHOT_MISS_PENALTY, 0, 3)
+        or number("PK_MISS_PENALTY", PK_MISS_PENALTY, 0, 5)
+        or number("OWN_GOAL_PENALTY", OWN_GOAL_PENALTY, 0, 5)
+        or number("OFFSIDE_PENALTY", OFFSIDE_PENALTY, 0, 3)
+        or number("PASS_ACC_BASELINE", PASS_ACC_BASELINE, 0, 1)
+        or number("PASS_ACC_WEIGHT", PASS_ACC_WEIGHT, 0, 5)
         or number("THROUGH_BONUS", THROUGH_BONUS, 0, 3)
+        or number("THROUGH_MISS_PENALTY", THROUGH_MISS_PENALTY, 0, 3)
+        or number("LONG_PASS_BONUS", LONG_PASS_BONUS, 0, 3)
+        or number("LONG_PASS_MISS_PENALTY", LONG_PASS_MISS_PENALTY, 0, 3)
+        or number("DRIBBLE_BONUS", DRIBBLE_BONUS, 0, 3)
+        or number("DRIBBLE_FAIL_PENALTY", DRIBBLE_FAIL_PENALTY, 0, 3)
         or number("TACKLE_BONUS", TACKLE_BONUS, 0, 3)
+        or number("TACKLE_FAIL_PENALTY", TACKLE_FAIL_PENALTY, 0, 3)
         or number("INTERCEPT_BONUS", INTERCEPT_BONUS, 0, 3)
         or number("CLEAR_BONUS", CLEAR_BONUS, 0, 3)
-        or number("SAVE_BONUS", SAVE_BONUS, 0, 3)
-        or number("DRIBBLE_BONUS", DRIBBLE_BONUS, 0, 3)
+        or number("FOUL_PENALTY", FOUL_PENALTY, 0, 3)
         or number("YELLOW_PENALTY", YELLOW_PENALTY, 0, 3)
         or number("RED_PENALTY", RED_PENALTY, 0, 5)
-        or number("FOUL_PENALTY", FOUL_PENALTY, 0, 3)
+        or number("SAVE_BONUS", SAVE_BONUS, 0, 3)
+        or number("SAVE_BOX_BONUS", SAVE_BOX_BONUS, 0, 3)
         or number("CONCEDED_PENALTY", CONCEDED_PENALTY, 0, 3)
+        or number("GK_CLEAN_SHEET_BONUS", GK_CLEAN_SHEET_BONUS, 0, 3)
+        or number("DF_CLEAN_SHEET_BONUS", DF_CLEAN_SHEET_BONUS, 0, 3)
+        or number("DF_CONCEDED_PENALTY", DF_CONCEDED_PENALTY, 0, 2)
+        or number("WIN_BONUS", WIN_BONUS, 0, 2)
+        or number("LOSS_PENALTY", LOSS_PENALTY, 0, 2)
+        or number("SOFT_CAP_START", SOFT_CAP_START, 0, 10)
+        or number("SOFT_CAP_K", SOFT_CAP_K, 0, 20)
         or number("RATING_MIN", RATING_MIN, 0, 10)
         or number("RATING_MAX", RATING_MAX, 0, 10)
     if fault then
@@ -271,38 +308,63 @@ local function settings_fault()
     if RATING_MIN >= RATING_MAX then
         return "RATING_MIN must be below RATING_MAX"
     end
+    if SOFT_CAP_K > 0 and SOFT_CAP_START >= RATING_MAX then
+        return "SOFT_CAP_START must be below RATING_MAX when SOFT_CAP_K > 0"
+    end
     return nil
 end
 
 local function build_image()
-    -- The config floats, in ratings_cave.SETTINGS order: the nine bonuses,
-    -- the card and foul penalties, the conceded penalty and the clamp bounds.
+    -- 35 config floats in ratings_cave.SETTINGS order, followed by 4 fixed constants.
     local parts = {
         f32_bytes(GOAL_BONUS),
+        f32_bytes(PK_GOAL_BONUS),
         f32_bytes(ASSIST_BONUS),
         f32_bytes(SHOT_BONUS),
+        f32_bytes(SHOT_MISS_PENALTY),
+        f32_bytes(PK_MISS_PENALTY),
+        f32_bytes(OWN_GOAL_PENALTY),
+        f32_bytes(OFFSIDE_PENALTY),
+        f32_bytes(PASS_ACC_BASELINE),
+        f32_bytes(PASS_ACC_WEIGHT),
         f32_bytes(THROUGH_BONUS),
+        f32_bytes(THROUGH_MISS_PENALTY),
+        f32_bytes(LONG_PASS_BONUS),
+        f32_bytes(LONG_PASS_MISS_PENALTY),
+        f32_bytes(DRIBBLE_BONUS),
+        f32_bytes(DRIBBLE_FAIL_PENALTY),
         f32_bytes(TACKLE_BONUS),
+        f32_bytes(TACKLE_FAIL_PENALTY),
         f32_bytes(INTERCEPT_BONUS),
         f32_bytes(CLEAR_BONUS),
-        f32_bytes(SAVE_BONUS),
-        f32_bytes(DRIBBLE_BONUS),
+        f32_bytes(FOUL_PENALTY),
         f32_bytes(YELLOW_PENALTY),
         f32_bytes(RED_PENALTY),
-        f32_bytes(FOUL_PENALTY),
+        f32_bytes(SAVE_BONUS),
+        f32_bytes(SAVE_BOX_BONUS),
         f32_bytes(CONCEDED_PENALTY),
+        f32_bytes(GK_CLEAN_SHEET_BONUS),
+        f32_bytes(DF_CLEAN_SHEET_BONUS),
+        f32_bytes(DF_CONCEDED_PENALTY),
+        f32_bytes(WIN_BONUS),
+        f32_bytes(LOSS_PENALTY),
+        f32_bytes(SOFT_CAP_START),
+        f32_bytes(SOFT_CAP_K),
         f32_bytes(RATING_MIN),
         f32_bytes(RATING_MAX),
+        f32_bytes(PASS_MIN),
+        f32_bytes(1.0),
+        f32_bytes(PASS_LO),
+        f32_bytes(PASS_HI),
     }
-    for i = 1, 15 do
+    for i = 1, 39 do
         if not parts[i] then
             return nil
         end
     end
     local config = table.concat(parts)
-    -- 0x00..0x13: the five dwords the cave fills in at run time, then the
-    -- config floats at 0x14, padded to DATA_SIZE; the code follows.
-    local block = string.rep("\0", 0x14) .. config
+    -- 0x00..0x1f: eight runtime dwords, then 39 floats at 0x20, padded to DATA_SIZE.
+    local block = string.rep("\0", 0x20) .. config
     block = block .. string.rep("\0", DATA_SIZE - #block)
     local code = unhex(CODE_HEX)
     local out = block .. code
@@ -321,7 +383,7 @@ local function check_bytes(name, addr, expected)
 end
 
 function m.init(ctx)
-    log("MatchRatings 3: played-match ratings from goals, assists, cards, GK goals conceded and match stats (all modes)")
+    log("MatchRatings 4: realistic played-match ratings with advanced pluses/minuses and soft cap (all modes)")
 
     local fault = settings_fault()
     if fault then
@@ -406,13 +468,24 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed. Played-match ratings: goals %+.2f, assists %+.2f, "
-        .. "on target %+.2f, through %+.2f, tackle %+.2f, intercept %+.2f, "
-        .. "clear %+.2f, save %+.2f, dribble %+.2f, foul %+.2f, "
-        .. "conceded %+.2f, yellow %+.2f, red %+.2f, clamp %.1f-%.1f.",
-        GOAL_BONUS, ASSIST_BONUS, SHOT_BONUS, THROUGH_BONUS, TACKLE_BONUS,
-        INTERCEPT_BONUS, CLEAR_BONUS, SAVE_BONUS, DRIBBLE_BONUS, -FOUL_PENALTY,
-        -CONCEDED_PENALTY, -YELLOW_PENALTY, -RED_PENALTY, RATING_MIN, RATING_MAX))
+        "RESULT: installed. Played-match ratings v4: goal %+.2f (PK %+.2f), assist %+.2f, "
+        .. "SOT %+.2f/miss %+.2f, PK miss %+.2f, OG %+.2f, offside %+.2f, "
+        .. "pass %.0f%%x%.2f, through %+.2f/%+.2f, long %+.2f/%+.2f, "
+        .. "dribble %+.2f/%+.2f, tackle %+.2f/%+.2f, int %+.2f, clr %+.2f, "
+        .. "foul %+.2f, Y %+.2f, R %+.2f, save %+.2f (box %+.2f), conc %+.2f, "
+        .. "CS GK %+.2f/DF %+.2f (DF conc %+.2f), W/L %+.2f/%+.2f, "
+        .. "soft cap %.1f (k=%.1f), clamp %.1f-%.1f.",
+        GOAL_BONUS, PK_GOAL_BONUS, ASSIST_BONUS,
+        SHOT_BONUS, -SHOT_MISS_PENALTY, -PK_MISS_PENALTY, -OWN_GOAL_PENALTY, -OFFSIDE_PENALTY,
+        PASS_ACC_BASELINE * 100, PASS_ACC_WEIGHT,
+        THROUGH_BONUS, -THROUGH_MISS_PENALTY, LONG_PASS_BONUS, -LONG_PASS_MISS_PENALTY,
+        DRIBBLE_BONUS, -DRIBBLE_FAIL_PENALTY, TACKLE_BONUS, -TACKLE_FAIL_PENALTY,
+        INTERCEPT_BONUS, CLEAR_BONUS,
+        -FOUL_PENALTY, -YELLOW_PENALTY, -RED_PENALTY,
+        SAVE_BONUS, SAVE_BOX_BONUS, -CONCEDED_PENALTY,
+        GK_CLEAN_SHEET_BONUS, DF_CLEAN_SHEET_BONUS, -DF_CONCEDED_PENALTY,
+        WIN_BONUS, -LOSS_PENALTY,
+        SOFT_CAP_START, SOFT_CAP_K, RATING_MIN, RATING_MAX))
 end
 
 return m

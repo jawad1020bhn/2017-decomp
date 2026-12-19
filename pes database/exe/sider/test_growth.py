@@ -35,10 +35,9 @@ AWARD, SEASON, SEASON_COUNT = gc.AWARD, gc.SEASON, 0x05fecdc
 PLAYER_OVR, GETTER, SETTER = gc.PLAYER_OVR, 0x038278b0, 0x038281b0
 NEWS = 0x03623150                          # the news push of the award
 
-INSTALLED = ("RESULT: installed. The season awards AI players points on the abilities "
-             "their position is rated by (archetype x form x role x ceiling), veterans "
-             "decline family by family, and the tracked squad's exp and training follow "
-             "the age curve.")
+INSTALLED = ('RESULT: installed. MLGrowth v9 [nextgen] active '
+             '(flags=0x3f, growth=100%, dec_shift=+0, dec_rate=100%, '
+             'ceil=+0, derail=-3, floor=45, extra_age=34, squad=1.00x/dec@29).')
 NOTHING = 'RESULT: nothing written. This game does not hold'
 ALREADY = 'RESULT: nothing written. A growth hook is already modified'
 
@@ -143,7 +142,8 @@ def native_awards(g):
                         rating = ovr(g, player)
                         g.call(init_fpu)
                         got = award(g, player, 0x13, 1000.0, kind)
-                        want = gc.award_exp(1000, age, rating, apps if slot >= 0 else gc.PLAYTIME_FULL, kind)
+                        want = gc.award_exp(1000, age, rating, apps if slot >= 0 else gc.PLAYTIME_FULL, kind,
+                                            playtime_weight=0.25)
                         assert abs(got - want) < 1e-3, (slot, age, apps, kind, got, want)
                         assert not g.mu.reg_read(UC_X86_REG_FPSW) & 0x41, 'x87 invalid/stack fault'
                         checked += 1
@@ -173,6 +173,7 @@ def test_walk_standalone():
     data, season = gc.tables()
     mu.mem_write(gc.HB, bytes.fromhex(gc.part('HB')[1]))
     mu.mem_write(gc.WALK_CODE, bytes.fromhex(gc.part('walk')[1]))
+    mu.mem_write(gc.CFG, gc.cfg_image())
     mu.mem_write(gc.TBL, season)
 
     # [MODE_OBJECT] -> +0x30 -> the record table; TRACKED then says whether a player
@@ -249,9 +250,10 @@ def test_walk_standalone():
                 for sel, step in gc.season_points(pid, age, values, pos):
                     after[sel] = min(99, values[sel] + step)
                     want.append((sel, after[sel]))
-                d = gc.decline_sel(pid, age, pos)
-                if d is not None and after.get(d, 0) > gc.DECLINE_FLOOR:
-                    want.append((d, after[d] - 1))
+                for d in gc.decline_sels(pid, age, pos):
+                    if after.get(d, 0) > gc.DECLINE_FLOOR:
+                        after[d] -= 1
+                        want.append((d, after[d]))
                 assert got == want, (pid, age, pos, got, want)
                 checked += 1
     # the gates: a free agent is left alone, and the ceiling is a wall
@@ -317,7 +319,10 @@ def main(exe):
     assert lines[-1] == INSTALLED, lines
     assert not any('DIFFERENT' in l or 'NOT EMPTY' in l or 'FAILED' in l for l in lines), lines
     expect = [(gc.part(k)[0], len(bytes.fromhex(gc.lua_block_hex(k))))
-              for k in ('curve', 'B1', 'focus', 'B2', 'HB', 'walk', 'data', 'season')]
+              for k in ('curve', 'B1', 'focus', 'B2', 'HB', 'walk')]
+    expect += [(gc.CFG, gc.CFG_SIZE)]
+    expect += [(gc.part(k)[0], len(bytes.fromhex(gc.lua_block_hex(k))))
+               for k in ('data', 'season')]
     expect += [(at, len(new)) for at, old, new in gc.patches()]
     assert writes == expect, (writes, expect)
     print('ok 2: the module checks the nine context anchors and all four hook sites, '
@@ -349,8 +354,9 @@ def main(exe):
         player = image.alloc(craft({sel: 60}, age, 9))
         got = award(image, player, sel, exp, kind)
         rating = ovr(image, player)
-        want = (gc.decline_exp(exp, age, NAME[sel]) if exp < 0
-                else gc.award_exp(exp, age, rating, min(apps, gc.PLAYTIME_FULL), kind))
+        want = (gc.decline_exp(exp, age, NAME[sel], decline_start=29, decline_tech=0.35) if exp < 0
+                else gc.award_exp(exp, age, rating, min(apps, gc.PLAYTIME_FULL), kind,
+                                  playtime_weight=0.25))
         assert abs(got - want) < 1e-3, (label, got, want)
     print('ok 3: with the module the exp argument is curve x potential x playtime '
           '(verified against growth_cave.award_exp), the playtime factor is left out '
@@ -401,9 +407,9 @@ def main(exe):
         want = dict(before)
         for sel, step in gc.season_points(1, age, before, pos):
             want[sel] = min(99, before[sel] + step)
-        d = gc.decline_sel(1, age, pos)
-        if d is not None and want.get(d, 0) > gc.DECLINE_FLOOR:
-            want[d] = want[d] - 1
+        for d in gc.decline_sels(1, age, pos):
+            if want.get(d, 0) > gc.DECLINE_FLOOR:
+                want[d] = want[d] - 1
         got = {sel: field(rec, sel) for sel in sels}
         assert got == want, (i, age, pos, got, want)
     mode, _ = world(image, tracked=1)
@@ -527,6 +533,53 @@ def main(exe):
         assert focus_exp(image, which, menu_code, sel) == expected
     print('ok 9: all eight modules coexist during %d native-lookup awards, the season walk '
           'and both training-focus paths' % checked)
+
+    # -- 10: v9 presets, settings validation, and next-gen mechanics ------------
+    for pname, exp_flags, exp_gpct, exp_dec in (
+        ('realistic', 0x3f, 85, 29),
+        ('wonderkids', 0x3f, 130, 31),
+        ('harsh_aging', 0x3f, 95, 27),
+        ('vanilla_plus', 0x00, 100, 31),
+    ):
+        g = Game(exe)
+        psrc = source.replace('local PRESET = "nextgen"', 'local PRESET = "%s"' % pname, 1)
+        lines, _, writes = run(g, psrc)
+        assert writes and ('MLGrowth v9 [%s]' % pname) in lines[-1], (pname, lines[-1])
+        fl, gp = struct.unpack('<II', g.read(gc.CFG, 8))
+        assert (fl, gp) == (exp_flags, exp_gpct), (pname, fl, gp)
+        assert g.read(gc.B2 + 81, 1) == bytes([exp_dec]), (pname, g.read(gc.B2 + 81, 1))
+    # bad settings write nothing
+    for old_line, bad_line in (
+        ('local PRESET = "nextgen"', 'local PRESET = "bogus"'),
+        ('local GROWTH_PCT         = 100', 'local GROWTH_PCT = 999'),
+        ('local DECLINE_RATE       = 100', 'local DECLINE_RATE = 101'),
+        ('local DECLINE_START      = 29', 'local DECLINE_START = 19'),
+    ):
+        g = Game(exe)
+        bsrc = source.replace('local PRESET = "nextgen"', 'local PRESET = "custom"', 1) if old_line != 'local PRESET = "nextgen"' else source
+        bsrc = bsrc.replace(old_line, bad_line, 1)
+        lines, _, writes = run(g, bsrc)
+        assert not writes and lines[-1].startswith('RESULT: nothing written. Settings:'), (bad_line, lines[-1])
+    # progressive decline drops veterans at multiple ages past start (not just once!)
+    v9_d = gc.decline_sels(1, 35, 0, cfg=dict(gc.DEFAULT_CFG, flags=gc.FLAG_PROG_DECLINE))
+    v8_d = gc.decline_sels(1, 35, 0, cfg=dict(gc.DEFAULT_CFG, flags=0))
+    assert len(v9_d) >= 4 and len(v8_d) == 0, (v9_d, v8_d)
+    # sticky derailment persists past age 20
+    der_pid = next(p for p in range(1, 500)
+                   if gc.hashb(p, 18) < gc.FORM_LO and gc.hashb(p, 17) < gc.FORM_LO)
+    assert gc.derailed(der_pid, 24, dict(gc.DEFAULT_CFG, flags=gc.FLAG_STICKY_DERAIL))
+    assert not gc.derailed(der_pid, 24, dict(gc.DEFAULT_CFG, flags=0))
+    # star protection lifts an already-elite attribute (>=88) above a low ceiling
+    low_pid = next(p for p in range(1, 500) if gc.ceiling(p) <= 78)
+    assert gc.head(low_pid, 89, 24, dict(gc.DEFAULT_CFG, flags=gc.FLAG_STAR_PROTECT)) > 0
+    assert gc.head(low_pid, 89, 24, dict(gc.DEFAULT_CFG, flags=0)) == 0
+    # veteran 28..33 cognitive/passing growth fires even when limited archetype PHASE == 0
+    lim_pid = next(p for p in range(1, 500) if gc.arch(p) == 3 and gc.trajectory(p, 30) > 0)
+    assert gc.phase(3, 30) == 0
+    cog_vals = {s: 60 for s in range(0x0e, 0x26)}
+    assert gc.season_points(lim_pid, 30, cog_vals, 6, dict(gc.DEFAULT_CFG, flags=0)) == []
+    print('ok 10: v9 presets, settings validation, progressive multi-family decline, '
+          'sticky derailment, star protection, and veteran cognitive focus verified')
 
     print('all ok')
 
