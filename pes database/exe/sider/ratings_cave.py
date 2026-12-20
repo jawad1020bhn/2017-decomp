@@ -5,7 +5,7 @@
                                        and compare it with the bytes kept in this file
 
 MatchRatings.lua (version 4) gives every player realistic played-match ratings
-in PES 2017 (sha256 44b0caaa...), in all game modes - exhibition, Master League,
+in PES 2017 (1.04 and 1.05, sha256 44b0caaa... and 910993c9...), in all game modes - exhibition, Master League,
 cups, locally played games - not only Master League. Simulated matches are not
 touched: those are MLSimMatch.lua's fcn_03708cc4 path.
 

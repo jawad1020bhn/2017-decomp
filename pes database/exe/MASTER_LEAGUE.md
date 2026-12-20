@@ -163,8 +163,8 @@ in appendix A.
 The set-up of a new career (`career_setup`, `fcn_035f445b`; the same function for League
 mode, Master League and Become a Legend, mode kinds 11, 12, 13) writes the year as a
 constant, and the function it calls for the contracts (`career_contracts`,
-`fcn_036651d4`) does the same. In this exe the constant is **2024**. Eight
-instructions hold it:
+`fcn_036651d4`) does the same. In the 1.04 exe the constant is **2024**; in 1.05 it
+is **2016**. Eight instructions hold it (the table is 1.04's):
 
 | address | instruction | what |
 |---|---|---|
@@ -176,6 +176,12 @@ instructions hold it:
 | `0x036653f2` | `lea ecx, [ebx + 2025]`, then 31 January of it | contract end, season from January |
 | `0x036653fa` | `lea ecx, [ebx + 2024]` | the same, when the flag at `[ebp-0xa4c]` is set |
 | `0x0366540c` | `mov [player + 0xd8], 1 January 2024` | contract start, season from January |
+
+The 1.05 exe holds the same eight instructions with **2016** (and 2017 at
+`0x036653f2`); at `0x035f458f` its two bytes after the year are `08 01`, so a new
+career of a July season starts on **1 August 2016** there, while the contract start at
+`0x036653bf` stays 1 July. `sider/MLYear.lua` accepts both builds and writes only the
+two year bytes, so the month and day of the build stay as they are.
 
 `sider/MLYear.lua` writes another year into these eight (`sider/test_year.py` runs the
 eight instructions after the change). The eight were found by a search of the whole code

@@ -10,7 +10,8 @@
 -- first natural stop on or after the target. An unfinished target may affect another
 -- loaded career: cancel it before switching saves.
 --
--- Only this exe is supported: sha256 44b0caaa...; checks precede all game-code writes.
+-- Both known exes are supported: 1.04 (sha256 44b0caaa...) and 1.05 (sha256 910993c9...);
+-- checks precede all game-code writes.
 -- Install in modules/ and add lua.module = "MLSimToDate.lua" to sider.ini. Keyboard
 -- shortcuts work in the game's Schedule screen, without newer Sider overlay events.
 --

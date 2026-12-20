@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'tools'))
 import money                                     # noqa: E402
 import money_keys as mk
 import money_cave as mc                          # noqa: E402
+import transfers_v11 as v11                      # noqa: E402
 from emu import Game, REG, RETURN, STACK, STACK_SIZE     # noqa: E402
 from unicorn.x86_const import UC_X86_REG_EBP, UC_X86_REG_EFLAGS, UC_X86_REG_EIP, UC_X86_REG_ESP    # noqa: E402
 
@@ -79,7 +80,8 @@ CEILING_LABEL = 'price ceiling of the computer clubs'
 LABELS_T = (CEILING_LABEL, 'selling side', 'club personas', 'scouting', 'soft transfer-step fit', 'rivals',
             'position need', 'mood of a deal', 'offers for your players',
             'sporting projects', 'winter panic', 'incoming fit', 'outgrown/listed discount')
-INSTALLED_T = 'RESULT: installed (v11, preset=nextgen, flags=0x0f). Changed: ' + ', '.join(LABELS_T) + '.'
+INSTALLED_T_HEAD = 'RESULT: installed (v11, preset=nextgen, flags=0x0f). Changed: '
+INSTALLED_T = INSTALLED_T_HEAD + ', '.join(LABELS_T) + '.'
 OFF_T = ('RESULT: nothing written. CEILING, SELL_SIDE, PERSONA, NEED and INCOMING are off and RIVALS is '
          'empty: the computer clubs choose as in the game.')
 NO_MONEY = 'RESULT: nothing written. MLMoney.lua is not installed'
@@ -187,11 +189,57 @@ def settings(source):
 
 def installed_t(t):
     """The RESULT line of MLTransfers.lua for these settings."""
-    # scouting is only reported with PERSONA on (the module logs it inside that part)
+    # scouting is only reported with PERSONA on (the module logs it inside that part),
+    # mood of a deal only with PERSONA and DEAL_MOOD
     parts = [label for on, label in zip((t.has_ceiling, t.sell, t.has_persona, t.scouting and t.has_persona,
                                         t.has_persona and t.move_fit > 0, bool(t.rivals), t.need,
-                                        bool(getattr(t, 'mood', None)), getattr(t, 'incoming', True)), LABELS_T) if on]
-    return INSTALLED + ', '.join(parts) + '.' if parts else OFF_T
+                                        t.has_persona and bool(getattr(t, 'mood', None)),
+                                        getattr(t, 'incoming', True)), LABELS_T[:9]) if on]
+    if not parts:
+        return OFF_T
+    # the four v11 parts: the test runs the file's own preset (nextgen), whose flags turn all four on
+    return INSTALLED_T_HEAD + ', '.join(parts + list(LABELS_T[9:])) + '.'
+
+
+_v11_cache = {}
+
+
+def v11_pieces():
+    """MLTransfers v11's own bytes: the runtime code and the calls into it."""
+    if 'blob' not in _v11_cache:
+        blob, entries = v11.build_code()
+        _v11_cache['blob'] = blob
+        _v11_cache['patches'] = v11.patches(entries)
+    return _v11_cache
+
+
+def cave2_want(t):
+    """money_cave's second piece with MLTransfers v11's call into its own code in it:
+    the stretch read at 0x047d4e54 becomes a call to the v11 limit hook."""
+    want = bytearray(mc.image_2(t))
+    for at, data in v11_pieces()['patches']:
+        if mc.CAVE_2 <= at and at + len(data) <= mc.CAVE_2 + mc.CAVE_2_SIZE:
+            want[at - mc.CAVE_2:at - mc.CAVE_2 + len(data)] = data
+    return bytes(want)
+
+
+def cave6_want(t, source):
+    """What MLTransfers writes into the sixth piece: money_cave's mood image with the
+    v11 config, cache and code in it; zeros when the module writes none (it writes the
+    piece when PERSONA, CEILING or INCOMING is on)."""
+    if not (t.has_persona or t.has_ceiling or t.incoming):
+        return b'\0' * mc.CAVE_6_SIZE
+    if t.has_persona:
+        want = bytearray(mc.image_6(t))
+    else:                                               # mood and fit data zero, the fit code still goes in
+        want = bytearray(mc.image_6(type('t', (), {'has_persona': True, 'mood': None, 'move_fit': 0})()))
+    # the module takes the month from its own setting (t.winter only holds it with PERSONA on)
+    month = int(re.search(r'^local WINTER_MONTH = (\d+)', source, re.M).group(1))
+    cfg = v11.cfg_image(winter_month=month)
+    want[v11.V11_CFG - v11.MOOD_CAVE:v11.V11_CFG - v11.MOOD_CAVE + len(cfg)] = cfg
+    code_at = v11.V11_CODE - v11.MOOD_CAVE
+    want[code_at:code_at + len(v11_pieces()['blob'])] = v11_pieces()['blob']    # the cache stays zero
+    return bytes(want)
 
 
 def archetypes_text(kinds):
@@ -894,6 +942,9 @@ class Harness:
                     return (walk(tables, 1, most) if kind not in (1, 4) else []) or walk(tables, 0, most)
                 # the emulator keeps translated code together with the place it was told to stop at
                 mu.ctl_remove_cache(mc.AI_PICK, PICK_SEARCHED + 16)
+                # MLTransfers v11 sends the ceiling's stretch read into its own code, whose frames
+                # these made-up cases do not set up: run the ceiling instruction of the plain game
+                poke(g, 0x047d4e54, bytes.fromhex('a134427d04'))
                 if t is not None and t.has_persona:        # persona routines/data occupy the sixth piece
                     poke(g, mc.CAVE_6, mc.image_6(t))
 
@@ -1108,6 +1159,7 @@ class Harness:
         """The yearly budget step on 28 and on 30 June, from the grade to the two grants (the
         game's own code; the module does not change it): against money_cave.june_grants."""
         g, v, frame = self.g, self.v, STACK + STACK_SIZE - 0x2000
+        fractions = mc.june_constants(g.read)            # this build's own 0.6 / 0.4 (1.05: 0.39375 on 30 June)
         for case in range(n):
             grade, rank = random.randint(1, 6), random.randint(1, 200)
             wages = random.choice([1, random.randint(1, 10 ** 4), random.randint(10 ** 4, 5 * 10 ** 6), random.randint(10 ** 6, 5 * 10 ** 7)])
@@ -1120,8 +1172,8 @@ class Harness:
             g.write(frame - 0x584, struct.pack('<I', 0))
             r, moved = self.piece(*GRANT_28, frame, depth=0x800, eax=grade)
             salary_grant = signed(struct.unpack('<I', g.read(frame - 0x584, 4))[0])
-            want_s, _ = mc.june_grants(28, grade, rank, wages, v['top'])
-            want_t = int(v['top'] * mc.f32((salary_grant + wages) / wages) / 5.0 * mc.JUNE_28)
+            want_s, _ = mc.june_grants(28, grade, rank, wages, v['top'], fractions=fractions)
+            want_t = int(v['top'] * mc.f32((salary_grant + wages) / wages) / 5.0 * fractions[0])
             assert abs(salary_grant - want_s) <= 1 and abs(signed(r['eax']) - want_t) <= 1, (
                 case, grade, rank, wages, v['top'], salary_grant, want_s, signed(r['eax']), want_t)
             after = struct.unpack('<I', g.read(self.mode_data + 0x7077c, 4))[0]
@@ -1143,8 +1195,8 @@ class Harness:
             g.write(frame - 0x5c8, struct.pack('<f', extras[1]))
             r, moved = self.piece(*GRANT_30, frame, depth=0x800)
             salary_grant = signed(struct.unpack('<I', g.read(frame - 0x59c, 4))[0])
-            want_s, _ = mc.june_grants(30, grade, rank, wages, v['top'], budget, extras)
-            want_t = int(v['top'] * mc.f32((salary_grant + budget) / budget) / 5.0 * mc.JUNE_30)
+            want_s, _ = mc.june_grants(30, grade, rank, wages, v['top'], budget, extras, fractions=fractions)
+            want_t = int(v['top'] * mc.f32((salary_grant + budget) / budget) / 5.0 * fractions[1])
             # a salary budget of almost nothing makes the grant larger than 32 bits hold: the game keeps the low 32
             assert abs(salary_grant - want_s) <= 2 and abs(signed(r['eax'] - want_t)) <= 1 and moved == 0, (
                 case, grade, rank, wages, budget, extras, v['top'], salary_grant, want_s, signed(r['eax']), want_t, moved)
@@ -1378,11 +1430,16 @@ def main(exe=None):
         assert inside(reads, READS + places + (READS_2 if ceiling else ())), reads
         assert inside(writes, CAVE + places + (CAVE_2 if ceiling else ())), writes
         assert g.read(mc.CAVE, mc.CAVE_SIZE) == mc.image(t), 'the tables or routines differ from money_cave.py'
-        assert g.read(mc.CAVE_2, mc.CAVE_2_SIZE) == (mc.image_2(t) if ceiling else b'\0' * mc.CAVE_2_SIZE), 'ceiling'
+        assert g.read(mc.CAVE_2, mc.CAVE_2_SIZE) == (cave2_want(t) if ceiling else b'\0' * mc.CAVE_2_SIZE), 'ceiling'
         assert g.read(mc.CAVE_3, mc.CAVE_3_SIZE) == (mc.image_3(t) if t.need else b'\0' * mc.CAVE_3_SIZE), 'need'
         assert ((mc.CAVE_3, mc.CAVE_3_SIZE) in writes) == t.need
         assert g.read(mc.CAVE_5, mc.CAVE_5_SIZE) == (mc.image_5(t) if ceiling else b'\0' * mc.CAVE_5_SIZE), 'squad pressure'
-        assert g.read(mc.CAVE_6, mc.CAVE_6_SIZE) == (mc.image_6(t) if t.has_persona else b'\0' * mc.CAVE_6_SIZE), 'deal mood / move fit'
+        got6, want6 = g.read(mc.CAVE_6, mc.CAVE_6_SIZE), cave6_want(t, source)
+        if got6 != want6:
+            d = [i for i in range(mc.CAVE_6_SIZE) if got6[i] != want6[i]]
+            raise AssertionError('deal mood / move fit: %d bytes differ at %s..; got %s want %s' % (
+                len(d), ', '.join(hex(mc.CAVE_6 + i) for i in d[:4]),
+                got6[d[0]:d[0] + 12].hex(), want6[d[0]:d[0] + 12].hex()))
         for name, at, old, _ in mc.SITES:
             assert g.read(at, len(old)) == (used[name][2] if name in used else old), name
         assert [l.split()[1] + (' ' + l.split()[2] if l.split()[3] == 'at' else '') for l in lines if l.startswith('written:')] == list(used)
@@ -1413,7 +1470,11 @@ def main(exe=None):
     # 1. the module as it is
     money_text, transfers_text = source.split(SPLIT)
     assert mc.lua_block(exe) in money_text, 'ROUTINES, SITES or CONTEXT of MLMoney.lua are not what money_cave.py makes'
-    assert mc.lua_block_transfers(exe) in transfers_text, 'ROUTINE, SITE, NEED_ROUTINES, NEED_SITES, PRESSURE_ROUTINE, MONEY or CONTEXT of MLTransfers.lua are not what money_cave.py makes'
+    # MLTransfers.lua holds the v11 cave between money_cave's MOVE_FIT routine and its
+    # MONEY section, so the generated block is checked as its two halves around it
+    t_head, t_tail = mc.lua_block_transfers(exe).split('-- What MLMoney.lua must have put into its memory')
+    assert t_head in transfers_text, 'ROUTINE, SITE, NEED_ROUTINES, NEED_SITES, PRESSURE_ROUTINE of MLTransfers.lua are not what money_cave.py makes'
+    assert '-- What MLMoney.lua must have put into its memory' + t_tail in transfers_text, 'MONEY or CONTEXT of MLTransfers.lua are not what money_cave.py makes'
     assert 'eiling' not in money_text.split('local m = {}')[1], 'MLMoney.lua still holds a part of the ceiling'
     assert mc.build() == {name: getattr(mc, name) for name in [r[2] for r in mc.ROUTINES] + [
         'CEILING_BYTES', 'NEED_PLAN_BYTES', 'NEED_PICK_BYTES', 'INCOMING_BYTES', 'PRESSURE_BYTES',

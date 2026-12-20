@@ -732,7 +732,7 @@ def main(exe):
         image = Game(exe)
         lines, reads, writes = run(image, tm.SPLIT.join(order))
         got = [l for l in lines if l.startswith('RESULT')]
-        assert len(got) == 5 and all(l.startswith('RESULT: installed.') for l in got), got
+        assert len(got) == 5 and all(l.startswith('RESULT: installed') for l in got), got
         assert image.read(ROUTINE, SIZE) == assembled(False)
         w = World(image)
         image.replace(DAY_STATE, lambda game, arg: 2)

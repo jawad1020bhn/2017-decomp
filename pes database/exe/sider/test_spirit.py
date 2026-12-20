@@ -498,7 +498,7 @@ def main(exe):
         image = Game(exe)
         lines, reads, writes = run(image, tm.SPLIT.join(order))
         got_lines = [l for l in lines if l.startswith('RESULT')]
-        assert len(got_lines) == 3 and all(l.startswith('RESULT: installed.') for l in got_lines), got_lines
+        assert len(got_lines) == 3 and all(l.startswith('RESULT: installed') for l in got_lines), got_lines
         assert value(image, 0x13, 30, 1) == RULES['BASE']
     print('ok 9: with MLMoney.lua and MLTransfers.lua in the same game, above or below them, all '
           'three are installed and the value is %d' % RULES['BASE'])

@@ -11,7 +11,8 @@
                                      the same for MLTransfers.lua: ROUTINE, SITE, NEED_ROUTINES,
                                      NEED_SITES, MONEY and CONTEXT
 
-MLMoney.lua changes up to 25 places of PES2017.exe (sha256 44b0caaa...) and fills a
+MLMoney.lua changes up to 25 places of PES2017.exe (1.04 and 1.05, sha256 44b0caaa...
+and 910993c9...) and fills a
 piece of unused memory with 13 small routines and their tables. MLTransfers.lua changes
 one place more and fills a second piece (the transfers of the computer clubs; its price
 ceiling was part of MLMoney.lua in its versions 5 and 6). Its routine calls FEE_CODE and
@@ -2677,23 +2678,34 @@ def career_income(t, level):
     return scaled_income(t, 165000 * level + 15000)
 
 
-JUNE_28, JUNE_30 = 0.6000000238418579, 0.4000000059604645        # the doubles at 0x01f0a0a0 and 0x01f0a780
+JUNE_28, JUNE_30 = 0.6000000238418579, 0.4000000059604645        # the doubles at 0x01f0a0a0 and 0x01f0a780 (the 1.04 values; the 1.05 exe holds 0.39375 on 30 June — read a build's own with june_constants)
 GRANT_A, GRANT_B = (0.00699999975040555, 0.10000000149011612), (0.00215000007301569, 0.07000000029802322)
 GRANT_LOW, GRANT_LOWEST = 0.05000000074505806, 0.019999999552965164
 
 
-def june_grants(day, grade, rank, wage_bill, top_fees, salary_budget=None, extras=(0.0, 0.0)):
+def june_constants(read):
+    """The two fractions of the yearly budget step, from the game's own doubles
+    (read: address -> bytes, e.g. an emulator's read). 0.6 and 0.4 in the 1.04
+    exe; the 1.05 exe holds 0.39375 on 30 June."""
+    return (struct.unpack('<d', read(0x01f0a0a0, 8))[0],
+            struct.unpack('<d', read(0x01f0a780, 8))[0])
+
+
+def june_grants(day, grade, rank, wage_bill, top_fees, salary_budget=None, extras=(0.0, 0.0),
+                fractions=None):
     """What the yearly budget step (fcn_03640d19) works out on its two days:
     (salary budget grant, transfer budget grant). day: 28 or 30 (June); grade: 1 to 6 as
     the step numbers it on that day; rank: the club's place, 1 to 200; top_fees: the sum
     top_fees_sum gives for 10 players. The two days differ in three things. The constant
-    (0.6 and 0.4). The grades (30 June has no grant for grades 3 and 4). And the transfer
+    (0.6 and 0.4; `fractions` passes another build's own, from june_constants). The grades
+    (30 June has no grant for grades 3 and 4). And the transfer
     grant: on 28 June it is taken from the salary grant and the wage bill; on 30 June the
     salary grant first gets two extras (`extras`, two fractions the step works out
     before; this model takes them as given) and is then set against `salary_budget`, the
     salary budget of the account, not against the wage bill. The game's own numbers; the
     module changes none of this."""
-    k = JUNE_28 if day == 28 else JUNE_30
+    frac = fractions if fractions is not None else (JUNE_28, JUNE_30)
+    k = frac[0] if day == 28 else frac[1]
     by_rank = {28: {1: GRANT_A, 3: GRANT_B}, 30: {1: GRANT_A, 2: GRANT_B}}[day]
     flat = {28: {2: GRANT_B[1], 4: GRANT_LOW, 5: GRANT_LOW, 6: GRANT_LOWEST}, 30: {5: GRANT_LOW, 6: GRANT_LOWEST}}[day]
     if grade in by_rank:

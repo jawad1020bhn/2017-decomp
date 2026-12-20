@@ -1,5 +1,6 @@
 -- SeasonAwards.lua: the season awards follow real performance (Sider Lua module).
--- Made for PES2017.exe sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f.
+-- Made for the PES2017.exe builds 1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
+-- and 1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344).
 --
 -- What it changes, in the running game only (no file is touched):
 --   The World/UEFA/CONMEBOL/AFC player-of-the-year decision gains the user

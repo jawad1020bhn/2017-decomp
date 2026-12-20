@@ -1,7 +1,7 @@
 -- MLMoney.lua, version 7: real-world player values, salaries, budgets, income and prize
--- money in the PES 2017 Master League (Sider Lua module). Made for PES2017.exe sha256
--- 44b0caaa...; MLCheck.lua must have said "6 of 6 as expected" on your game before you use
--- this one.
+-- money in the PES 2017 Master League (Sider Lua module). Made for the PES2017.exe
+-- builds 1.04 (sha256 44b0caaa...) and 1.05 (sha256 910993c9...); MLCheck.lua must have
+-- said "6 of 6 as expected" on your game before you use this one.
 --
 -- The price ceiling of the computer clubs, which was part of this file in versions 5 and
 -- 6, is now in MLTransfers.lua. That module uses the values of this one: in sider.ini the

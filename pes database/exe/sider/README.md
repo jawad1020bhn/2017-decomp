@@ -6,7 +6,7 @@ These Lua modules change the running game, not `PES2017.exe` on disk. For the un
 
 ## Install and verify
 
-1. Back up the saves, installed modules and `sider.ini`. The supported EXE has SHA-256 `44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f`. Don't bypass a fingerprint or occupied-memory check to support another build.
+1. Back up the saves, installed modules and `sider.ini`. The supported EXEs are 1.04 (SHA-256 `44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f`) and 1.05 (SHA-256 `910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344`); the modules decide by byte checks, not by hash. Don't bypass a fingerprint or occupied-memory check to support another build.
 2. Copy the desired `.lua` files into `modules` next to `sider.exe`. Keep other Sider settings. Use each enabled line **once**; run Check before any patcher, and **Money before Transfers**. Python scripts are development tools, not Sider modules.
 
 ```ini
@@ -395,8 +395,10 @@ the only copy until you have checked the results.
    ```
    lua.module = "MLSimToDate.lua"
    ```
-   This is made for the repository's `PES2017.exe` (SHA-256
-   `44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f`). The module
+   This is made for the repository's `PES2017.exe` 1.04 (SHA-256
+   `44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f`) and for the
+   1.05 build (SHA-256
+   `910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344`). The module
    checks the code and free memory at startup and refuses a mismatch. No additional
    module, text file or Sider overlay is needed for the in-game control.
 3. Start the game through Sider and check `sider.log` for `RESULT: installed`. With

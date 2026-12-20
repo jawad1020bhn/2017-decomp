@@ -8,7 +8,7 @@
                                    (test_sim.py checks that MLSimMatch.lua matches this)
 
 MLSimMatch.lua (version 8) improves simulated matches (Skip Match and AI-vs-AI) in
-PES 2017 (sha256 44b0caaa...):
+PES 2017 (1.04 and 1.05, sha256 44b0caaa... and 910993c9...):
 
   1. Outcome probabilities (hook at 0x03707d56 inside fcn_03707a1f, cave .reloc):
      Davidson/Bradley-Terry model with home advantage, smooth tails, realistic draw
@@ -86,7 +86,8 @@ import struct
 import sys
 
 # =====================================================================
-# Memory addresses in PES2017.exe (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
+# Memory addresses in PES2017.exe 1.04 and 1.05 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f
+# and 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
 # =====================================================================
 
 CAVE = 0x047d3a50

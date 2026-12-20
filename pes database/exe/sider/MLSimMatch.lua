@@ -1,5 +1,6 @@
 -- MLSimMatch.lua, version 9: realistic simulated matches (Skip Match and AI-vs-AI)
--- in PES 2017 (Sider Lua module). Made for PES2017.exe sha256 44b0caaa...
+-- in PES 2017 (Sider Lua module). Made for the PES2017.exe builds 1.04 (sha256 44b0caaa...)
+-- and 1.05 (sha256 910993c9...); the checks below hold for both.
 --
 -- What it changes, in the running game only (no file is touched):
 --   1. Match outcomes (fcn_03707a1f): replaces the game's linear rating-diff cliff
