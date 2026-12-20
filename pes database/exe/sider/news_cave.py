@@ -201,8 +201,19 @@ except ImportError:                      # keystone 0.9.1
 # v4 keeps the cave at 0x02600000 in the verified zero run of .code
 # (moved past 0x02597400..0x02599fff where some exe builds store runtime data/code),
 # leaving ~3.7 MB of room up to 0x0298BE00.
-CAVE = 0x02600000             # where the module puts the cave (.code tail)
-CAVE_END = 0x0298BE00         # end of verified zero run (exclusive)
+# v4 relocated out of live .code BSS (0x02600000 collided with 0x02600170!)
+# into 5 verified zero-BSS, non-overlapping slots (zero overlap with all 14
+# other modules on both PES 2017 1.04 and 1.05):
+CAVE = 0x03FC7E30             # 64 B config header (.trace RWX hole A)
+CAVE_END = 0x03FC8000         # end of .trace hole A (exclusive)
+S1_ADDR = 0x0298C2EC          # SITE1 main (3343 B, .text tail past vsz)
+S1_END = 0x0298D000
+S1_TAIL_ADDR = 0x03FC7E70     # check_reserve__ + calc_boost__ (115 B, .trace RWX hole A)
+S1_TAIL_END = 0x03FC8000
+AM_ADDR = 0x06CBEF24          # SITE2 main (217 B, .data RWX tail past vsz)
+AM_END = 0x06CBF000
+S2_TAIL_ADDR = 0x029FFDBC     # am_pack__..end (542 B, .idata tail past vsz)
+S2_TAIL_END = 0x02A00000
 OFF_ENABLE = 0x00             # u32: 0 -> check and log, write nothing
 OFF_THRESHOLD = 0x04          # u32: place gap (absolute) that arms the news
 OFF_DIGEST_MAX = 0x08         # u32: max matchday digest cards (0..60)
@@ -1890,22 +1901,76 @@ def _asm():
 
 def assemble(text=None, addr=None):
     if text is None:
-        text = _asm()
+        text = _asm_s1_main()
     if addr is None:
-        addr = CAVE + CODE_OFF
+        addr = S1_ADDR
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     ks.syntax = _SYNTAX_INTEL
     addr, _ = ks.asm(text, addr=addr)
     return bytes(addr)
 
 
-SITE1_LEN = len(assemble(_asm()))
-AM_ADDR = CAVE + CODE_OFF + SITE1_LEN
+def _build_split_segments():
+    s1 = _asm()
+    s1_main_src, s1_tail_src = s1.split("check_reserve__:", 1)
+    s1_tail_src = "check_reserve__:\n" + s1_tail_src
+    b_s1_tail = assemble(s1_tail_src, S1_TAIL_ADDR)
+    b_cr = assemble(s1_tail_src.split("calc_boost__:", 1)[0], S1_TAIL_ADDR)
+    cb_addr = S1_TAIL_ADDR + len(b_cr)
+    s1_main_fixed = (s1_main_src
+                     .replace("call check_reserve__", f"call 0x{S1_TAIL_ADDR:X}")
+                     .replace("call calc_boost__", f"call 0x{cb_addr:X}"))
+    b_s1_main = assemble(s1_main_fixed, S1_ADDR)
+
+    s2 = _asm_am()
+    s2_main_src, s2_tail_src = s2.split("am_pack__:", 1)
+    s2_tail_src = "am_pack__:\n" + s2_tail_src
+    b_s2_tail = assemble(s2_tail_src, S2_TAIL_ADDR)
+
+    def _lbl(lbl):
+        suf = assemble(f"{lbl}:\n" + s2_tail_src.split(f"{lbl}:", 1)[1], S2_TAIL_ADDR)
+        return S2_TAIL_ADDR + len(b_s2_tail) - len(suf)
+
+    am_pack = S2_TAIL_ADDR
+    am_leave = _lbl("am_leave__")
+    am_replay = _lbl("am_replay__")
+    am_dim = _lbl("am_dim__")
+    s2_main_fixed = s2_main_src
+    for lbl, val in (("am_leave__", am_leave), ("am_replay__", am_replay),
+                     ("am_pack__", am_pack), ("am_dim__", am_dim)):
+        s2_main_fixed = s2_main_fixed.replace(lbl, f"0x{val:X}")
+    s2_main_fixed += f"\n    jmp 0x{am_pack:X}\n"
+    b_s2_main = assemble(s2_main_fixed, AM_ADDR)
+
+    return b_s1_main, b_s1_tail, b_s2_main, b_s2_tail, s1_main_fixed
+
+
+S1_MAIN_BYTES, S1_TAIL_BYTES, S2_MAIN_BYTES, S2_TAIL_BYTES, _S1_MAIN_SRC = _build_split_segments()
+S1_LEN = len(S1_MAIN_BYTES)
+S1_TAIL_LEN = len(S1_TAIL_BYTES)
+S2_LEN = len(S2_MAIN_BYTES)
+S2_TAIL_LEN = len(S2_TAIL_BYTES)
+SITE1_LEN = S1_LEN + S1_TAIL_LEN
+
+
+def _asm_s1_main():
+    return _S1_MAIN_SRC
 
 
 def build_code():
-    return (assemble(_asm())
-            + assemble(_asm_am(), addr=AM_ADDR))
+    return S1_MAIN_BYTES + S1_TAIL_BYTES + S2_MAIN_BYTES + S2_TAIL_BYTES
+
+
+def segments(cfg=None):
+    if cfg is None:
+        cfg = config_image()
+    return [
+        (CAVE, cfg, "news config"),
+        (S1_ADDR, S1_MAIN_BYTES, "news block 1a"),
+        (S1_TAIL_ADDR, S1_TAIL_BYTES, "news block 1b"),
+        (AM_ADDR, S2_MAIN_BYTES, "news block 2a"),
+        (S2_TAIL_ADDR, S2_TAIL_BYTES, "news block 2b"),
+    ]
 
 
 # the exact bytes the module writes; the tests and MLNews.lua compare
@@ -2267,7 +2332,7 @@ def build_image(enable=1, threshold=DEFAULT_THRESHOLD,
 
 
 def patched_site():
-    rel = (CAVE + CODE_OFF) - (SITE + PATCH_LEN)
+    rel = S1_ADDR - (SITE + PATCH_LEN)
     assert -2 ** 31 <= rel < 2 ** 31, "cave out of rel32 range of the site"
     return b"\xe8" + rel.to_bytes(4, "little", signed=True)
 
@@ -2279,15 +2344,19 @@ def patched_site2():
 
 
 def cave_end():
-    return CAVE + CODE_OFF + len(build_code())
+    return S1_TAIL_ADDR + S1_TAIL_LEN
 
 
 def main():
-    print("config: ENABLE@+%#x THRESHOLD@+%#x code@+%#x"
-          % (OFF_ENABLE, OFF_THRESHOLD, CODE_OFF))
-    print("cave: %#x .. %#x (end %#x)"
-          % (CAVE, CAVE + CODE_OFF + len(build_code()), cave_end()))
-    assert cave_end() <= CAVE_END, "cave does not fit its zero run"
+    print("config: ENABLE@+%#x THRESHOLD@+%#x (at %#x)"
+          % (OFF_ENABLE, OFF_THRESHOLD, CAVE))
+    for addr, data, label in segments():
+        print("  %-14s %#x..%#x (%d B)" % (label, addr, addr + len(data), len(data)))
+    assert CAVE + CODE_OFF <= S1_TAIL_ADDR
+    assert S1_ADDR + S1_LEN <= S1_END, "S1_MAIN overflow"
+    assert S1_TAIL_ADDR + S1_TAIL_LEN <= S1_TAIL_END, "S1_TAIL overflow"
+    assert AM_ADDR + S2_LEN <= AM_END, "S2_MAIN overflow"
+    assert S2_TAIL_ADDR + S2_TAIL_LEN <= S2_TAIL_END, "S2_TAIL overflow"
     print("site:  %#x  %s" % (SITE, SITE_BYTES.hex()))
     print("patch: %s" % patched_site().hex())
     print("site2: %#x  %s" % (SITE2, SITE2_BYTES.hex()))

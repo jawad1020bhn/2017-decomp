@@ -60,8 +60,9 @@ def test_generator():
     assert assembled == rc.CODE_HEX, "ratings_cave assemble() != CODE_HEX"
     source = open(MODULE, encoding="utf-8").read()
     assert lua_code_hex(source) == rc.CODE_HEX, "MatchRatings.lua CODE_HEX != ratings_cave"
-    assert rc.CAVE >= 0x02598400, "cave must stay after NoFoulReplay.lua (0x02598300)"
-    assert rc.CAVE + rc.DATA_SIZE + len(rc.CODE_HEX) // 2 == rc.cave_end() < 0x0298BB3C
+    # Check cave slot fits in .data RWX tail padding (past vsz 0x06cbe9d2)
+    assert rc.CAVE >= 0x06CBE9D2, "cave must lie past .data vsz"
+    assert rc.CAVE + rc.DATA_SIZE + len(rc.CODE_HEX) // 2 == rc.cave_end() <= 0x06CBF000
     for site, want in ((SITE1, rc.SITE1_BYTES), (SITE2, rc.SITE2_BYTES)):
         assert rc.patched_site(site, want)[3] == 0xE8
     # Verify C1-smooth soft cap defaults and anti-10/10 curve.

@@ -91,7 +91,7 @@ SITE = 0x02c1fe65                       # fcn_02c1fe65 entry
 SITE_HEX = '5589e58b0de0af5a02'         # push ebp; mov ebp,esp; mov ecx,[0x025aafe0]
 PATCH_LEN = 9                           # jmp rel32 + 4 NOPs
 BACK = 0x02c1fe6e                       # first byte after the patched span
-CAVE = 0x02598300                       # zero run after MLNews.lua's cave (ends 0x02598103)
+CAVE = 0x03fc7da0                       # .trace RWX zero hole (0x03fc7d9c..0x03fc8000)
 
 GLOBAL = 0x025a9e68                     # pointer to the match status object
 STATUS_OFF = 0x124                      #   + this field

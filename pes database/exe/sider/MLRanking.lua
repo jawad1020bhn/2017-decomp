@@ -97,7 +97,8 @@ local MAX_DELTA = 120       -- (0..10000)
 
 -- ======================= end of settings =========================
 
-local CAVE = 0x02603000            -- .code tail of zeros (moved past 0x02597400..0x02599fff)
+local CAVE = 0x03fc7df0            -- 60 B config (.trace RWX hole A, after NoFoulReplay)
+local CODE_ADDR = 0x03fc9440       -- 827 B code (.trace RWX hole B, after MLMoney, before SeasonAwards)
 local DATA_SIZE = 0x3c              -- 15 u32/i32 config fields (MLRanking v2)
 local CODE_OFF = 0x3c
 
@@ -114,32 +115,31 @@ local FCN_SORT = 0x03673ef9
 -- matches ranking_cave.assemble() byte for byte).
 local CODE_HEX =
     "60a1e003650285c00f84080200008b583085db0f84fd0100008bab6cadcc0085" ..
-    "ed0f84ef01000081fd8a0200007605bd8a020000833d0430600200740f8d0508" ..
-    "30600250e8ccb32a0183c40489e9c1e10229cc89e789e0c7070000000083c704" ..
+    "ed0f84ef01000081fd8a0200007605bd8a020000833df47dfc0300740f8d05f8" ..
+    "7dfc0350e8c84f8eff83c40489e9c1e10229cc89e789e0c7070000000083c704" ..
     "83e90475f289e58db34c156f008dbee0bf500039fe0f830d01000066f7460600" ..
-    "400f84f6000000833d0430600200750431c0eb530fb7560885d274490fb70508" ..
-    "30600285c0743e29d00fb6560a38150a306002720e770d0fb6560b38150b3060" ..
-    "027301488b150c30600285d274034a29d085c07d0431c0eb0e83f8107e09b810" ..
+    "400f84f6000000833df47dfc0300750431c0eb530fb7560885d274490fb705f8" ..
+    "7dfc0385c0743e29d00fb6560a3815fa7dfc03720e770d0fb6560b3815fb7dfc" ..
+    "037301488b15fc7dfc0385d274034a29d085c07d0431c0eb0e83f8107e09b810" ..
     "000000eb0231c0500fb646140fb64e17e823010000e877010000500fb646170f" ..
     "b64e14e810010000e847010000e85f010000508b460ce8e7010000508b4610e8" ..
     "de01000050f7442404ffffffff78218b0424e8a9010000e8830100000faf4424" ..
     "0c8b4c2410d3f86b4c24040401440d00f70424ffffffff78218b442404e87e01" ..
     "0000e8580100000faf4424088b4c2410d3f86b0c240401440d0083c41481c64c" ..
-    "020000e9ebfeffffa10030600285c0746f31d2e89001000039c27364526bf204" ..
-    "6bfa108d83cc84cc0001c78b44350099f73d003060028b0d3830600285c97410" ..
+    "020000e9ebfeffffa1f07dfc0385c0746f31d2e89001000039c27364526bf204" ..
+    "6bfa108d83cc84cc0001c78b44350099f73df07dfc038b0d287efc0385c97410" ..
     "39c87e0489c8eb08f7d939c87d0289c80fb74f0a66837f0c0075040fb74f0801" ..
     "c185c9790431c9eb0d81f9ff7f00007e05b9ff7f000066894f0a5a83c201eb93" ..
-    "e823010000c1e00201c461e8ad0c0701e886ee0601c361c339c87f0a7c108b15" ..
-    "14306002eb0e8b1510306002eb068b151830600229c88b0d2030600239c87e02" ..
-    "89c8f7d939c87d0289c80faf051c30600201d0c385c07e188b0d2430600285c9" ..
+    "e823010000c1e00201c461e8a9a86affe8828a6affc361c339c87f0a7c108b15" ..
+    "047efc03eb0e8b15007efc03eb068b15087efc0329c88b0d107efc0339c87e02" ..
+    "89c8f7d939c87d0289c80faf050c7efc0301d0c385c07e188b0d147efc0385c9" ..
     "740e83c1640fafc199b964000000f7f9c30fb74e0681e1ff0f000083f9357410" ..
-    "83f934741383f933741683f9327419c38b0d34306002eb168b0d30306002eb0e" ..
-    "8b0d2c306002eb068b0d2830600283f964740b0fafc199b964000000f7f9c3b9" ..
+    "83f934741383f933741683f9327419c38b0d247efc03eb168b0d207efc03eb0e" ..
+    "8b0d1c7efc03eb068b0d187efc0383f964740b0fafc199b964000000f7f9c3b9" ..
     "5802000029c183f9647d05b96400000081f9580200007e05b95802000089c8c3" ..
     "89c285d2781652e83c0000005a39c2730b6bc2108b8403d084cc00c3b82c0100" ..
     "00c331c950e81e00000039c173126bd11058398413cc84cc00740a83c101ebe4" ..
     "5883c8ffc389c8c38b836cadcc003d8a0200007605b88a020000c3"
-
 local function hex(data)
     local out = {}
     for i = 1, #data do
@@ -332,7 +332,7 @@ function m.init(ctx)
             if rel >= 2147483648 then
                 rel = rel - 4294967296
             end
-            if SITE + PATCH_LEN + rel == CAVE + CODE_OFF then
+            if SITE + PATCH_LEN + rel == CODE_ADDR then
                 log("RESULT: nothing written. The ranking hook is already installed "
                     .. "(MLRanking.lua listed twice in sider.ini).")
                 return
@@ -342,12 +342,18 @@ function m.init(ctx)
         return
     end
 
-    -- 2. The cave must be empty.
-    local room = memory.read(CAVE, #image)
-    local empty = (room ~= nil and room == string.rep("\0", #image))
-    log(string.format("check: %-18s at %08x  %s", "free memory", CAVE,
-        empty and "empty" or "NOT EMPTY"))
-    if not empty then
+    -- 2. Both cave slots (60 B config + 827 B code) must be empty.
+    local cfg_bin = string.sub(image, 1, CODE_OFF)
+    local code_bin = string.sub(image, CODE_OFF + 1)
+    local room_cfg = memory.read(CAVE, #cfg_bin)
+    local room_code = memory.read(CODE_ADDR, #code_bin)
+    local empty_cfg = (room_cfg ~= nil and room_cfg == string.rep("\0", #cfg_bin))
+    local empty_code = (room_code ~= nil and room_code == string.rep("\0", #code_bin))
+    log(string.format("check: %-18s at %08x  %s", "free config", CAVE,
+        empty_cfg and "empty" or "NOT EMPTY"))
+    log(string.format("check: %-18s at %08x  %s", "free memory", CODE_ADDR,
+        empty_code and "empty" or "NOT EMPTY"))
+    if not empty_cfg or not empty_code then
         log("RESULT: nothing written. This game does not hold what the module expects; send this log.")
         return
     end
@@ -357,15 +363,18 @@ function m.init(ctx)
         return
     end
 
-    -- 3. Write the cave first: nothing jumps to it until the site is patched.
-    memory.write(CAVE, image)
-    if memory.read(CAVE, #image) ~= image then
+    -- 3. Write config + code first: nothing jumps to it until the site is patched.
+    memory.write(CAVE, cfg_bin)
+    memory.write(CODE_ADDR, code_bin)
+    if memory.read(CAVE, #cfg_bin) ~= cfg_bin or memory.read(CODE_ADDR, #code_bin) ~= code_bin then
+        memory.write(CAVE, string.rep("\0", #cfg_bin))
+        memory.write(CODE_ADDR, string.rep("\0", #code_bin))
         log("RESULT: the cave could not be written; the game's code is unchanged. Send this log.")
         return
     end
 
     -- 4. Patch the site; on failure write the original call back.
-    local rel = (CAVE + CODE_OFF) - (SITE + PATCH_LEN)
+    local rel = CODE_ADDR - (SITE + PATCH_LEN)
     local patch = "\232" .. u32_bytes(rel % 4294967296)
     memory.write(SITE, patch)
     local stuck = (memory.read(SITE, #patch) == patch)
