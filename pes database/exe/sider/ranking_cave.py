@@ -82,8 +82,9 @@ except ImportError:                      # keystone 0.9.1
 # The cave sits in the tail of .code at 0x02603000 (moved past
 # 0x02597400..0x02599fff where some exe builds hold non-zero data/code;
 # MLNews v4 lives at 0x02600000, MatchRatings v4 at 0x02602000).
-CAVE = 0x02603000             # where the module puts the cave (.code tail)
-CAVE_END = 0x02604000         # 4 KB slot (exclusive)
+CAVE = 0x03FC7DF0             # 60-byte config block (.trace RWX hole A, after NoFoulReplay)
+CODE_ADDR = 0x03FC9440        # 827-byte code (.trace RWX hole B, after MLMoney)
+CAVE_END = 0x03FC9780         # right before SeasonAwards.lua (0x03fc9780)
 OFF_SCALE = 0x00              # u32: 0 -> no movement (vanilla)
 OFF_FORM = 0x04               # u32: non-zero -> age the fixtures
 OFF_TODAY = 0x08              # u32: packed date the cave fills (FORM only)
@@ -499,7 +500,7 @@ def assemble(text=None):
         text = _asm()
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     ks.syntax = _SYNTAX_INTEL
-    addr, _ = ks.asm(text, addr=CAVE + CODE_OFF)
+    addr, _ = ks.asm(text, addr=CODE_ADDR)
     return bytes(addr)
 
 
@@ -661,20 +662,20 @@ def build_image(scale=DEFAULT_SCALE, form=1, **kw):
 
 
 def patched_site():
-    rel = (CAVE + CODE_OFF) - (SITE + 5)
+    rel = CODE_ADDR - (SITE + 5)
     assert -2 ** 31 <= rel < 2 ** 31, "cave out of rel32 range of the site"
     return b"\xe8" + rel.to_bytes(4, "little", signed=True)
 
 
 def cave_end():
-    return CAVE + CODE_OFF + len(build_code())
+    return CODE_ADDR + len(build_code())
 
 
 def main():
-    print("config: SCALE@+%#x FORM@+%#x TODAY@+%#x code@+%#x"
-          % (OFF_SCALE, OFF_FORM, OFF_TODAY, CODE_OFF))
-    print("cave: %#x .. %#x (end %#x)"
-          % (CAVE, CAVE + CODE_OFF + len(build_code()), cave_end()))
+    print("config: SCALE@+%#x FORM@+%#x TODAY@+%#x code@%#x"
+          % (OFF_SCALE, OFF_FORM, OFF_TODAY, CODE_ADDR))
+    print("cave: cfg %#x..%#x, code %#x..%#x (end %#x)"
+          % (CAVE, CAVE + CODE_OFF, CODE_ADDR, CODE_ADDR + len(build_code()), cave_end()))
     assert cave_end() <= CAVE_END, "cave does not fit its zero run"
     print("site:  %#x  %s" % (SITE, SITE_BYTES.hex()))
     print("patch: %s" % patched_site().hex())

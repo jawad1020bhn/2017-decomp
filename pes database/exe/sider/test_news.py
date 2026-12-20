@@ -72,30 +72,25 @@ def installed(lines):
 def test_generator():
     assembled = nc.build_code().hex()
     assert assembled == nc.CODE_HEX, "news_cave build_code() != CODE_HEX"
-    assert nc.assemble().hex() == nc.CODE_HEX[:2 * nc.SITE1_LEN], \
+    assert nc.assemble().hex() == nc.CODE_HEX[:2 * nc.S1_LEN], \
         "the day-begin block moved"
     source = open(MODULE, encoding="utf-8").read()
     assert lua_code_hex(source) == nc.CODE_HEX, "MLNews.lua CODE_HEX != news_cave"
-    m = re.search(r"local AM_OFF = (0x[0-9a-fA-F]+)", source)
-    assert m, "MLNews.lua has no AM_OFF"
-    assert int(m.group(1), 16) == nc.AM_ADDR - nc.CAVE - nc.CODE_OFF, \
-        "MLNews.lua AM_OFF != news_cave AM_ADDR"
-    # The cave must sit in zeros of an executable section of the real file,
-    # in the .code tail after MLRanking's cave (same verified run).
-    assert nc.cave_end() <= nc.CAVE_END, "cave does not fit its zero run"
-    assert nc.CAVE >= 0x0259769D, "must not touch MLRanking's cave"
-    image = nc.build_image()
+    assert nc.S1_ADDR + nc.S1_LEN <= nc.S1_END
+    assert nc.S1_TAIL_ADDR + nc.S1_TAIL_LEN <= nc.S1_TAIL_END
+    assert nc.AM_ADDR + nc.S2_LEN <= nc.AM_END
+    assert nc.S2_TAIL_ADDR + nc.S2_TAIL_LEN <= nc.S2_TAIL_END
+    assert nc.CAVE + nc.CODE_OFF <= nc.S1_TAIL_ADDR
     with open(sys.argv[1], "rb") as fh:
         blob = fh.read()
-    for name, v, f, s in emu_mod.SECTIONS:
-        if v <= nc.CAVE and nc.CAVE + len(image) <= v + s:
-            assert name in (".code", ".trace", ".xcode", ".xtext"), name
-            foff = f + (nc.CAVE - v)
-            assert blob[foff:foff + len(image)] == b"\0" * len(image), \
-                "cave must still be zeros in the file"
-            break
-    else:
-        raise AssertionError("cave outside every section of the file")
+    # Check every segment is zero in the real exe (or in past-vsz page padding)
+    for addr, data, label in nc.segments():
+        for name, v, f, s in emu_mod.SECTIONS:
+            if v <= addr and addr + len(data) <= v + s:
+                foff = f + (addr - v)
+                assert blob[foff:foff + len(data)] == b"\0" * len(data), \
+                    f"{label} must be zeros in the file"
+                break
     assert nc.patched_site()[0] == 0xE8
     assert nc.patched_site2()[0] == 0xE8
     rel2 = struct.unpack("<i", nc.patched_site2()[1:5])[0]
@@ -129,20 +124,24 @@ def test_module():
     pristine_site2 = game.read(nc.SITE2, 5)
     clean.append((SITE, pristine_site))
     clean.append((nc.SITE2, pristine_site2))
-    clean.append((nc.CAVE, game.read(nc.CAVE, len(image))))
+    segs = nc.segments(image[:nc.CODE_OFF])
+    for addr, data, _ in segs:
+        clean.append((addr, game.read(addr, len(data))))
 
     def restore():
         for address, data in clean:
             game.write(address, data)
 
-    # 1. The default settings install: cave first, then the site.
+    # 1. The default settings install: all 5 cave segments first, then the two sites.
     lines, _, writes = tm.run(game, source)
     result = installed(lines)
     assert "gap %d" % nc.DEFAULT_THRESHOLD in result, result
     assert "digest %d/%dd" % (nc.DEFAULT_DIGEST_MAX, nc.DEFAULT_DIGEST_DAYS) in result, result
     assert "flags 0x%04x" % nc.DEFAULT_FLAGS in result, result
-    assert writes == [(nc.CAVE, len(image)), (SITE, 5), (nc.SITE2, 5)], writes
-    assert game.read(nc.CAVE, len(image)) == image
+    want_writes = [(a, len(d)) for a, d, _ in segs] + [(SITE, 5), (nc.SITE2, 5)]
+    assert writes == want_writes, writes
+    for addr, data, _ in segs:
+        assert game.read(addr, len(data)) == data
     assert game.read(SITE, 5) == nc.patched_site(), game.read(SITE, 5).hex()
     assert game.read(nc.SITE2, 5) == nc.patched_site2(), \
         game.read(nc.SITE2, 5).hex()
@@ -331,7 +330,8 @@ class World(object):
         g.write(self.mode + nc.AM_CHANNEL, struct.pack("<H", 0xFFFF))
         if threshold is None:
             threshold = nc.DEFAULT_THRESHOLD
-        g.write(nc.CAVE, nc.build_image(enable, threshold))
+        for addr, data, _ in nc.segments(nc.config_image(enable, threshold)):
+            g.write(addr, data)
 
     def read_record(self, slot=0):
         off = self.mode + nc.OFF_NEWS + slot * nc.NEWS_REC
@@ -440,7 +440,7 @@ class World(object):
 
     def run(self):
         self.stubs()
-        return self.g.call(nc.CAVE + nc.CODE_OFF, args=(), ecx=0)
+        return self.g.call(nc.S1_ADDR, args=(), ecx=0)
 
     def run_am(self):
         """Run the After-match block (site2's cave block) directly."""

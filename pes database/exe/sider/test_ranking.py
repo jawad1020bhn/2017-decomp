@@ -129,7 +129,8 @@ def test_module():
     image = rc.build_image()
     pristine_site = game.read(SITE, 5)
     clean.append((SITE, pristine_site))
-    clean.append((rc.CAVE, game.read(rc.CAVE, len(image))))
+    clean.append((rc.CAVE, game.read(rc.CAVE, rc.CODE_OFF)))
+    clean.append((rc.CODE_ADDR, game.read(rc.CODE_ADDR, len(image) - rc.CODE_OFF)))
 
     def restore():
         for address, data in clean:
@@ -141,8 +142,9 @@ def test_module():
     assert "SCALE=%d" % rc.DEFAULT_SCALE in result, result
     assert "FORM=true" in result, result
     assert "MLRanking v2 [realistic]" in result, result
-    assert writes == [(rc.CAVE, len(image)), (SITE, 5)], writes
-    assert game.read(rc.CAVE, len(image)) == image
+    assert writes == [(rc.CAVE, rc.CODE_OFF), (rc.CODE_ADDR, len(image) - rc.CODE_OFF), (SITE, 5)], writes
+    assert game.read(rc.CAVE, rc.CODE_OFF) == image[:rc.CODE_OFF]
+    assert game.read(rc.CODE_ADDR, len(image) - rc.CODE_OFF) == image[rc.CODE_OFF:]
     assert game.read(SITE, 5) == rc.patched_site(), game.read(SITE, 5).hex()
 
     # 2. WRITE = false: every check, no writes.
@@ -288,7 +290,9 @@ class World(object):
         return bytearray(self.g.read(self.mode + OFF_ROWS, self.count * ROW))
 
     def install(self, scale=rc.DEFAULT_SCALE, form=1, **kw):
-        self.g.write(rc.CAVE, rc.build_image(scale, form, **kw))
+        img = rc.build_image(scale, form, **kw)
+        self.g.write(rc.CAVE, img[:rc.CODE_OFF])
+        self.g.write(rc.CODE_ADDR, img[rc.CODE_OFF:])
 
     def sort_stub(self, gm, arg):
         # what vanilla fcn_03673ef9 does: sort the rows by points2 (signed high
@@ -324,7 +328,7 @@ class World(object):
         self.g.replace(rc.FCN_SORT, self.sort_stub)
         self.g.replace(rc.FCN_TODAY, self.today_stub)
         self.g.replace(rc.FCN_LEVELS, self.levels_stub)
-        return self.g.call(rc.CAVE + rc.CODE_OFF, args=(), ecx=0)
+        return self.g.call(rc.CODE_ADDR, args=(), ecx=0)
 
     def by_id(self, rows):
         out = {}

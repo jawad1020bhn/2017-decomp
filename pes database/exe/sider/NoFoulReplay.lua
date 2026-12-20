@@ -85,7 +85,7 @@ local ENABLED = true
 
 -- ======================= end of settings =========================
 
-local CAVE = 0x02598300            -- zero run after MLNews.lua's cave (ends 0x02598103)
+local CAVE = 0x03fc7da0            -- .trace RWX zero hole (0x03fc7d9c..0x03fc8000)
 
 -- push ebp; mov ebp,esp; mov ecx,[0x025aafe0]  (9 bytes, an instruction boundary)
 local SITE = 0x02c1fe65
@@ -96,8 +96,7 @@ local SITE_HEX = "5589e58b0de0af5a02"
 local CODE_HEX =
     "a1689e5a0285c0742d8b802401000085c0742383b80c15000005751a83b82015" ..
     "000001741180b83d150000007508b801000000c204005589e58b0de0af5a02e9" ..
-    "2a7b6800"
-
+    "8a80c5fe"
 local function hex(data)
     local out = {}
     for i = 1, #data do
