@@ -1,6 +1,7 @@
 -- MatchRatings.lua, version 4: realistic player ratings after every played match
 -- (Sider Lua module, all game modes - not only Master League).
--- Made for PES2017.exe sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f.
+-- Made for the PES2017.exe builds 1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
+-- and 1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344).
 --
 -- What it changes, in the running game only (no file is touched):
 --   After a played match the game's own rating float at match-player +0x1034 is

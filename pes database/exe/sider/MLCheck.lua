@@ -97,6 +97,13 @@ function m.init(ctx)
         log(string.format("fee: %-26s at %08x = %s   %s", item[3], item[1], got, verdict(same)))
     end
 
+    -- Which build is running: the low byte of the stock career-year constant
+    -- (MASTER_LEAGUE.md section 2.5). e8 = 1.04 (2024), e0 = 1.05 (2016).
+    -- Reported only; it is not one of the six checks above.
+    local year_byte = hex(memory.read(0x035f44b5, 1))
+    local build = ({ ["e8"] = "stock 2024 (exe 1.04)", ["e0"] = "stock 2016 (exe 1.05)" })[year_byte]
+    log("build: year byte " .. year_byte .. " -> " .. (build or "unknown stock year"))
+
     if good == total then
         log("RESULT: " .. good .. " of " .. total .. " as expected. The running game has the code "
             .. "the notes describe, at the same addresses.")

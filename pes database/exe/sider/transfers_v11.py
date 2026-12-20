@@ -54,7 +54,7 @@ FLAG_INCOMING_FIT = 0x04
 FLAG_OUTGROWN_DISC = 0x08
 DEFAULT_FLAGS = 0x0F
 
-# Game / existing MLTransfers addresses (PES2017.exe sha256 44b0caaa...)
+# Game / existing MLTransfers addresses (PES2017.exe 1.04 and 1.05; sha256 44b0caaa... and 910993c9...)
 MODE_OBJECT = 0x026503e0
 CURRENT_CLUB_AT = 0x0251f85c
 MONTH_TABLE = 0x0216bb60        # 12 x (month, first_day, last_day)

@@ -13,8 +13,8 @@
                                       OVR bands (growth_twin.py is the fuller
                                       check, on the edit file it can load)
 
-MLGrowth.lua (version 8) is a factor model for every Master League player (PES 2017,
-sha256 44b0caaa...).  It replaces the hand-set youth multipliers of version 6 with a
+MLGrowth.lua (version 8) is a factor model for every Master League player (PES 2017
+1.04 and 1.05, sha256 44b0caaa... and 910993c9...).  It replaces the hand-set youth multipliers of version 6 with a
 table-driven season, solved against career outcomes by growth_twin.py:
 
     points = BASE(age, archetype) x TRAJ(form) x PLAY(role) x HEAD(ceiling, talent)
@@ -119,7 +119,7 @@ import os
 import struct
 import sys
 
-# ---------------- addresses (PES2017.exe sha256 44b0caaa...) ----------------
+# ---------------- addresses (PES2017.exe 1.04 and 1.05; sha256 44b0caaa... and 910993c9...) ----------------
 GETTER, SETTER = 0x038278b0, 0x038281b0   # (ecx = player, selector, &out / value), ret 8
 PLAYER_OVR = 0x03838c18                   # cdecl(&id, &pos, arrow) -> overall in al
 TRACKED = 0x0313b4b5                      # ecx = growth table, (id lo, id hi) -> bool, ret 8

@@ -1,25 +1,30 @@
 -- MLYear.lua, version 1: the year in which a new career starts in PES 2017 (Sider Lua
--- module). Made for PES2017.exe sha256 44b0caaa..., whose new careers start in 2024.
+-- module). Made for the two known PES2017.exe builds: 1.04 (sha256 44b0caaa..., new
+-- careers start in 2024) and 1.05 (sha256 910993c9..., in 2016). What holds at the eight
+-- places below is checked byte by byte, not the file's hash.
 --
 -- What it changes, in the running game only (no file is touched): the eight numbers in
 -- the game's set-up of a new career that hold the year. With START_YEAR = 2026 a new
--- Master League starts on 1 July 2026 (season 2026/27), and every contract starts and
--- ends two years later than without the module.
+-- Master League starts on the first day of the season of 2026 (season 2026/27), and
+-- every contract starts and ends two years later than without the module. Only the two
+-- bytes of the year are written; the month and day after them stay as the build holds
+-- them (1 July in 1.04, 1 August 2016 in 1.05 at the July first day).
 --
 -- It works for a NEW career only. The year and every date of a career are in its save,
--- so a career that was started in 2024 stays in 2024. Become a Legend and League mode
--- use the same set-up and start in the same year.
+-- so a career that was started in the game's own year stays in it. Become a Legend and
+-- League mode use the same set-up and start in the same year.
 --
 -- What it does not change: the players. Their ages are the ages of the edit file, in
 -- any year. And the places where the game still asks "is this 2016?" (its own first
 -- season): they do not answer yes in 2024 and do not in 2026 (sider/README.md).
 --
--- It first checks that the game holds the expected code at all eight places. If one
--- differs it writes nothing and says so in sider.log.
+-- It first checks that the game holds one of the known instructions at all eight
+-- places. If one differs it writes nothing and says so in sider.log.
 --
 -- Install: copy this file into the "modules" folder next to sider.exe and add
 --     lua.module = "MLYear.lua"
--- to sider.ini, above or below the other lines. Remove the line to start in 2024 again.
+-- to sider.ini, above or below the other lines. Remove the line to start in the game's
+-- own year again.
 -- It needs neither MLMoney.lua nor MLTransfers.lua, and they do not need it.
 --
 -- Uses only: log, memory.read, memory.write, string, table, math, ipairs, tonumber, type.
@@ -33,8 +38,9 @@ local START_YEAR = 2026
 
 -- ========================= end of settings =========================
 
--- the year the game holds at the places below
-local GAME_YEAR = 2024
+-- The years the game itself starts a career in: 2024 in the 1.04 exe, 2016 in 1.05. A
+-- build that holds another year is left alone and named in sider.log.
+local STOCK_YEARS = { 2024, 2016 }
 
 -- The year in the set-up of a new career (MASTER_LEAGUE.md, section 2.5): address of the
 -- instruction, its bytes before the year, years added to the start year, its bytes after
@@ -62,10 +68,24 @@ local function unhex(h)
     return table.concat(t)
 end
 
--- the instruction of a place with the given start year, as hex text
-local function instruction(place, year)
+-- the instruction of a place with the given start year, as hex text; `trail` replaces the
+-- bytes after the year, so a write can keep the build's own month and day
+local function instruction(place, year, trail)
     local y = year + place[3]
-    return place[2] .. string.format("%02x%02x", y % 256, math.floor(y / 256)) .. place[4]
+    return place[2] .. string.format("%02x%02x", y % 256, math.floor(y / 256)) .. (trail or place[4])
+end
+
+-- every instruction the game itself may hold at place i: the stock years; at the July
+-- first day the 1.05 exe also holds 1 August (0801) where 1.04 holds 1 July (0701)
+local function expected(i)
+    local place = PLACES[i]
+    local trails = { place[4] }
+    if i == 3 then trails[2] = "0801" end
+    local set = {}
+    for _, y in ipairs(STOCK_YEARS) do
+        for _, t in ipairs(trails) do set[instruction(place, y, t)] = true end
+    end
+    return set
 end
 
 function m.init(ctx)
@@ -77,12 +97,13 @@ function m.init(ctx)
         return
     end
 
-    local good = true
-    for _, place in ipairs(PLACES) do
-        local expected = instruction(place, GAME_YEAR)
-        local got = memory.read(place[1], #expected / 2)
-        local same = (got ~= nil and hex(got) == expected)
-        if not same then good = false end
+    local orig, good = {}, true
+    for i, place in ipairs(PLACES) do
+        local n = #place[2] / 2 + 2 + #place[4] / 2
+        local got = memory.read(place[1], n)
+        local set = expected(i)
+        local same = got ~= nil and set[hex(got)] ~= nil
+        if same then orig[i] = got else good = false end
         log(string.format("check: %-35s at %08x  %s", place[5], place[1],
             same and "as expected" or ("DIFFERENT: " .. (got and hex(got) or "not readable"))))
     end
@@ -91,20 +112,26 @@ function m.init(ctx)
             .. "send this log.")
         return
     end
-    if START_YEAR == GAME_YEAR then
-        log("RESULT: nothing written. The game starts a new career in " .. GAME_YEAR .. " by itself.")
+
+    -- the year this build starts careers in (the first place adds nothing to it)
+    local first = PLACES[1]
+    local guard = #first[2] / 2
+    local stock = string.byte(orig[1], guard + 1) + 256 * string.byte(orig[1], guard + 2)
+    if START_YEAR == stock then
+        log("RESULT: nothing written. The game starts a new career in " .. stock .. " by itself.")
         return
     end
 
     for i, place in ipairs(PLACES) do
-        local new = unhex(instruction(place, START_YEAR))
+        local g = #place[2] / 2
+        local trail = hex(string.sub(orig[i], g + 3))     -- this build's own month and day
+        local new = unhex(instruction(place, START_YEAR, trail))
         memory.write(place[1], new)
         if memory.read(place[1], #new) ~= new then
             local restored = true
             for j = i, 1, -1 do
-                local old = unhex(instruction(PLACES[j], GAME_YEAR))
-                memory.write(PLACES[j][1], old)
-                if memory.read(PLACES[j][1], #old) ~= old then restored = false end
+                memory.write(PLACES[j][1], orig[j])
+                if memory.read(PLACES[j][1], #orig[j]) ~= orig[j] then restored = false end
             end
             log("RESULT: a change did not go in. " .. (restored and "Changes restored. " or "Change restore failed. ")
                 .. "Quit the game, remove the module, send this log.")

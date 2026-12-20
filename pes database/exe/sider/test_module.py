@@ -20,9 +20,10 @@ import clubai                                   # noqa: E402
 from layout import load, off, SECTIONS          # noqa: E402
 
 MODULE = os.path.join(HERE, 'MLCheck.lua')
-# what the module may read: the two level functions with their jump tables, and the fee numbers
+# what the module may read: the two level functions with their jump tables, the fee
+# numbers, and the stock career-year byte it names in the build line
 ALLOWED = ((0x0365d08d, 112 + 40), (0x0365d12d, 112 + 40), (0x038ab8db, 3), (0x038ab8e6, 6),
-           (0x0216ba48, 8), (0x01f0f2b8, 8))
+           (0x0216ba48, 8), (0x01f0f2b8, 8), (0x035f44b5, 1))
 
 
 def run(image):

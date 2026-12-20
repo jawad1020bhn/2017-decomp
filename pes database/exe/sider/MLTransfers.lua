@@ -1,6 +1,7 @@
 -- MLTransfers.lua, version 11: the transfers between the computer clubs in the PES 2017
--- Master League (Sider Lua module). Made for PES2017.exe sha256 44b0caaa... and for
--- MLMoney.lua version 7, whose player values it uses.
+-- Master League (Sider Lua module). Made for the PES2017.exe builds 1.04 (sha256
+-- 44b0caaa...) and 1.05 (sha256 910993c9...) and for MLMoney.lua version 7, whose
+-- player values it uses.
 --
 -- Version 11 upgrades (real x86-32 runtime inside MOOD_CAVE 0x03fc8900..0x03fc92ff):
 --   * Market presets (PRESET): "nextgen" (default), "realistic", "dynamic_market",

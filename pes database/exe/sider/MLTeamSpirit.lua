@@ -1,5 +1,6 @@
 -- MLTeamSpirit.lua, version 6: Team Spirit follows your club's form
--- (Sider Lua module). Made for PES2017.exe sha256 44b0caaa...
+-- (Sider Lua module). Made for the PES2017.exe builds 1.04 (sha256 44b0caaa...) and
+-- 1.05 (sha256 910993c9...); the checks below hold for both.
 --
 -- What the game does (MASTER_LEAGUE.md, section 12): in a played match every player of
 -- YOUR club has a Team Spirit value of 1 to 99, and 22 of his abilities are multiplied by

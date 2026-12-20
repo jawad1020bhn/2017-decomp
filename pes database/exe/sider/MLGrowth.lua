@@ -1,5 +1,6 @@
 -- MLGrowth.lua, version 9: next-gen realistic growth & aging for every Master League player
--- (Sider Lua module).  Made for PES2017.exe sha256 44b0caaa...
+-- (Sider Lua module).  Made for the PES2017.exe builds 1.04 (sha256 44b0caaa...) and
+-- 1.05 (sha256 910993c9...); the checks below hold for both.
 --
 -- What version 9 upgrades over version 8 (no save file data is modified):
 --   1. Progressive multi-family AI decline: fixes v8's single-year `==` bug so veterans

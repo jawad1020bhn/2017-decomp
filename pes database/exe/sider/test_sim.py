@@ -1816,7 +1816,7 @@ def main(exe):
         g2 = Game(exe)
         l_all, _, _ = run(g2, tm.SPLIT.join(order))
         res_lines = [l for l in l_all if l.startswith("RESULT")]
-        assert len(res_lines) == 4 and all(l.startswith("RESULT: installed.") for l in res_lines), res_lines
+        assert len(res_lines) == 4 and all(l.startswith("RESULT: installed") for l in res_lines), res_lines
     print("ok 20: installs cleanly alongside MLMoney.lua, MLTransfers.lua, and MLYear.lua in any order")
 
     calibration(exe)
