@@ -79,10 +79,11 @@ except ImportError:                      # keystone 0.9.1
     from keystone import KS_OPT_SYNTAX_INTEL as _SYNTAX_INTEL
 
 # ---------------------------------------------------------------- config ---
-# The cave sits in the tail of .code at 0x02597400, well before NoFoulReplay
-# at 0x02598300 (3,840 bytes available; MLNews v4 lives at 0x02598a00+).
-CAVE = 0x02597400             # where the module puts the cave (.code tail)
-CAVE_END = 0x02598300         # end before NoFoulReplay's cave (exclusive)
+# The cave sits in the tail of .code at 0x02603000 (moved past
+# 0x02597400..0x02599fff where some exe builds hold non-zero data/code;
+# MLNews v4 lives at 0x02600000, MatchRatings v4 at 0x02602000).
+CAVE = 0x02603000             # where the module puts the cave (.code tail)
+CAVE_END = 0x02604000         # 4 KB slot (exclusive)
 OFF_SCALE = 0x00              # u32: 0 -> no movement (vanilla)
 OFF_FORM = 0x04               # u32: non-zero -> age the fixtures
 OFF_TODAY = 0x08              # u32: packed date the cave fills (FORM only)
