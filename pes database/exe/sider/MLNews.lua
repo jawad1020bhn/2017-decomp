@@ -130,10 +130,10 @@ local THRESHOLD = 3
 --   "ultra"    -> maximum headlines & transfer frenzy across all boards
 --   "balanced" -> lighter v3-style daily volume
 --   "custom"   -> use the exact numbers listed below
-local PRESET = "custom"
+local PRESET = "nextgen"
 
 -- Matchday digest (Competition board 0x16/0x17/0x18)
-local DIGEST_MAX = 0        -- max digest cards per morning (0..60)
+local DIGEST_MAX = 24       -- max digest cards per morning (0..60)
 local DIGEST_DAYS = 3       -- rolling lookback window in days (1..7)
 
 -- Safety headroom & player quality filter
@@ -154,14 +154,14 @@ local MAX_BREAK = 2         -- Growth + Staff Report: daily breakout watch (0x31
 local MAX_STARS = 15        -- Growth board: world rising star candidates (0x37, 0..40; reader picks top OVR)
 
 -- Per-story toggles (all 15 true by default):
-local WORLD_HEADLINE = false  -- After-match: pick biggest match (derby > rivalry > final > SF > QF > R16 > league)
-local DECISIVE_FIX = false    -- Competition board: decisive fixture watch (0x19)
+local WORLD_HEADLINE = true   -- After-match: pick biggest match (derby > rivalry > final > SF > QF > R16 > league)
+local DECISIVE_FIX = true     -- Competition board: decisive fixture watch (0x19)
 local LEADER_CARD = true      -- General board: league leader / title race (0x45)
 local SIGNINGS = true         -- Transfer board: AI completed signings (0x2c)
 local STAFF_DAILY = true      -- ML Staff Report: daily card (0x27)
 local DEADLINE_DAY = true     -- Competition board: deadline day card (0x36, 31 Jan / 31 Aug)
-local RUMOR_QUEUE = false     -- Clear stuck rumor-queue bit 0 + run fcn_036250cf
-local RANKING_CARD = false    -- General board: ranking movement & standing cards (0x44)
+local RUMOR_QUEUE = true      -- Clear stuck rumor-queue bit 0 + run fcn_036250cf
+local RANKING_CARD = true     -- General board: ranking movement & standing cards (0x44)
 local TRANSFER_BIDS = true    -- Transfer board: active transfer bids / club interest (0x2b)
 local MARKET_BUZZ = true      -- Transfer board: transfer target buzz (0x2e)
 local DEPARTURE_WATCH = true  -- Transfer board: contract / departure watch (0x2f)

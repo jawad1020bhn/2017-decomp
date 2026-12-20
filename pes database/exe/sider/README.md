@@ -2481,34 +2481,35 @@ Read from the DLL's code and strings, not run:
   `0x03fc8900`-`0x03fc92ff` (0xa00 bytes: deal-mood data/routine and, when
   `PERSONA` is on, transfer-fit data at `0x03fc890c` and its routine at `0x03fc8a00`).
   The mood routine remains at `0x03fc8910`; `MLMoney.lua` uses `0x03fc9300`–`0x03fc943f`
-  for budget keys. `MatchRatings.lua` v4 moved out of `.trace` (`0x03fc9460`–`0x03fc977f`
-  is free again) to `0x02598400`–`0x02598942` (1,347 bytes: `0xc0` data + 1,155 code)
-  in the `.code` zero tail after `NoFoulReplay.lua` (`0x02598300`); it rewrites the
+  for budget keys. `MatchRatings.lua` v4 moved out of `0x0259xxxx` (non-empty/unsafe
+  on some exe builds) to `0x02602000`–`0x02602542` (1,347 bytes: `0xc0` data + 1,155 code)
+  in the `.code` zero tail; it rewrites the
   `call fcn_03064aa1` at `0x03056f33` and `0x03057015` (the 8-byte patterns start at
   `0x03056f30` and `0x03057012`).
   `SeasonAwards.lua` (v2) takes `0x03fc9780`–`0x03fc9ce3` (1,379 bytes: 144 B config/scratch + 1,235 B cave code, 189 B free before `0x03fc9da0`)
   in the same run, 12 bytes after MatchRatings' cave and ending before `0x03fc9da0`; it
   rewrites the five bytes at `0x03669c92`, the `55 89 E5 83 EC` prologue of the award
   stager `fcn_03669c92` (the `1C` at `0x03669c97` stays, the cave replays it).
-  `MLRanking.lua` (v2) takes `0x02597400`–`0x02597777` (887 bytes: the 60-byte
+  `MLRanking.lua` (v2) takes `0x02603000`–`0x02603376` (887 bytes: the 60-byte
   config -- `SCALE`, `FORM`, packed today dword, `FULL_YEARS`, signed `WIN_PTS`,
   `DRAW_PTS`, `LOSS_PTS`, `GD_MULT`, `GD_CAP`, `AWAY_BONUS`, `KO_R16`, `KO_QF`,
-  `KO_SF`, `KO_FINAL`, `MAX_DELTA` -- plus 827 bytes of cave code, 2,953 B free
-  before `NoFoulReplay` at `0x02598300`) in the tail of `.code`, 4.1 MB of zeros
+  `KO_SF`, `KO_FINAL`, `MAX_DELTA` -- plus 827 bytes of cave code, moved past
+  `0x02597400..0x02599fff` in the tail of `.code`, 4.1 MB of zeros
   from `0x025973d8` that no other module uses (`.trace` and `.xcode` are fully
   claimed); it rewrites the five bytes at `0x03675fb3`, the `e8 rel32` call from
   `fcn_03675b95` to the ranking sorter `fcn_03673ef9`, into a call to the cave
   (the cave credits the fixtures, runs that same sorter, then re-bands the levels
   with `fcn_036720d7`, so vanilla sorts and levels either way).
-  `MLNews.lua` (v4) takes `0x02598a00`–`0x02599a71` (4209 bytes: the 64-byte
+  `MLNews.lua` (v4) takes `0x02600000`–`0x026010a4` (4261 bytes: the 64-byte
   config -- `ENABLE`, `THRESHOLD`, `DIGEST_MAX` (default 24, max 60), `FLAGS`
   (15 feature bits, default `0x7fff`), daily caps `MAX_BIDS` (8, max 30),
   `MAX_BUZZ` (6, max 30), `MAX_WATCH` (6, max 30), `MAX_STARS` (15, max 40),
   `MAX_SIGNINGS` (15, max 40), `MAX_SURGE` (2, max 10), `MAX_BREAK` (2, max 10),
   `DIGEST_DAYS` (3, 1..7), `RESERVE_SLOTS` (24, 0..100), `STAR_MIN_OVR` (0,
-  0..99), `BOOST_WINDOW` (2), `BOOST_DEADLINE` (3) -- plus 4145 bytes of cave
-  code in two blocks, in the `.code` zero run after `NoFoulReplay` at
-  `0x02598300` and `MatchRatings` v4 at `0x02598400`–`0x02598942`). v4 adds a
+  0..99), `BOOST_WINDOW` (2), `BOOST_DEADLINE` (3) -- plus 4197 bytes of cave
+  code in two blocks, moved past `0x02597400..0x02599fff` in the `.code` zero run,
+  with `MatchRatings` v4 at `0x02602000`–`0x02602542` and `MLRanking` v2 at
+  `0x02603000`–`0x02603376`). v4 adds a
   multi-day rolling digest lookback (outer stage priority across `DIGEST_DAYS`),
   a live free-slot reserve guard (`RESERVE_SLOTS`) so native game story events
   never starve, transfer-window intensity boosting (Jan/Jul/Aug and 31 Jan/Aug
