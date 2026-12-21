@@ -1,4 +1,4 @@
-"""Master League contracts overhaul cave generator for PES 2017 (MLContracts.lua).
+"""Master League contracts overhaul cave generator v2 for PES 2017 (MLContracts.lua).
 
 Hooks all direct call sites of three contract routines (verified zero indirect
 references across the entire exe, byte-identical in 1.04 and 1.05 "v5"):
@@ -17,8 +17,18 @@ references across the entire exe, byte-identical in 1.04 and 1.05 "v5"):
       (default +10%), applies a veteran discount (age >= vet_age), and applies
       a loyalty discount (val >= loyalty_val), using exact 64-bit integer math.
 
-Memory cave: 0x02606000 in the .code zero tail (right after MLYouth.lua at
-0x02605000..0x02605499; leaves 0x02604000 free for relocating NoFoulReplay.lua).
+New in v2 (packed into the existing reserved dword at CAVE+0x3c; CFG_SIZE stays 0x40):
+  * GK veteran curve (V2_GK, gk_vet_bonus default 3):
+      Registered goalkeepers ((rec+0x04 >> 28) & 0xf == 0) use eff_age =
+      max(0, age - gk_vet_bonus) for veteran contract caps and vet wage discount.
+  * Club-ranking negotiation pull (V2_RANK, rank_pull_pct default 8, top default 30):
+      Checks player's club [rec+0xa8] in mode+0xcc84cc via fcn_031b1c34 (verifying
+      rec_id == club_id so unranked clubs never inherit #1). At top clubs:
+        - deal_years adds +1 year (up to 4, clamped to max_yr) for age <= prime_age.
+        - renew_wage applies an exact 64-bit -rank_pull_pct% wage discount.
+
+Cave: stays at 0x029ffa00..0x029ffdbc (.idata page-tail padding, 892 B code budget
+before MLNews 2b at 0x029ffdbc) by factoring get_ml_rec and v2_meta helpers.
 """
 import struct
 import sys
@@ -26,6 +36,7 @@ import sys
 CAVE = 0x029FFA00             # .idata page-tail padding (past vsz 0x029ffa00)
 CFG_SIZE = 0x40
 CODE_OFF = 0x40
+CODE_MAX = 0x029FFDBC - (CAVE + CODE_OFF)   # 892 B before MLNews 2b
 
 FCN_MODE_OBJ   = 0x0381c0e5   # () -> obj; [obj+0x30] = mode_data
 FCN_MODE_SEL   = 0x03808865   # () -> selector
@@ -34,6 +45,7 @@ FCN_PLAYER_REC = 0x03822835   # __thiscall(ecx=mode, id_lo, id_hi) ret 8
 FCN_MAX_YEARS  = 0x03887f5d   # __cdecl(&player) -> max contract years
 FCN_IN_DEAL    = 0x03662383   # __thiscall(ecx=mode+0xccb80c, &player) ret 4
 FCN_GET_DEAL   = 0x03120721   # __thiscall(ecx=mode+0xccb80c, &player) ret 4
+FCN_RANK_REC   = 0x031b1c34   # __thiscall(ecx=mode+0xcc84cc, &club_id) ret 4
 
 FCN_DEAL_YEARS = 0x0388a1be   # __cdecl(&player, club, &flag)
 FCN_RENEW_CAND = 0x036623d3   # __stdcall(&player) ret 4
@@ -66,14 +78,19 @@ WAGE_SITES = (
     (0x03664bf4, "ffe8318224008b4f2c8b"),
 )
 
-OFF_MODE_DATA = 0x30
-OFF_DEALS     = 0xccb80c
-MODE_ML       = 0x0c
+OFF_MODE_DATA  = 0x30
+OFF_DEALS      = 0xccb80c
+OFF_RANK_TABLE = 0xcc84cc
+MODE_ML        = 0x0c
 
 FLAG_YEARS = 1 << 0
 FLAG_CAND  = 1 << 1
 FLAG_WAGE  = 1 << 2
 ALL_FLAGS  = FLAG_YEARS | FLAG_CAND | FLAG_WAGE
+
+V2_GK   = 1 << 0
+V2_RANK = 1 << 1
+ALL_V2  = V2_GK | V2_RANK
 
 DEFAULT_CFG = dict(
     enable=1,
@@ -91,7 +108,10 @@ DEFAULT_CFG = dict(
     vet_disc_pct=5,
     loyalty_val=70,
     loyalty_disc_pct=5,
-    reserved=0,
+    gk_vet_bonus=3,
+    rank_pull_pct=8,
+    rank_pull_top=30,
+    v2_flags=ALL_V2,
 )
 
 CFG_FIELDS = (
@@ -110,7 +130,10 @@ CFG_FIELDS = (
     ("vet_disc_pct",     "I"),
     ("loyalty_val",      "I"),
     ("loyalty_disc_pct", "I"),
-    ("reserved",         "I"),
+    ("gk_vet_bonus",     "B"),
+    ("rank_pull_pct",    "B"),
+    ("rank_pull_top",    "B"),
+    ("v2_flags",         "B"),
 )
 
 
@@ -126,31 +149,53 @@ def clamp(v, lo, hi):
     return lo if v < lo else (hi if v > hi else v)
 
 
-def deal_years_model(vanilla_yr, age, val, max_yr, mode_kind, cfg=None):
+def _eff_vet_age(age, is_gk, c):
+    if (c["v2_flags"] & V2_GK) and is_gk:
+        return max(0, age - clamp(c["gk_vet_bonus"], 0, 10))
+    return age
+
+
+def _is_top_club(club_place, c):
+    return bool(
+        (c["v2_flags"] & V2_RANK)
+        and c["rank_pull_top"] > 0
+        and club_place is not None
+        and 1 <= club_place <= c["rank_pull_top"]
+    )
+
+
+def deal_years_model(vanilla_yr, age, val, max_yr, mode_kind, cfg=None, is_gk=False, club_place=None):
     c = dict(DEFAULT_CFG)
     if cfg:
         c.update(cfg)
     if not c["enable"] or not (c["flags"] & FLAG_YEARS) or mode_kind != MODE_ML:
         return vanilla_yr
     y = vanilla_yr
+    top = _is_top_club(club_place, c)
     if age <= c["youth_age"]:
         if y < c["youth_min_yr"]:
             y = c["youth_min_yr"]
         if val >= c["star_val"] and y < 4:
             y = 4
+        if top and y < 4:
+            y += 1
     elif age <= c["prime_age"]:
         if y < c["prime_min_yr"]:
             y = c["prime_min_yr"]
         if val >= c["star_val"] and y < 4:
             y = 4
-    elif age < c["vet_age"]:
-        if y > 3:
-            y = 3
-    elif age <= 32:
-        if y > c["vet_max_yr"]:
-            y = c["vet_max_yr"]
+        if top and y < 4:
+            y += 1
     else:
-        y = 1
+        va = _eff_vet_age(age, is_gk, c)
+        if va < c["vet_age"]:
+            if y > 3:
+                y = 3
+        elif va <= 32:
+            if y > c["vet_max_yr"]:
+                y = c["vet_max_yr"]
+        else:
+            y = 1
     cap = max(1, max_yr)
     return clamp(y, 1, cap)
 
@@ -172,7 +217,7 @@ def renew_cand_model(vanilla_ok, rec_b4, deal_state, age, mode_kind, cfg=None):
     return 1 if val >= thr else 0
 
 
-def wage_ask_model(vanilla_ask, age, val, mode_kind, cfg=None):
+def wage_ask_model(vanilla_ask, age, val, mode_kind, cfg=None, is_gk=False, club_place=None):
     c = dict(DEFAULT_CFG)
     if cfg:
         c.update(cfg)
@@ -187,14 +232,22 @@ def wage_ask_model(vanilla_ask, age, val, mode_kind, cfg=None):
         if des_num < van_num:
             w = (w * des_num) // van_num
     vet_disc = clamp(c["vet_disc_pct"], 0, 50)
-    if age >= c["vet_age"] and vet_disc > 0:
+    va = _eff_vet_age(age, is_gk, c)
+    if va >= c["vet_age"] and vet_disc > 0:
         w = (w * (100 - vet_disc)) // 100
     loy_disc = clamp(c["loyalty_disc_pct"], 0, 50)
     if val >= c["loyalty_val"] and loy_disc > 0:
         w = (w * (100 - loy_disc)) // 100
+    if _is_top_club(club_place, c) and c["rank_pull_pct"] > 0:
+        rp = clamp(c["rank_pull_pct"], 0, 50)
+        w = (w * (100 - rp)) // 100
     return max(1, w)
 
 
+# Shared helper layout:
+#   get_ml_rec (ebx=&player) -> eax=player_rec (0 on fail), edx=mode_data
+#   is_top_club (edi=player_rec, edx=mode_data) -> al=1 if 1<=place<=rank_pull_top else 0
+#   eff_vet_age (eax=age, edi=player_rec) -> eax=age adjusted for GK bonus
 ASM = f"""
 years_entry:
     push    dword ptr [esp + 12]
@@ -206,74 +259,59 @@ years_entry:
     push    ebx
     push    esi
     push    edi
-    mov     esi, eax                ; esi = vanilla_yr
-    mov     ebx, [esp + 16]         ; &player (3 pushes + ret = 16)
+    push    ebp
+    mov     ebp, {CAVE:#x}
+    mov     esi, eax
+    mov     ebx, [esp + 20]
 
-    cmp     dword ptr [{CAVE + 0x00:#x}], 0
+    cmp     dword ptr [ebp], 0
     je      y_ret
-    test    dword ptr [{CAVE + 0x04:#x}], {FLAG_YEARS}
+    test    dword ptr [ebp + 4], {FLAG_YEARS}
     jz      y_ret
-    test    ebx, ebx
-    je      y_ret
-
-    call    {FCN_MODE_SEL:#x}
-    mov     ecx, eax
-    call    {FCN_MODE_KIND:#x}
-    cmp     eax, {MODE_ML}
-    jne     y_ret
-
-    call    {FCN_MODE_OBJ:#x}
+    call    get_ml_rec
     test    eax, eax
     je      y_ret
-    mov     ecx, [eax + {OFF_MODE_DATA:#x}]
-    test    ecx, ecx
-    je      y_ret
-
-    push    dword ptr [ebx + 4]
-    push    dword ptr [ebx]
-    call    {FCN_PLAYER_REC:#x}
-    test    eax, eax
-    je      y_ret
-    mov     edi, eax                ; edi = player_rec
+    mov     edi, eax
 
     mov     eax, [edi + 0x1c]
     shr     eax, 7
-    and     eax, 0x3f               ; eax = age
-    mov     edx, [edi + 0xb4]
-    shr     edx, 23
-    and     edx, 0x7f               ; edx = val
+    and     eax, 0x3f
+    mov     ecx, [edi + 0xb4]
+    shr     ecx, 23
+    and     ecx, 0x7f
 
-    cmp     eax, dword ptr [{CAVE + 0x08:#x}]   ; youth_age
+    cmp     eax, dword ptr [ebp + 8]
     ja      y_chk_prime
-    mov     ecx, dword ptr [{CAVE + 0x0c:#x}]   ; youth_min_yr
-    cmp     esi, ecx
-    jge     y_yth_star
-    mov     esi, ecx
-y_yth_star:
-    cmp     edx, dword ptr [{CAVE + 0x18:#x}]   ; star_val
-    jb      y_clamp_max
-    cmp     esi, 4
-    jge     y_clamp_max
-    mov     esi, 4
-    jmp     y_clamp_max
+    mov     eax, dword ptr [ebp + 0x0c]
+    jmp     y_min_star
 
 y_chk_prime:
-    cmp     eax, dword ptr [{CAVE + 0x10:#x}]   ; prime_age
+    cmp     eax, dword ptr [ebp + 0x10]
     ja      y_chk_vet
-    mov     ecx, dword ptr [{CAVE + 0x14:#x}]   ; prime_min_yr
-    cmp     esi, ecx
-    jge     y_prm_star
-    mov     esi, ecx
-y_prm_star:
-    cmp     edx, dword ptr [{CAVE + 0x18:#x}]   ; star_val
-    jb      y_clamp_max
+    mov     eax, dword ptr [ebp + 0x14]
+
+y_min_star:
+    cmp     esi, eax
+    jge     y_star
+    mov     esi, eax
+y_star:
+    cmp     ecx, dword ptr [ebp + 0x18]
+    jb      y_top_chk
+    cmp     esi, 4
+    jge     y_top_chk
+    mov     esi, 4
+y_top_chk:
+    call    is_top_club
+    test    al, al
+    jz      y_clamp_max
     cmp     esi, 4
     jge     y_clamp_max
-    mov     esi, 4
+    inc     esi
     jmp     y_clamp_max
 
 y_chk_vet:
-    cmp     eax, dword ptr [{CAVE + 0x1c:#x}]   ; vet_age
+    call    eff_vet_age
+    cmp     eax, dword ptr [ebp + 0x1c]
     jae     y_is_vet
     cmp     esi, 3
     jle     y_clamp_max
@@ -283,7 +321,7 @@ y_chk_vet:
 y_is_vet:
     cmp     eax, 32
     ja      y_is_33
-    mov     ecx, dword ptr [{CAVE + 0x20:#x}]   ; vet_max_yr
+    mov     ecx, dword ptr [ebp + 0x20]
     cmp     esi, ecx
     jle     y_clamp_max
     mov     esi, ecx
@@ -310,6 +348,7 @@ y_min_ok:
 
 y_ret:
     mov     eax, esi
+    pop     ebp
     pop     edi
     pop     esi
     pop     ebx
@@ -319,42 +358,25 @@ cand_entry:
     push    ebx
     push    esi
     push    edi
-    mov     ebx, [esp + 16]         ; &player (3 pushes + ret = 16)
+    push    ebp
+    mov     ebp, {CAVE:#x}
+    mov     ebx, [esp + 20]
     push    ebx
-    call    {FCN_RENEW_CAND:#x}     ; stdcall ret 4
+    call    {FCN_RENEW_CAND:#x}
     test    al, al
     jnz     c_yes
 
-    cmp     dword ptr [{CAVE + 0x00:#x}], 0
+    cmp     dword ptr [ebp], 0
     je      c_no
-    test    dword ptr [{CAVE + 0x04:#x}], {FLAG_CAND}
+    test    dword ptr [ebp + 4], {FLAG_CAND}
     jz      c_no
-    test    ebx, ebx
-    je      c_no
-
-    call    {FCN_MODE_SEL:#x}
-    mov     ecx, eax
-    call    {FCN_MODE_KIND:#x}
-    cmp     eax, {MODE_ML}
-    jne     c_no
-
-    call    {FCN_MODE_OBJ:#x}
+    call    get_ml_rec
     test    eax, eax
     je      c_no
-    mov     esi, [eax + {OFF_MODE_DATA:#x}]
-    test    esi, esi
-    je      c_no
+    mov     edi, eax
+    mov     esi, edx
 
-    push    dword ptr [ebx + 4]
-    push    dword ptr [ebx]
-    mov     ecx, esi
-    call    {FCN_PLAYER_REC:#x}
-    test    eax, eax
-    je      c_no
-    mov     edi, eax                ; edi = player_rec
-
-    mov     eax, [edi + 0xb4]
-    test    eax, 0x80000000         ; retiring at season end?
+    test    dword ptr [edi + 0xb4], 0x80000000
     jnz     c_no
 
     push    ebx
@@ -378,27 +400,25 @@ cand_entry:
 c_check_val:
     mov     eax, [edi + 0x1c]
     shr     eax, 7
-    and     eax, 0x3f               ; age
+    and     eax, 0x3f
     mov     edx, [edi + 0xb4]
     shr     edx, 23
-    and     edx, 0x7f               ; val
-    mov     ecx, dword ptr [{CAVE + 0x24:#x}]   ; renew_min_val
-    cmp     eax, dword ptr [{CAVE + 0x08:#x}]   ; youth_age
+    and     edx, 0x7f
+    mov     ecx, dword ptr [ebp + 0x24]
+    cmp     eax, dword ptr [ebp + 8]
     ja      c_cmp
-    mov     ecx, dword ptr [{CAVE + 0x28:#x}]   ; renew_youth_val
+    mov     ecx, dword ptr [ebp + 0x28]
 c_cmp:
     cmp     edx, ecx
     jae     c_yes
 
 c_no:
     xor     eax, eax
-    pop     edi
-    pop     esi
-    pop     ebx
-    ret     4
-
+    jmp     c_out
 c_yes:
     mov     eax, 1
+c_out:
+    pop     ebp
     pop     edi
     pop     esi
     pop     ebx
@@ -412,47 +432,33 @@ wage_entry:
     push    ebx
     push    esi
     push    edi
-    mov     esi, eax                ; esi = vanilla_ask
-    mov     ebx, [esp + 16]         ; &player
+    push    ebp
+    mov     ebp, {CAVE:#x}
+    mov     esi, eax
+    mov     ebx, [esp + 20]
 
     test    esi, esi
     je      w_ret
-    cmp     dword ptr [{CAVE + 0x00:#x}], 0
+    cmp     dword ptr [ebp], 0
     je      w_ret
-    test    dword ptr [{CAVE + 0x04:#x}], {FLAG_WAGE}
+    test    dword ptr [ebp + 4], {FLAG_WAGE}
     jz      w_ret
-    test    ebx, ebx
-    je      w_ret
-
-    call    {FCN_MODE_SEL:#x}
-    mov     ecx, eax
-    call    {FCN_MODE_KIND:#x}
-    cmp     eax, {MODE_ML}
-    jne     w_ret
-
-    call    {FCN_MODE_OBJ:#x}
-    test    eax, eax
-    je      w_ret
-    mov     ecx, [eax + {OFF_MODE_DATA:#x}]
-    test    ecx, ecx
-    je      w_ret
-
-    push    dword ptr [ebx + 4]
-    push    dword ptr [ebx]
-    call    {FCN_PLAYER_REC:#x}
+    call    get_ml_rec
     test    eax, eax
     je      w_ret
     mov     edi, eax
+    push    edx
 
     mov     ebx, [edi + 0xb4]
     shr     ebx, 23
-    and     ebx, 0x7f               ; ebx = val
-    mov     edi, [edi + 0x1c]
-    shr     edi, 7
-    and     edi, 0x3f               ; edi = age
+    and     ebx, 0x7f
+    mov     eax, [edi + 0x1c]
+    shr     eax, 7
+    and     eax, 0x3f
+    call    eff_vet_age
+    push    eax
 
-    ; Cap low-value demand spike: w = w * (200 + min(60-val, 2*cap_pct)) / (200 + 60-val)
-    mov     ecx, dword ptr [{CAVE + 0x2c:#x}]   ; wage_cap_pct
+    mov     ecx, dword ptr [ebp + 0x2c]
     cmp     ecx, 30
     jbe     w_cap_ok
     mov     ecx, 30
@@ -462,54 +468,49 @@ w_cap_ok:
     cmp     ecx, 30
     jae     w_vet
     mov     eax, 60
-    sub     eax, ebx                ; diff = 60 - val
-    lea     edx, [ecx*2]            ; 2 * cap_pct
+    sub     eax, ebx
+    lea     edx, [ecx*2]
     cmp     edx, eax
     jae     w_vet
-    add     edx, 200                ; des_num
-    lea     ecx, [eax + 200]        ; van_num
+    add     edx, 200
+    lea     ecx, [eax + 200]
     mov     eax, esi
-    push    edx
-    mul     edx                     ; edx:eax = w * des_num (64-bit safe)
-    add     esp, 4
-    div     ecx                     ; eax = quotient
+    mul     edx
+    div     ecx
     mov     esi, eax
 
 w_vet:
-    mov     ecx, dword ptr [{CAVE + 0x30:#x}]   ; vet_disc_pct
+    pop     eax
+    mov     ecx, dword ptr [ebp + 0x30]
     cmp     ecx, 50
     jbe     w_vd_ok
     mov     ecx, 50
 w_vd_ok:
-    cmp     edi, dword ptr [{CAVE + 0x1c:#x}]   ; vet_age
+    cmp     eax, dword ptr [ebp + 0x1c]
     jb      w_loy
-    test    ecx, ecx
-    jz      w_loy
-    mov     edx, 100
-    sub     edx, ecx
-    mov     eax, esi
-    mul     edx
-    mov     ecx, 100
-    div     ecx
-    mov     esi, eax
+    call    apply_disc
 
 w_loy:
-    mov     ecx, dword ptr [{CAVE + 0x38:#x}]   ; loyalty_disc_pct
+    mov     ecx, dword ptr [ebp + 0x38]
     cmp     ecx, 50
     jbe     w_ld_ok
     mov     ecx, 50
 w_ld_ok:
-    cmp     ebx, dword ptr [{CAVE + 0x34:#x}]   ; loyalty_val
-    jb      w_floor
-    test    ecx, ecx
+    cmp     ebx, dword ptr [ebp + 0x34]
+    jb      w_rank
+    call    apply_disc
+
+w_rank:
+    pop     edx
+    call    is_top_club
+    test    al, al
     jz      w_floor
-    mov     edx, 100
-    sub     edx, ecx
-    mov     eax, esi
-    mul     edx
-    mov     ecx, 100
-    div     ecx
-    mov     esi, eax
+    movzx   ecx, byte ptr [ebp + 0x3d]
+    cmp     ecx, 50
+    jbe     w_rp_ok
+    mov     ecx, 50
+w_rp_ok:
+    call    apply_disc
 
 w_floor:
     cmp     esi, 1
@@ -518,9 +519,89 @@ w_floor:
 
 w_ret:
     mov     eax, esi
+    pop     ebp
     pop     edi
     pop     esi
     pop     ebx
+    ret
+
+apply_disc:
+    test    ecx, ecx
+    jz      ad_ret
+    mov     edx, 100
+    sub     edx, ecx
+    mov     eax, esi
+    mul     edx
+    push    100
+    pop     ecx
+    div     ecx
+    mov     esi, eax
+ad_ret:
+    ret
+
+get_ml_rec:
+    test    ebx, ebx
+    je      gm_zero
+    call    {FCN_MODE_SEL:#x}
+    mov     ecx, eax
+    call    {FCN_MODE_KIND:#x}
+    cmp     eax, {MODE_ML}
+    jne     gm_zero
+    call    {FCN_MODE_OBJ:#x}
+    test    eax, eax
+    je      gm_zero
+    mov     ecx, [eax + {OFF_MODE_DATA:#x}]
+    test    ecx, ecx
+    je      gm_zero
+    push    ecx
+    push    dword ptr [ebx + 4]
+    push    dword ptr [ebx]
+    call    {FCN_PLAYER_REC:#x}
+    pop     edx
+    ret
+gm_zero:
+    xor     eax, eax
+    ret
+
+eff_vet_age:
+    test    byte ptr [ebp + 0x3f], {V2_GK}
+    jz      ev_ret
+    test    dword ptr [edi + 0x04], 0xf0000000
+    jnz     ev_ret
+    movzx   edx, byte ptr [ebp + 0x3c]
+    sub     eax, edx
+    jns     ev_ret
+    xor     eax, eax
+ev_ret:
+    ret
+
+is_top_club:
+    test    byte ptr [ebp + 0x3f], {V2_RANK}
+    jz      it_no
+    movzx   eax, byte ptr [ebp + 0x3e]
+    test    eax, eax
+    jz      it_no
+    mov     eax, [edi + 0xa8]
+    cmp     eax, 0xffffffff
+    je      it_no
+    push    eax
+    mov     eax, esp
+    push    eax
+    lea     ecx, [edx + {OFF_RANK_TABLE:#x}]
+    call    {FCN_RANK_REC:#x}
+    pop     edx
+    cmp     dword ptr [eax], edx
+    jne     it_no
+    mov     edx, dword ptr [eax + 4]
+    test    edx, edx
+    jle     it_no
+    movzx   eax, byte ptr [ebp + 0x3e]
+    cmp     edx, eax
+    ja      it_no
+    mov     al, 1
+    ret
+it_no:
+    xor     al, al
     ret
 """
 
@@ -531,17 +612,10 @@ def _strip_comments(asm_text):
 
 def assemble_with_offsets():
     from keystone import Ks, KS_ARCH_X86, KS_MODE_32
-    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
     ks = Ks(KS_ARCH_X86, KS_MODE_32)
     enc, _ = ks.asm(_strip_comments(ASM), CAVE + CODE_OFF)
     code = bytes(enc)
 
-    # Compute exact offsets of cand_entry and wage_entry by assembling prefixes
-    # using ks.sym_resolver? Simpler: match exact prologue/split markers via label-less prefix length
-    p_cand = ASM.index("\ncand_entry:") + 1
-    p_wage = ASM.index("\nwage_entry:") + 1
-
-    # Actually resolve exact bytes using Keystone with dummy trailing labels kept
     def offset_of(marker_name):
         ks2 = Ks(KS_ARCH_X86, KS_MODE_32)
         src = _strip_comments(ASM)
@@ -549,7 +623,8 @@ def assemble_with_offsets():
         for i, l in enumerate(lines):
             if l.strip() == marker_name + ":":
                 sub = "\n".join(lines[:i])
-                e, _ = ks2.asm(sub, CAVE + CODE_OFF)
+                tail = "\napply_disc:\nget_ml_rec:\neff_vet_age:\nis_top_club:\n"
+                e, _ = ks2.asm(sub + tail, CAVE + CODE_OFF)
                 return len(bytes(e))
         raise RuntimeError(marker_name)
 
@@ -557,6 +632,7 @@ def assemble_with_offsets():
     off_cand = offset_of("cand_entry")
     off_wage = offset_of("wage_entry")
     assert off_cand > 0 and off_wage > off_cand and off_wage < len(code)
+    assert len(code) <= CODE_MAX, f"contracts v2 overflows budget: {len(code)} > {CODE_MAX}"
     return code, (off_years, off_cand, off_wage)
 
 
@@ -569,44 +645,41 @@ def format_hex(data, width=64):
     return "\n".join(f'    "{h[i:i+width]}"' for i in range(0, len(h), width))
 
 
-# Filled in by `contracts_cave.py dump`; MLContracts.lua ships the same bytes.
-CAND_OFF = 0x13d
-WAGE_OFF = 0x22f
+CAND_OFF = 0xeb
+WAGE_OFF = 0x192
 CODE_HEX = (
-    "ff74240cff74240cff74240ce86da7e80083c40c53565789c68b5c2410833d00"
-    "fa9f02000f840d010000f70504fa9f02010000000f84fd00000085db0f84f500"
-    "0000e8de8de00089c1e86399e00083f80c0f85e0000000e849c6e10085c00f84"
-    "d30000008b483085c90f84c8000000ff7304ff33e87c2de20085c00f84b60000"
-    "0089c78b471cc1e80783e03f8b97b4000000c1ea1783e27f3b0508fa9f027720"
-    "8b0d0cfa9f0239ce7d0289ce3b1518fa9f02726083fe047d5bbe04000000eb54"
-    "3b0510fa9f0277208b0d14fa9f0239ce7d0289ce3b1518fa9f02723883fe047d"
-    "33be04000000eb2c3b051cfa9f02730c83fe037e1fbe03000000eb1883f82077"
-    "0e8b0d20fa9f0239ce7e0989ceeb05be0100000053e80384e80083c40483f801"
-    "7d05b80100000039c67e0289c683fe017d05be0100000089f05f5e5bc3535657"
-    "8b5c241053e84928c60084c00f85d2000000833d00fa9f02000f84bd000000f7"
-    "0504fa9f02020000000f84ad00000085db0f84a5000000e8a98ce00089c1e82e"
-    "98e00083f80c0f8590000000e814c5e10085c00f84830000008b703085f6747c"
-    "ff7304ff3389f1e8492ce20085c0746c89c78b87b4000000a900000080755d53"
-    "8d8e0cb8cc00e87827c60084c07420538d8e0cb8cc00e8060b720085c074108b"
-    "501483e20f83fa09743283fa0a742d8b471cc1e80783e03f8b97b4000000c1ea"
-    "1783e27f8b0d24fa9f023b0508fa9f0277068b0d28fa9f0239ca730831c05f5e"
-    "5bc20400b8010000005f5e5bc20400ff742404e8b2d1ea0083c40453565789c6"
-    "8b5c241085f60f8429010000833d00fa9f02000f841c010000f70504fa9f0204"
-    "0000000f840c01000085db0f8404010000e8af8be00089c1e83497e00083f80c"
-    "0f85ef000000e81ac4e10085c00f84e20000008b483085c90f84d7000000ff73"
-    "04ff33e84d2be20085c00f84c500000089c78b9fb4000000c1eb1783e37f8b7f"
-    "1cc1ef0783e73f8b0d2cfa9f0283f91e7605b91e00000083fb3c732f83f91e73"
-    "2ab83c00000029d88d144d0000000039c2731881c2c80000008d88c800000089"
-    "f052f7e283c404f7f189c68b0d30fa9f0283f9327605b9320000003b3d1cfa9f"
-    "02721885c97414ba6400000029ca89f0f7e2b964000000f7f189c68b0d38fa9f"
-    "0283f9327605b9320000003b1d34fa9f02721885c97414ba6400000029ca89f0"
-    "f7e2b964000000f7f189c683fe017305be0100000089f05f5e5bc3"
+    "ff74240cff74240cff74240ce86da7e80083c40c53565755bd00fa9f0289c68b"
+    "5c2414837d00000f84b7000000f74504010000000f84aa000000e86902000085"
+    "c00f849d00000089c78b471cc1e80783e03f8b8fb4000000c1e91783e17f3b45"
+    "0877058b450ceb083b451077298b451439c67d0289c63b4d18720a83fe047d05"
+    "be04000000e86d02000084c0743383fe047d2e46eb2be8420200003b451c730c"
+    "83fe037e1cbe03000000eb1583f820770b8b4d2039ce7e0989ceeb05be010000"
+    "0053e85684e80083c40483f8017d05b80100000039c67e0289c683fe017d05be"
+    "0100000089f05d5f5e5bc353565755bd00fa9f028b5c241453e89528c60084c0"
+    "0f8580000000837d00007476f7450402000000746de88e01000085c0746489c7"
+    "89d6f787b4000000000000807554538d8e0cb8cc00e80928c60084c07420538d"
+    "8e0cb8cc00e8970b720085c074108b501483e20f83fa09742983fa0a74248b47"
+    "1cc1e80783e03f8b97b4000000c1ea1783e27f8b4d243b450877038b4d2839ca"
+    "730431c0eb05b8010000005d5f5e5bc20400ff742404e84fd2ea0083c4045356"
+    "5755bd00fa9f0289c68b5c241485f60f84d5000000837d00000f84cb000000f7"
+    "4504040000000f84be000000e8d700000085c00f84b100000089c7528b9fb400"
+    "0000c1eb1783e37f8b471cc1e80783e03fe8e7000000508b4d2c83f91e7605b9"
+    "1e00000083fb3c732b83f91e7326b83c00000029d88d144d0000000039c27314"
+    "81c2c80000008d88c800000089f0f7e2f7f189c6588b4d3083f9327605b93200"
+    "00003b451c7205e8450000008b4d3883f9327605b9320000003b5d347205e82e"
+    "0000005ae88e00000084c074130fb64d3d83f9327605b932000000e811000000"
+    "83fe017305be0100000089f05d5f5e5bc385c97412ba6400000029ca89f0f7e2"
+    "6a6459f7f189c6c385db742ee8748be00089c1e8f996e00083f80c751de8e3c3"
+    "e10085c074148b483085c9740d51ff7304ff33e81d2be2005ac331c0c3f6453f"
+    "017413f74704000000f0750a0fb6553c29d0790231c0c3f6453f0274390fb645"
+    "3e85c074318b87a800000083f8ff74265089e0508d8acc84cc00e8d51e7b005a"
+    "391075128b500485d27e0b0fb6453e39c27703b001c330c0c3"
 )
 
 
 if __name__ == "__main__":
     code, (oy, oc, ow) = assemble_with_offsets()
-    print(f"CAVE={CAVE:#010x} CODE={CAVE+CODE_OFF:#010x} len={len(code)} end={CAVE+CODE_OFF+len(code):#010x}")
+    print(f"CAVE={CAVE:#010x} CODE={CAVE+CODE_OFF:#010x} len={len(code)}/{CODE_MAX} end={CAVE+CODE_OFF+len(code):#010x} spare={CODE_MAX-len(code)}")
     print(f"YEARS_OFF={oy} ({oy:#x})  CAND_OFF={oc} ({oc:#x})  WAGE_OFF={ow} ({ow:#x})")
     if len(sys.argv) > 1 and sys.argv[1] == "dump":
         print("CODE_HEX = (")
@@ -615,4 +688,4 @@ if __name__ == "__main__":
     elif len(sys.argv) > 1 and sys.argv[1] == "build":
         assert CODE_HEX and CAND_OFF == oc and WAGE_OFF == ow, "offsets/CODE_HEX not populated!"
         assert bytes.fromhex(CODE_HEX) == code, "CODE_HEX mismatch!"
-        print(f"ok: {len(code)} bytes of contracts cave code match CODE_HEX (cand=+{oc:#x}, wage=+{ow:#x})")
+        print(f"ok: {len(code)} bytes of contracts v2 cave code match CODE_HEX (cand=+{oc:#x}, wage=+{ow:#x})")

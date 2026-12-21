@@ -1,4 +1,4 @@
--- MLYouth.lua v1 - Realistic Youth Academy & Reborn-Player Overhaul for PES 2017
+-- MLYouth.lua v2 - Realistic Youth Academy & Reborn-Player Overhaul for PES 2017
 -- (Sider Lua module).
 -- Made for the PES2017.exe builds 1.04 (sha256 44b0caaa...) and 1.05 "v5"
 -- (sha256 910993c9...); all four hook sites and fcn_038b55d8 are byte-identical
@@ -22,8 +22,18 @@
 --     * Growth-rate, curve-ID, and peak-OVR variance in mode+0xd10140[id_lo]
 --     * Refreshes the growth record via fcn_038b2cab(player_rec, 1)
 --
--- Cave: 0x02605000..0x02605499 (0x58 config/table + 1,090 B code = 1,178 B)
--- in the .code zero tail (leaves 0x02604000 free for relocating NoFoulReplay).
+--   New in v2 (same 0x40 cfg & single cave, zero extra memory):
+--     * Position-aware maturation (POS_MATURATION, FLAG_POS 1<<5):
+--         GK (pos 0):   -3 starting stats, +1 age (clamped <= 63)
+--         DF (pos 1-3): -2 starting stats
+--         MF/FW (4+):   unchanged
+--     * Club-tier academy boost (ACADEMY_TIER, FLAG_ACADEMY 1<<6):
+--         Checks [rec+0xa8] in mode+0xcc84cc via fcn_031b1c34 (rec_id == club_id):
+--         Top 30:  +10% GEM chance, +2 starting stats
+--         Top 100: +5% GEM chance, +1 starting stat
+--
+-- Cave: 0x0298bb40..0x0298bf9d (0x58 config/table + 1,029 B code = 1,117 B,
+-- 99 B spare) in .code page-tail padding.
 -- Matches youth_cave.py byte for byte (verified by test_youth.py).
 --
 -- Install: copy into sider/modules/ and add `lua.module = "MLYouth.lua"` to
@@ -34,31 +44,33 @@ local m = {}
 -- ---------------------------------------------------------------------------
 -- User settings
 -- ---------------------------------------------------------------------------
-local ENABLE       = true         -- false: install disabled (pure pass-through)
-local PRESET       = "nextgen"    -- "nextgen" | "hardcore" | "light" | "vanilla" | "custom"
+local ENABLE         = true       -- false: install disabled (pure pass-through)
+local PRESET         = "nextgen"  -- "nextgen" | "hardcore" | "light" | "vanilla_plus" | "vanilla" | "custom"
 
 -- Feature toggles (used when PRESET == "custom" or to inspect defaults)
-local OVR_OVERHAUL = true         -- drop teen starting OVR (+ star/elite tiers)
-local AGE_SPREAD   = true         -- spread regen age across MIN_AGE..MAX_AGE
-local ATTR_JITTER  = true         -- organic per-attribute variance [-J, +J]
-local CURVE_REWORK = true         -- assign archetype growth rate & curve ID
-local PEAK_VAR     = true         -- vary regen peak OVR by archetype
+local OVR_OVERHAUL   = true       -- drop teen starting OVR (+ star/elite tiers)
+local AGE_SPREAD     = true       -- spread regen age across MIN_AGE..MAX_AGE
+local ATTR_JITTER    = true       -- organic per-attribute variance [-J, +J]
+local CURVE_REWORK   = true       -- assign archetype growth rate & curve ID
+local PEAK_VAR       = true       -- vary regen peak OVR by archetype
+local POS_MATURATION = true       -- v2: GK/DF start rawer & mature later
+local ACADEMY_TIER   = true       -- v2: top-30 / top-100 club academy boost
 
 -- Custom tuning (applied when PRESET == "custom")
-local MIN_AGE      = 16           -- clamped [15, 21]
-local MAX_AGE      = 20           -- clamped [MIN_AGE, 23]
-local BASE_DROP    = -5           -- flat drop for every reborn player
-local STAR_DROP    = -4           -- extra drop when peak_ovr >= STAR_OVR
-local STAR_OVR     = 80
-local ELITE_DROP   = -3           -- extra drop when peak_ovr >= ELITE_OVR
-local ELITE_OVR    = 88
-local JITTER       = 3            -- per-stat jitter +/-J, clamped [0, 8]
-local GEM_PCT      = 15           -- % wonderkid gems
-local LATE_PCT     = 20           -- % late bloomers
-local BUST_PCT     = 15           -- % modest pros / busts (rest = NORMAL)
-local SALT         = 0x594f5554   -- "YOUT"; change to reroll all regen destinies
-local MIN_STAT     = 40           -- hard floor [1, 99]
-local MAX_STAT     = 99           -- hard ceiling [MIN_STAT, 99]
+local MIN_AGE        = 16         -- clamped [15, 21]
+local MAX_AGE        = 20         -- clamped [MIN_AGE, 23]
+local BASE_DROP      = -5         -- flat drop for every reborn player
+local STAR_DROP      = -4         -- extra drop when peak_ovr >= STAR_OVR
+local STAR_OVR       = 80
+local ELITE_DROP     = -3         -- extra drop when peak_ovr >= ELITE_OVR
+local ELITE_OVR      = 88
+local JITTER         = 3          -- per-stat jitter +/-J, clamped [0, 8]
+local GEM_PCT        = 15         -- % wonderkid gems
+local LATE_PCT       = 20         -- % late bloomers
+local BUST_PCT       = 15         -- % modest pros / busts (rest = NORMAL)
+local SALT           = 0x594f5554 -- "YOUT"; change to reroll all regen destinies
+local MIN_STAT       = 40         -- hard floor [1, 99]
+local MAX_STAT       = 99         -- hard ceiling [MIN_STAT, 99]
 
 -- ---------------------------------------------------------------------------
 -- Presets
@@ -66,24 +78,35 @@ local MAX_STAT     = 99           -- hard ceiling [MIN_STAT, 99]
 local PRESETS = {
     nextgen = {
         enable = 1, ovr = true, age = true, jit = true, curve = true, peak = true,
+        pos = true, acad = true,
         min_age = 16, max_age = 20, base_drop = -5, star_drop = -4, star_ovr = 80,
         elite_drop = -3, elite_ovr = 88, jitter = 3,
         gem_pct = 15, late_pct = 20, bust_pct = 15,
     },
     hardcore = {
         enable = 1, ovr = true, age = true, jit = true, curve = true, peak = true,
+        pos = true, acad = true,
         min_age = 16, max_age = 21, base_drop = -8, star_drop = -5, star_ovr = 78,
         elite_drop = -4, elite_ovr = 86, jitter = 4,
         gem_pct = 10, late_pct = 20, bust_pct = 25,
     },
     light = {
         enable = 1, ovr = true, age = true, jit = true, curve = true, peak = true,
+        pos = true, acad = true,
         min_age = 16, max_age = 18, base_drop = -3, star_drop = -2, star_ovr = 82,
         elite_drop = -2, elite_ovr = 90, jitter = 2,
         gem_pct = 20, late_pct = 15, bust_pct = 10,
     },
+    vanilla_plus = {
+        enable = 1, ovr = true, age = true, jit = true, curve = true, peak = true,
+        pos = false, acad = false,
+        min_age = 16, max_age = 20, base_drop = -5, star_drop = -4, star_ovr = 80,
+        elite_drop = -3, elite_ovr = 88, jitter = 3,
+        gem_pct = 15, late_pct = 20, bust_pct = 15,
+    },
     vanilla = {
         enable = 0, ovr = false, age = false, jit = false, curve = false, peak = false,
+        pos = false, acad = false,
         min_age = 16, max_age = 16, base_drop = 0, star_drop = 0, star_ovr = 99,
         elite_drop = 0, elite_ovr = 99, jitter = 0,
         gem_pct = 0, late_pct = 0, bust_pct = 0,
@@ -108,41 +131,39 @@ local SITES = {
 }
 
 local CODE_HEX =
-    "ff742404e8379af20083c404609c83ec3089e58b755885f60f84fc030000a140" ..
-    "bb980285c00f84ef0300000fb75e2c81fba96100000f83df030000e80d05e900" ..
-    "85c00f84d20300008b783085ff0f84c70300008d849f4001d100894508a144bb" ..
-    "9802894510a178bb980283f8017d05b80100000083f8637e05b8630000008945" ..
-    "188b0d7cbb980239c17d0289c183f9637e05b963000000894d1ca164bb980283" ..
-    "f8087605b8080000008945140fb74630c1e01009d83387b0cbc200330574bb98" ..
-    "02e85a03000089450405b979379ee84d03000031d2b964000000f7f189d38b3d" ..
-    "48bb980283ff0f7d05bf0f00000083ff157e05bf150000008b0d4cbb980239f9" ..
-    "7d0289f983f9177e05b9170000005751a168bb980283f8647605b86400000089" ..
-    "c239d37234b86400000029d08b3d6cbb980239c7760289c701fa39d3723ab864" ..
-    "00000029d08b3d70bb980239c7760289c701fa39d37240eb55595f8d470239c8" ..
-    "0f4cc8c7450c05000000c7452400000000bb00000000eb4b595f8d470239c80f" ..
-    "4cf8c7450cfcffffffc74524feffffffbb02000000eb2c595fc7450cfaffffff" ..
-    "c74524f6ffffffbb03000000eb15595fc7450c00000000c74524fdffffffbb01" ..
-    "00000051578b45040572f36e3ce84e0200005f5929f94131d2f7f101fa83fa0f" ..
-    "7d05ba0f00000083fa3f7e05ba3f0000008955208b4504052b6da6dae81f0200" ..
-    "0089c783fb00742183fb02743983fb03744c31d2b91f000000f7f183c2648955" ..
-    "2883e701897d2ceb4d31d2b91f000000f7f181c29b00000089552883e70183c7" ..
-    "02897d2ceb3031d2b91f000000f7f183c27889552883e70147897d2ceb1831d2" ..
-    "b91a000000f7f183c23789552883e70183ef02897d2c8b45088b1889dac1ea11" ..
-    "83e27ff7451001000000742a8b450c030550bb98023b1558bb98027206030554" ..
-    "bb98023b1560bb9802720603055cbb980289450ceb07c7450c00000000f74510" ..
-    "10000000742789d003452483f82d7d05b82d00000083f8637e05b86300000081" ..
-    "e3ffff01ff83e07fc1e01109c3f745100800000074318b452883f8327d05b832" ..
-    "0000003dc80000007e05b8c80000008b4d2c83e10fc1e11881e300fefff009cb" ..
-    "25ff01000009c38b45088918f74510010000007517f74510040000000f84b800" ..
-    "0000837d14000f84ae000000c74500000000008d4500506a0d89f1e8b8b9e900" ..
-    "8b450089452431db83fb170f83890000000fb6bb80bb9802837d2400750d83ff" ..
-    "1074718d47e683f8047269c74500000000008d4500505789f1e87ab9e9008b45" ..
-    "0003450cf7451004000000742e8b4d1485c97427505169c3b979379e05997982" ..
-    "5a034504e857000000598d0c4d0100000031d2f7f15801d02b45143b45187d03" ..
-    "8b45183b451c7e038b451c505789f1e824c2e90043e96efffffff74510020000" ..
-    "00740cff75206a2b89f1e809c2e9006a0156e8fc6cf20083c40883c4309d61c3" ..
-    "89c2c1ea1031d069c02d35eb7f89c2c1ea0f31d069c08ba66c8489c2c1ea1031" ..
-    "d0c3"
+    "ff742404e8379af20083c404609c83ec3889e58b756085f60f84b4030000b840" ..
+    "bb98028338000f84a60300000fb75e2c81fba96100000f8396030000e80c05e9" ..
+    "0085c00f84890300008b783085ff0f847e0300008d849f4001d10089450831c0" ..
+    "894530894534a144bb9802894510a840744e8b86a800000083f8ff74435089e0" ..
+    "508d8fcc84cc00e8106082005a3910752f8b400485c07e2883f81e7710c74534" ..
+    "0a000000c7453002000000eb1383f864770ec7453405000000c7453001000000" ..
+    "a178bb98026a01596a635ae80803000089451889c1a17cbb9802e8f902000089" ..
+    "451ca164bb980231c96a085ae8e70200008945140fb74630c1e01009d83387b0" ..
+    "cbc200330574bb9802e8d502000089450405b979379ee8c802000031d26a6459" ..
+    "f7f189d3a148bb98026a0f596a155ae8a402000089c789f9a14cbb98026a175a" ..
+    "e8930200005750a168bb980203453431c96a645ae87f02000089c739fb72366a" ..
+    "645a29faa16cbb9802e86a02000001c739fb72346a645a29faa170bb9802e855" ..
+    "02000001c739fb7234595f31c06afd5a6a015beb33595f8d470239c80f4cc86a" ..
+    "055831d231dbeb20595f8d470239c80f4cf86afc586afe5a6a025beb0b595f6a" ..
+    "fa586af65a6a035b89450c89552451578b45040572f36e3ce8060200005f5929" ..
+    "f94131d2f7f18d043af6451020741a8b5604c1ea1c85d27507836d300340eb09" ..
+    "83fa037704836d30026a0f596a3f5ae8c40100008945208b4504052b6da6dae8" ..
+    "bf01000089c783e7016a1f5985db740f83fb02741583fb0374166a645beb1a68" ..
+    "9b0000005b83c702eb0f6a785b47eb096a1a596a375b83ef0231d2f7f101da89" ..
+    "5528897d2c8b45088b1889dac1ea1183e27f31c0f645100174288b450c034530" ..
+    "030550bb98023b1558bb98027206030554bb98023b1560bb9802720603055cbb" ..
+    "980289450cf6451010741b8d020345246a2d596a635ae81d01000081e3ffff01" ..
+    "ffc1e01109c3f645100874248b45286a325968c80000005ae8fb0000008b4d2c" ..
+    "83e10fc1e11881e300fefff009cb09c38b45088918f64510017514f64510040f" ..
+    "84b0000000837d14000f84a6000000c74500000000008d4500506a0d89f1e8f5" ..
+    "b9e9008b450089452431db83fb170f83810000000fb6bb80bb9802837d240075" ..
+    "0d83ff1074698d47e683f8047261c74500000000008d4500505789f1e8b7b9e9" ..
+    "008b450003450cf6451004742e8b4d1485c97427505169c3b979379e05997982" ..
+    "5a034504e85a000000598d0c4d0100000031d2f7f15801d02b45148b4d188b55" ..
+    "1ce832000000505789f1e869c2e90043e976fffffff6451002740cff75206a2b" ..
+    "89f1e851c2e9006a0156e8446df20083c40883c4389d61c339c80f4cc139d00f" ..
+    "4fc2c389c2c1ea1031d069c02d35eb7f89c2c1ea0f31d069c08ba66c8489c2c1" ..
+    "ea1031d0c3"
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
@@ -188,6 +209,7 @@ local function resolve_cfg()
         c = {
             enable     = ENABLE and p.enable or 0,
             ovr        = p.ovr, age = p.age, jit = p.jit, curve = p.curve, peak = p.peak,
+            pos        = p.pos, acad = p.acad,
             min_age    = p.min_age, max_age = p.max_age,
             base_drop  = p.base_drop, star_drop = p.star_drop, star_ovr = p.star_ovr,
             elite_drop = p.elite_drop, elite_ovr = p.elite_ovr,
@@ -199,6 +221,7 @@ local function resolve_cfg()
             enable     = ENABLE and 1 or 0,
             ovr        = OVR_OVERHAUL, age = AGE_SPREAD, jit = ATTR_JITTER,
             curve      = CURVE_REWORK, peak = PEAK_VAR,
+            pos        = POS_MATURATION, acad = ACADEMY_TIER,
             min_age    = MIN_AGE, max_age = MAX_AGE,
             base_drop  = BASE_DROP, star_drop = STAR_DROP, star_ovr = STAR_OVR,
             elite_drop = ELITE_DROP, elite_ovr = ELITE_OVR,
@@ -221,6 +244,8 @@ local function resolve_cfg()
     if c.jit   then flags = flags + 4  end
     if c.curve then flags = flags + 8  end
     if c.peak  then flags = flags + 16 end
+    if c.pos   then flags = flags + 32 end
+    if c.acad  then flags = flags + 64 end
     c.flags = flags
     return c
 end
@@ -256,7 +281,7 @@ function m.init(ctx)
     local image    = cfg_bin .. attr_bin .. code_bin
     assert(#cfg_bin + #attr_bin == CODE_OFF)
 
-    log("MLYouth 1: realistic youth academy & reborn-player overhaul")
+    log("MLYouth 2: realistic youth academy & reborn-player overhaul + pos maturation & club-tier academies")
 
     -- 1. Verify fcn_038b55d8 entry bytes.
     local want_entry = from_hex(REBORN_HEX)
@@ -340,12 +365,13 @@ function m.init(ctx)
 
     local normal_pct = 100 - c.gem_pct - c.late_pct - c.bust_pct
     log(string.format(
-        "RESULT: installed. MLYouth v1 [%s] %s (age %d-%d, drop %d/%d@%d/%d@%d, jitter +/-%d, arch G%d/N%d/L%d/B%d, flags 0x%02x).",
+        "RESULT: installed. MLYouth v2 [%s] %s (age %d-%d, drop %d/%d@%d/%d@%d, jitter +/-%d, arch G%d/N%d/L%d/B%d, pos=%s, acad=%s, flags 0x%02x).",
         PRESET, c.enable == 1 and "active" or "disabled",
         c.min_age, c.max_age,
         c.base_drop, c.star_drop, c.star_ovr, c.elite_drop, c.elite_ovr,
         c.jitter,
         c.gem_pct, normal_pct, c.late_pct, c.bust_pct,
+        c.pos and "on" or "off", c.acad and "on" or "off",
         c.flags
     ))
 end
