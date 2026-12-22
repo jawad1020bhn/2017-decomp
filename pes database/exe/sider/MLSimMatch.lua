@@ -1,6 +1,15 @@
--- MLSimMatch.lua, version 9: realistic simulated matches (Skip Match and AI-vs-AI)
+-- MLSimMatch.lua, version 10: next-gen realistic simulated matches (Skip Match and AI-vs-AI)
 -- in PES 2017 (Sider Lua module). Made for the PES2017.exe builds 1.04 (sha256 44b0caaa...)
 -- and 1.05 (sha256 910993c9...); the checks below hold for both.
+--
+-- New in version 10 (0 extra cave bytes, 0 overlaps across all 17 Sider modules):
+--   * PRESET selector ("realistic", "high_scoring", "tactical_tight", "legacy_v9", "custom").
+--   * Exact truncated-Poisson calibration for YELLOW_AVG (CALIBRATE_YELLOWS = true):
+--     solves for the effective lambda so the 0..4 capped yellow-card draw matches the
+--     configured YELLOW_AVG instead of falling short (~1.59 vs 1.70, ~2.59 vs 3.50 in v9).
+--   * Note: all 7 existing MLSimMatch caves sit at 0-11 B free slack flush against
+--     MLClubRep, MLTransfers, MLGrowth, and MLMoney, so v10 intentionally adds no new
+--     cave allocations or unverified .code/.idata patches.
 --
 -- What it changes, in the running game only (no file is touched):
 --   1. Match outcomes (fcn_03707a1f): replaces the game's linear rating-diff cliff
@@ -63,6 +72,17 @@ local m = {}
 
 -- Set to false to run all safety checks and log without writing anything to memory.
 local WRITE = true
+
+-- Quick preset selector:
+--   "realistic"      : default next-gen settings below (calibrated YELLOW_AVG)
+--   "high_scoring"   : open attacking leagues (more goals, fewer draws, faster ET)
+--   "tactical_tight" : smart knockout/cup balance (full 90' stays lively with real
+--                      high-scoring thrillers possible; only 30' extra time tightens)
+--   "legacy_v9"      : exact MLSimMatch v9 behavior (uncalibrated yellow-card table)
+--   "custom"         : uses every individual setting below directly
+-- Note: when PRESET is "realistic" or "custom", editing any individual setting below
+-- takes effect directly.
+local PRESET = "realistic"
 
 -- Which simulated matches use the enhanced outcome + scoreline model:
 --   "all"       : all simulated matches (Skip Match AND AI-vs-AI league/cup games)
@@ -198,6 +218,10 @@ local CARDS = true
 
 -- Average yellow cards per team per match (0.0 to 4.0; 1.7 matches top-flight average).
 local YELLOW_AVG = 1.7
+
+-- Calibrate the truncated 0..4 yellow-card Poisson table so the actual mean equals
+-- YELLOW_AVG (true = v10 calibrated, false = legacy v9 uncalibrated).
+local CALIBRATE_YELLOWS = true
 
 -- Percentage chance per team per match of a straight red card (0 to 30).
 local RED_PCT = 4
@@ -380,7 +404,58 @@ local function is_num(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
+local PRESETS = {
+    high_scoring = {
+        HOME_ADVANTAGE = 2.2,
+        ELO_SCALE      = 4.2,
+        BASE_DRAW      = 0.23,
+        GOAL_SCALE     = 1.25,
+        DRAW_WEIGHTS   = { 18.0, 42.0, 29.0, 9.0, 2.0 },
+        UNASSISTED_PCT = 24,
+        ET_GOAL_SCALE  = 1.20,
+        YELLOW_AVG     = 1.5,
+        CALIBRATE_YELLOWS = true,
+    },
+    tactical_tight = {
+        HOME_ADVANTAGE = 2.0,
+        ELO_SCALE      = 4.0,
+        BASE_DRAW      = 0.29,
+        GOAL_SCALE     = 0.96,
+        DRAW_WEIGHTS   = { 24.0, 41.0, 25.0, 8.0, 2.0 },
+        UNASSISTED_PCT = 28,
+        ET_GOAL_SCALE  = 0.75,
+        YELLOW_AVG     = 1.85,
+        RED_PCT        = 5,
+        CALIBRATE_YELLOWS = true,
+    },
+    legacy_v9 = {
+        CALIBRATE_YELLOWS = false,
+    },
+}
+
+local function apply_preset()
+    if type(PRESET) ~= "string" then return "PRESET must be a string" end
+    if PRESET == "realistic" or PRESET == "custom" then return nil end
+    local p = PRESETS[PRESET]
+    if not p then
+        return 'unknown PRESET "' .. PRESET .. '" (use realistic, high_scoring, tactical_tight, legacy_v9, or custom)'
+    end
+    if p.HOME_ADVANTAGE ~= nil then HOME_ADVANTAGE = p.HOME_ADVANTAGE end
+    if p.ELO_SCALE ~= nil then ELO_SCALE = p.ELO_SCALE end
+    if p.BASE_DRAW ~= nil then BASE_DRAW = p.BASE_DRAW end
+    if p.GOAL_SCALE ~= nil then GOAL_SCALE = p.GOAL_SCALE end
+    if p.DRAW_WEIGHTS ~= nil then DRAW_WEIGHTS = p.DRAW_WEIGHTS end
+    if p.UNASSISTED_PCT ~= nil then UNASSISTED_PCT = p.UNASSISTED_PCT end
+    if p.ET_GOAL_SCALE ~= nil then ET_GOAL_SCALE = p.ET_GOAL_SCALE end
+    if p.YELLOW_AVG ~= nil then YELLOW_AVG = p.YELLOW_AVG end
+    if p.RED_PCT ~= nil then RED_PCT = p.RED_PCT end
+    if p.CALIBRATE_YELLOWS ~= nil then CALIBRATE_YELLOWS = p.CALIBRATE_YELLOWS end
+    return nil
+end
+
 local function settings_fault()
+    local pfault = apply_preset()
+    if pfault then return pfault end
     if type(WRITE) ~= "boolean" then return "WRITE must be true or false" end
     if SCOPE ~= false and SCOPE ~= "all" and SCOPE ~= "skip_only" then
         return 'SCOPE must be "all", "skip_only", or false'
@@ -495,6 +570,7 @@ local function settings_fault()
     end
 
     if type(CARDS) ~= "boolean" then return "CARDS must be true or false" end
+    if type(CALIBRATE_YELLOWS) ~= "boolean" then return "CALIBRATE_YELLOWS must be true or false" end
     if not is_num(YELLOW_AVG) or YELLOW_AVG < 0 or YELLOW_AVG > 4.0 then
         return "YELLOW_AVG must be a number from 0 to 4.0"
     end
@@ -777,10 +853,40 @@ local function build_data_d()
     if YELLOW_AVG <= 0 then
         for _ = 0, 4 do t[#t + 1] = string.char(255) end
     else
+        local function trunc_mean(lam)
+            local ws = {}
+            local tot = 0.0
+            for k = 0, 4 do
+                ws[k] = (lam ^ k) * math.exp(-lam) / fact[k]
+                tot = tot + ws[k]
+            end
+            local mu = 0.0
+            for k = 0, 4 do
+                mu = mu + k * (ws[k] / tot)
+            end
+            return mu
+        end
+        local lam = YELLOW_AVG
+        if CALIBRATE_YELLOWS then
+            if YELLOW_AVG >= 3.9 then
+                lam = 20.0
+            else
+                local lo, hi = 0.0, 20.0
+                for _ = 1, 40 do
+                    local mid = 0.5 * (lo + hi)
+                    if trunc_mean(mid) < YELLOW_AVG then
+                        lo = mid
+                    else
+                        hi = mid
+                    end
+                end
+                lam = 0.5 * (lo + hi)
+            end
+        end
         local w = {}
         local wsum = 0.0
         for k = 0, 4 do
-            w[k] = (YELLOW_AVG ^ k) * math.exp(-YELLOW_AVG) / fact[k]
+            w[k] = (lam ^ k) * math.exp(-lam) / fact[k]
             wsum = wsum + w[k]
         end
         local acc = 0.0
@@ -857,8 +963,19 @@ local function check_bytes(name, addr, expected_hex)
     return same, got
 end
 
+local function cards_label()
+    return string.format("cards (avg %.1f Y%s, %d%% straight R)",
+        YELLOW_AVG, CALIBRATE_YELLOWS and " cal" or "", round(RED_PCT))
+end
+
+local function intro_label()
+    return "MLSimMatch 10: next-gen realistic simulated matches, preset=" .. tostring(PRESET)
+        .. ", calibrated cards, ATK/DEF scorelines, smart/GK-safe subs, lineup & condition strength, "
+        .. "ratings, scorers/assists, ET/PK, fatigue & injuries"
+end
+
 function m.init(ctx)
-    log("MLSimMatch 9: realistic simulated matches, ATK/DEF scorelines, smart/GK-safe subs, lineup & condition strength, ratings, scorers/assists, ET/PK, cards, fatigue & injuries")
+    log(intro_label())
 
     local fault = settings_fault()
     if fault then
@@ -1085,9 +1202,7 @@ function m.init(ctx)
             ET_GOAL_SCALE, PK_HOME_BIAS, PK_OVR_WEIGHT)
     end
     if CARDS then
-        parts[#parts + 1] = string.format(
-            "cards (avg %.1f Y, %d%% straight R)",
-            YELLOW_AVG, round(RED_PCT))
+        parts[#parts + 1] = cards_label()
     end
     if (CONDITION_STRENGTH or LINEUP_STRENGTH) and (need_outcome or need_et_pk) then
         local sp = {}

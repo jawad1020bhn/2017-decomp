@@ -529,10 +529,33 @@ def compute_assist_weight(gap, aw=None):
     return v0 + ((diff * r) >> 2)
 
 
-def build_card_y_cdf(yellow_avg=1.7):
+def _yellow_trunc_mean(lam):
+    fact = (1, 1, 2, 6, 24)
+    weights = [(lam ** k) * math.exp(-lam) / fact[k] for k in range(5)]
+    total = sum(weights)
+    return sum(k * w / total for k, w in enumerate(weights))
+
+
+def solve_yellow_lambda(target):
+    """Exact Poisson lambda whose truncated 0..4 mean equals target."""
+    if target <= 0:
+        return 0.0
+    if target >= 3.9:
+        return 20.0
+    lo, hi = 0.0, 20.0
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        if _yellow_trunc_mean(mid) < target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def build_card_y_cdf(yellow_avg=1.7, calibrate=True):
     if yellow_avg <= 0:
         return [255, 255, 255, 255, 255]
-    lam = yellow_avg
+    lam = solve_yellow_lambda(yellow_avg) if calibrate else yellow_avg
     weights = [_poisson_pmf(lam, k) for k in range(5)]
     total = sum(weights)
     cdf = []
@@ -654,7 +677,7 @@ def pack_data_d(settings=None):
         int(round(s["PK_OVR_WEIGHT"] * 10)),
     )
     red_pct = bytes([int(round(s["RED_PCT"]))])
-    cy = bytes(build_card_y_cdf(s["YELLOW_AVG"]))
+    cy = bytes(build_card_y_cdf(s["YELLOW_AVG"], calibrate=s.get("CALIBRATE_YELLOWS", True)))
     cp = bytes(DEFAULT_CARD_POS_W)
     out = cfg_r + cfg_s + sw + aw + cfg_v3 + red_pct + cy + cp
     assert len(out) == CAVE_D_SIZE

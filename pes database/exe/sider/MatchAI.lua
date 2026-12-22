@@ -940,7 +940,7 @@ function m.init(ctx)
         45 + cfg.sa_con_two3,
         cfg.sb_b1_ht_deficit, cfg.sb_b2_ht_deficit,
         45 + cfg.sb_b1_early, 45 + cfg.sb_b1_late,
-        45 + cfg.sc_second_min, cfg.sc_third_min,
+        45 + cfg.sc_second_min, 45 + cfg.sc_third_min,
         cfg.csr_chance_cd, cfg.slsr_wait_1, cfg.slsr_wait_2, cfg.slsr_unit_cd,
         cfg.tasr_react_cd, cfg.abp_repos_delay))
 end
