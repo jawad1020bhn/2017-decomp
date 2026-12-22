@@ -1820,6 +1820,7 @@ def main(exe):
     print("ok 20: installs cleanly alongside MLMoney.lua, MLTransfers.lua, and MLYear.lua in any order")
 
     calibration(exe)
+    test_v10_presets(exe, source)
 
 
 SAVE = os.path.join(HERE, "..", "ML saves", "ML00000013 (before)")
@@ -1868,6 +1869,39 @@ def calibration(exe):
     assert 0.55 <= first <= 0.75 and last <= 0.28 and 0.23 <= draws / games <= 0.27 and 0.42 <= home / games <= 0.50, (first, last, draws / games, home / games)
     print(f"ok 24: version 8 defaults on {n} clubs of a save: CF {cf:.0%} of the goals, defenders {defenders:.0%}, best scorer of a club {median:.0%} "
           f"(most {max(top):.0%}); the 20 best clubs among themselves: first wins {first:.0%}, last {last:.0%}, draws {draws / games:.0%}, home wins {home / games:.0%}")
+
+
+def test_v10_presets(exe, source):
+    # Verify calibrated CDF matches exact target mean on {0..4}
+    for target in (0.5, 1.0, 1.5, 1.7, 1.9, 2.5, 3.0, 3.5):
+        cdf = sc.build_card_y_cdf(target, calibrate=True)
+        assert cdf[-1] == 255 and cdf == sorted(cdf), cdf
+        probs = [cdf[0] / 255.0] + [(cdf[i] - cdf[i - 1]) / 255.0 for i in range(1, 5)]
+        mu = sum(k * p for k, p in enumerate(probs))
+        assert abs(mu - target) < 0.02, (target, mu, cdf)
+
+    # Check Lua presets & invalid preset refusal
+    for preset_name, exp_y_byte in [
+        ("realistic",      bytes(sc.build_card_y_cdf(1.7, calibrate=True))),
+        ("legacy_v9",      bytes(sc.build_card_y_cdf(1.7, calibrate=False))),
+        ("high_scoring",   bytes(sc.build_card_y_cdf(1.5, calibrate=True))),
+        ("tactical_tight", bytes(sc.build_card_y_cdf(1.85, calibrate=True))),
+        ("custom",         bytes(sc.build_card_y_cdf(1.7, calibrate=True))),
+    ]:
+        gp = Game(exe)
+        logs_p, writes_p, _ = run(gp, set_lua(source, "PRESET", f'"{preset_name}"'))
+        assert logs_p[-1].startswith("RESULT: installed."), (preset_name, logs_p)
+        got_y = gp.read(sc.CAVE_D + 0x81, 5)
+        assert got_y == exp_y_byte, (preset_name, got_y.hex(), exp_y_byte.hex())
+    assert exp_y_byte != bytes(sc.build_card_y_cdf(1.7, calibrate=False))
+
+    gb = Game(exe)
+    logs_bad, writes_bad, _ = run(gb, set_lua(source, "PRESET", '"bogus"'))
+    assert not writes_bad and "nothing written" in logs_bad[-1] and "unknown PRESET" in logs_bad[-1], logs_bad
+    gc = Game(exe)
+    logs_cal_bad, writes_cal_bad, _ = run(gc, set_lua(source, "CALIBRATE_YELLOWS", "1"))
+    assert not writes_cal_bad and "nothing written" in logs_cal_bad[-1], logs_cal_bad
+    print("ok 25: v10 PRESET modes (realistic/high_scoring/tactical_tight/legacy_v9/custom) & exact YELLOW_AVG calibration verified")
 
 
 if __name__ == "__main__":
