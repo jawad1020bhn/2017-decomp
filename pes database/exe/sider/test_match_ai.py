@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Full verification suite for MatchAI.lua v3 on PES2017.exe (1.04 & 1.05).
+"""Full verification suite for MatchAI.lua v5 on PES2017.exe (1.04 & 1.05).
 
 Usage:
     PYTHONPATH=/tmp/pydeps python3 "pes database/exe/sider/test_match_ai.py" /tmp/check_v5/PES2017.exe
@@ -52,9 +52,10 @@ DATA_SITES = {
     0x01f16010: ("f64", 8),  # SubConceptPassCut
     0x01f142f8: ("f32", 4),  # SubConceptLongPassLayOffAndToSide
 }
-# Explicitly excluded compact-block classes (user constraint: keep play open).
+# Explicitly excluded compact-block classes & COM_MGR difficulty gates (user constraints).
 RETREAT_BLOCK_RANGES = [
     (0x02d0d000, 0x02d11000),  # RetreatBlock* / RetreatCrossBlock* neighborhood guard
+    (0x0428eb90, 0x0428ecb0),  # Excluded COM_MGR difficulty gates (0x0428ebaf..0x0428ec8e)
 ]
 
 
@@ -147,14 +148,14 @@ def test_presets_and_disasm(pe):
         mem, writes, logs, mread = make_lua(pe, [(r'^local PRESET = "realistic"$', f'local PRESET = "{preset}"')])
         if preset == "vanilla":
             assert len(writes) == 0, f"vanilla wrote {len(writes)} times: {logs}"
-            assert any("already active (67 sites match)" in l for l in logs), logs
+            assert any("already active (103 sites match)" in l for l in logs), logs
         else:
-            exp_changed = 65 if preset == "realistic" else 67
-            exp_unch = 67 - exp_changed
+            exp_changed = 101 if preset == "realistic" else 103
+            exp_unch = 103 - exp_changed
             exp_subs = 22 if preset == "realistic" else 24
             assert len(writes) == exp_changed, f"{preset} wrote {len(writes)} != {exp_changed}: {logs}"
             assert any(
-                f"installed preset={preset} (playbook=14 think=2 runners=15 tactics=6 subs={exp_subs} offball=6, {exp_unch} unchanged, 0 cave bytes)" in l
+                f"installed preset={preset} (playbook=14 think=2 runners=15 tactics=6 subs={exp_subs} offball=6 onball_pro=12 passing=7 combos=17, {exp_unch} unchanged, 0 cave bytes)" in l
                 for l in logs
             ), logs
 
@@ -194,11 +195,21 @@ def test_presets_and_disasm(pe):
                 got_d = struct.unpack("<d", pe.read(ptr, 8))[0]
                 assert got_d == exp_d, f"fmul target at {fa:#x} -> {ptr:#x} = {got_d} != {exp_d}"
 
+            # Verify exact Layer 7 RO .xtls double targets via `fcomp qword ptr [addr]`
+            exp_fdist = 12.0 if preset == "realistic" else 14.0
+            exp_fsq = 324.0 if preset == "realistic" else 400.0
+            for fa, exp_d in [(0x042b78d2, exp_fdist), (0x042a869f, exp_fsq)]:
+                fb = mread(fa, 6)
+                assert fb[:2] == b"\xdc\x1d", f"bad fcomp opcode at {fa:#x}: {fb.hex()}"
+                ptr = struct.unpack_from("<I", fb, 2)[0]
+                got_d = struct.unpack("<d", pe.read(ptr, 8))[0]
+                assert got_d == exp_d, f"fcomp target at {fa:#x} -> {ptr:#x} = {got_d} != {exp_d}"
+
             # Verify NO 5-sub rule: max_subs reads are untouched!
             for a in MAX_SUBS_READ_ADDRS:
                 assert a not in mem, f"max_subs read modified at {a:#x}"
 
-    # Verify custom preset works (incl. Layer 6 off-the-ball overrides)
+    # Verify custom preset works (incl. Layer 6 off-the-ball, Layer 7 onball_pro, Layer 8 passing & Layer 9 combos)
     _, writes, logs, mread = make_lua(pe, [
         (r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
         (r"passcut_min_sq\s*=\s*529,", "passcut_min_sq = 484,"),
@@ -206,15 +217,29 @@ def test_presets_and_disasm(pe):
         (r"tu_clear_ticks\s*=\s*60,", "tu_clear_ticks = 72,"),
         (r"csr_chance_cd\s*=\s*24,", "csr_chance_cd = 18,"),
         (r"tasr_react_cd\s*=\s*24,", "tasr_react_cd = 15,"),
+        (r"feint_cd\s*=\s*24,", "feint_cd = 16,"),
+        (r"feint_dist\s*=\s*12,", "feint_dist = 14,"),
+        (r"shoot_e83_dist_sq\s*=\s*324,", "shoot_e83_dist_sq = 400,"),
+        (r"onepat2_cd\s*=\s*24,", "onepat2_cd = 16,"),
+        (r"pass_fwd_sc_cd\s*=\s*24,", "pass_fwd_sc_cd = 18,"),
+        (r"gk_clear_cd\s*=\s*72,", "gk_clear_cd = 96,"),
+        (r"side_make_sp_cd\s*=\s*3,", "side_make_sp_cd = 2,"),
     ])
-    assert len(writes) == 65, (len(writes), logs)
+    assert len(writes) == 101, (len(writes), logs)
     assert struct.unpack("<d", mread(0x01f16010, 8))[0] == 484.0
     assert struct.unpack("<f", mread(0x01f142f8, 4))[0] == 1444.0
     assert mread(0x0429fe47, 5) == b"\xb8" + struct.pack("<I", 72)
     assert mread(0x02d6a8fb, 5) == b"\xb8" + struct.pack("<I", 18)
     assert mread(0x0302347a, 5) == b"\xb8" + struct.pack("<I", 15)
+    assert mread(0x042b77f0, 5) == b"\xb8" + struct.pack("<I", 16)
+    assert mread(0x042bac8e, 5) == b"\xb8" + struct.pack("<I", 16)
+    assert mread(0x042b3ef8, 5) == b"\xb8" + struct.pack("<I", 18)
+    assert mread(0x042a11e3, 5) == b"\xb8" + struct.pack("<I", 96)
+    assert mread(0x02cf1d91, 3) == bytes.fromhex("8d1400")
+    assert struct.unpack("<d", pe.read(struct.unpack_from("<I", mread(0x042b78d2, 6), 2)[0], 8))[0] == 14.0
+    assert struct.unpack("<d", pe.read(struct.unpack_from("<I", mread(0x042a869f, 6), 2)[0], 8))[0] == 400.0
 
-    print("ok 1 - presets (vanilla/realistic/pro_competitive/custom), disasm boundaries, ref==1 floats, no 5-sub rule, no RetreatBlock")
+    print("ok 1 - presets (vanilla/realistic/pro_competitive/custom), disasm boundaries, ref==1 floats, RO .xtls swaps, no 5-sub rule, no RetreatBlock, no COM_MGR gates")
 
 
 def test_guards_and_rollback(pe):
@@ -226,7 +251,7 @@ def test_guards_and_rollback(pe):
     _, writes, logs, _ = make_lua(pe, [(r"^local ENABLED = true$", "local ENABLED = false")])
     assert len(writes) == 0 and any("ENABLED = false" in l for l in logs), logs
 
-    # All 6 layer toggles individually isolated
+    # All 9 layer toggles individually isolated
     toggle_cases = [
         ("ENABLE_PLAYBOOK",    14),
         ("ENABLE_THINK_UNITS",  2),
@@ -234,6 +259,9 @@ def test_guards_and_rollback(pe):
         ("ENABLE_TACTICS",      6),
         ("ENABLE_SUBS",        22),  # 24 sites - 2 unchanged HT deficits in realistic
         ("ENABLE_OFFBALL",      6),
+        ("ENABLE_ONBALL_PRO",  12),
+        ("ENABLE_PASSING",      7),
+        ("ENABLE_COMBOS",      17),
     ]
     all_toggles = [t for t, _ in toggle_cases]
     for keep, exp_n in toggle_cases:
@@ -246,7 +274,7 @@ def test_guards_and_rollback(pe):
     _, writes, logs, _ = make_lua(pe, ovs)
     assert len(writes) == 0 and any("all layer toggles are false" in l for l in logs), logs
 
-    # Idempotency (second init sees all 67 sites matching)
+    # Idempotency (second init sees all 103 sites matching)
     src = open(LUA_PATH, "r", encoding="utf-8").read()
     shared = {}
     logs = []
@@ -265,18 +293,22 @@ def test_guards_and_rollback(pe):
     g.memory = m_tbl
     mod = lua.execute(src.encode("utf-8"))
     mod[b"init"](lua.table())
-    assert len(writes) == 65
+    assert len(writes) == 101
     writes.clear()
     logs.clear()
     mod[b"init"](lua.table())
-    assert len(writes) == 0 and any("already active (67 sites match)" in l for l in logs), logs
+    assert len(writes) == 0 and any("already active (103 sites match)" in l for l in logs), logs
 
-    # Foreign byte abort (code site + data site + Layer 6 offball site)
+    # Foreign byte abort (code site + data site + Layer 6 offball + Layer 7 onball_pro + Layer 8 passing + Layer 9 combos)
     for bad_addr, bad_name in [
         (0x02d42361, "CB_DRIB_MIN"),
         (0x01f16010, "PASSCUT_MIN_SQ"),
         (0x02d70aca, "LB_CD_1"),
         (0x02d6a8fb, "CSR_CHANCE_CD"),
+        (0x042b77f0, "FEINT_CD"),
+        (0x042a9814, "SHOOT_E83_COM"),
+        (0x042b3ef8, "PASS_FWD_SC_CD"),
+        (0x02cf1d91, "SIDE_MAKE_SP_CD"),
     ]:
         pe_copy = PEImage(sys.argv[1])
         for va_lo, va_hi, raw_hi, rptr in pe_copy.secs:
@@ -286,8 +318,8 @@ def test_guards_and_rollback(pe):
         _, writes, logs, _ = make_lua(pe_copy)
         assert len(writes) == 0 and any(f"unexpected bytes at {bad_name}" in l for l in logs), (bad_name, logs)
 
-    # Atomic rollback on failed write mid-way (LB_CD_3, SA_STAM_CAP_MOV, TASR_REACT_CD)
-    for fail_addr in (0x02d7150f, 0x02d4830a, 0x0302347a):
+    # Atomic rollback on failed write mid-way (LB_CD_3, SA_STAM_CAP_MOV, TASR_REACT_CD, FEINT_CD, SIDE_MAKE_SP_CD)
+    for fail_addr in (0x02d7150f, 0x02d4830a, 0x0302347a, 0x042b77f0, 0x02cf1d91):
         _, writes, logs, mread = make_lua(pe, fail_write_at=fail_addr)
         assert any("rolled back" in l for l in logs), (hex(fail_addr), logs)
         for a, ln, _ in writes:
@@ -314,12 +346,24 @@ def test_guards_and_rollback(pe):
          (r"abp_repos_delay\s*=\s*0\.75,", "abp_repos_delay = 99,")],
         [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
          (r"tasr_react_cd\s*=\s*24,", "tasr_react_cd = 1,")],
+        [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
+         (r"feint_cd\s*=\s*24,", "feint_cd = 1,")],
+        [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
+         (r"feint_dist\s*=\s*12,", "feint_dist = 99,")],
+        [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
+         (r"shoot_e83_dist_sq\s*=\s*324,", "shoot_e83_dist_sq = 999,")],
+        [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
+         (r"drib_match_com\s*=\s*1,", "drib_match_com = 2,")],
+        [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
+         (r"pass_fwd_sc_cd\s*=\s*24,", "pass_fwd_sc_cd = 1,")],
+        [(r'^local PRESET = "realistic"$', 'local PRESET = "custom"'),
+         (r"side_make_sp_cd\s*=\s*3,", "side_make_sp_cd = 9,")],
     ]
     for ov in bad_cases:
         _, writes, logs, _ = make_lua(pe, ov)
         assert len(writes) == 0 and any("INVALID CONFIG" in l for l in logs), (ov, logs)
 
-    print("ok 2 - guards, 6 layer toggles, idempotency, foreign-byte abort, atomic rollback, config validation")
+    print("ok 2 - guards, 9 layer toggles, idempotency, foreign-byte abort, atomic rollback, config validation")
 
 
 def test_coexistence(pe):
@@ -371,7 +415,7 @@ def test_coexistence(pe):
         mod[b"init"](ctx)
 
         if fn == "MatchAI.lua":
-            assert len(mod_writes) == 65, f"MatchAI v3 failed to coexist: {logs}"
+            assert len(mod_writes) == 101, f"MatchAI v5 failed to coexist: {logs}"
         for addr, ln in mod_writes:
             for a in range(addr, addr + ln):
                 if a in owners and owners[a] != fn:
@@ -509,7 +553,52 @@ def test_emulation(pe):
         assert u_csr.reg_read(UC_X86_REG_EDX) == exp_csr // 3
         assert u_tas.reg_read(UC_X86_REG_EDX) == exp_tasr // 3
 
-    print("ok 4 - Unicorn CPU emulation: SubCheck_A, stamina clamps, CBDribble, KickOff, OverlapCB, CounterGK, Triangle, Shoot, Clear, LineBreak, PullAway, ChanceSpaceRun, TeamActionSpaceRun, SecondLineSpaceRun")
+    # 6) Layer 7 on-ball pro intelligence Unicorn emulations
+    for mem, exp_feint, exp_onepat in [
+        (real, 24, 24),
+        (pro,  12, 12),
+    ]:
+        # ThinkUnitFeint cooldown (eax) & branch polarity: elapsed=24 allows realistic, blocks vanilla(48)
+        assert emu_snippet(pe, mem, 0x042b77f0, 0x042b77f5, {}).reg_read(UC_X86_REG_EAX) == exp_feint
+        from unicorn.x86_const import UC_X86_REG_EDI
+        assert emu_snippet(pe, mem, 0x042b77f0, 0x042b7865, {UC_X86_REG_EDI: exp_feint}, max_ins=3).reg_read(UC_X86_REG_EIP) == 0x042b77f9
+        assert emu_snippet(pe, mem, 0x042b77f0, 0x042b7865, {UC_X86_REG_EDI: exp_feint - 1}, max_ins=3).reg_read(UC_X86_REG_EIP) == 0x042b7865
+
+        # ThinkUnitOnePattern combo cooldown (mov eax, imm; mov ecx, [ebp+0x10]; add eax, eax; add eax, eax)
+        assert emu_snippet(pe, mem, 0x042bac8e, 0x042bac93, {}).reg_read(UC_X86_REG_EAX) == exp_onepat
+        assert emu_snippet(pe, mem, 0x042bac96, 0x042bac9a, {UC_X86_REG_EAX: exp_onepat}, max_ins=2).reg_read(UC_X86_REG_EAX) == exp_onepat * 4
+
+        # Verify all 8 unlocked COM-level / card gates cleanly fall through as NOPs
+        for ga, ln in [
+            (0x042c6a82, 6),  # DRIB_MATCH_COM
+            (0x042c6af0, 2),  # DRIB_MATCH_CARD0
+            (0x042c4db7, 6),  # DRIB_BREAK_COM
+            (0x042c9c5a, 6),  # DRIB_AIM_COM
+            (0x042a9814, 6),  # SHOOT_E83_COM
+            (0x042a98c8, 6),  # SHOOT_E67_COM
+            (0x042a8489, 6),  # SHOOT_E83_CARD7
+            (0x042a7bfd, 6),  # SHOOT_E72_CARD7
+        ]:
+            assert emu_snippet(pe, mem, ga, ga + ln, {}, max_ins=ln).reg_read(UC_X86_REG_EIP) == ga + ln
+
+    # 7) Layer 8 passing/GK/dribble & Layer 9 SubConcept* combos Unicorn emulations
+    for mem, exp_pfwd, exp_gkclr, exp_gksh, exp_ms, exp_cr, exp_il, exp_lp in [
+        (real, 24, 72, 24, 3, 2, 4, 2),
+        (pro,  16, 96, 12, 2, 1, 2, 1),
+    ]:
+        assert emu_snippet(pe, mem, 0x042b3ef8, 0x042b3f02, {}).reg_read(UC_X86_REG_EAX) == exp_pfwd * 6
+        assert emu_snippet(pe, mem, 0x042a11e3, 0x042a11e8, {}).reg_read(UC_X86_REG_EAX) == exp_gkclr
+        assert emu_snippet(pe, mem, 0x042a13e6, 0x042a13eb, {}).reg_read(UC_X86_REG_EAX) == exp_gksh
+        assert emu_snippet(pe, mem, 0x042b5439, 0x042b543b, {}, max_ins=2).reg_read(UC_X86_REG_EIP) == 0x042b543b
+        assert emu_snippet(pe, mem, 0x042c5eb3, 0x042c5eb5, {}, max_ins=2).reg_read(UC_X86_REG_EIP) == 0x042c5eb5
+        assert emu_snippet(pe, mem, 0x02cf1d91, 0x02cf1d94, {UC_X86_REG_EAX: TPS}).reg_read(UC_X86_REG_EDX) == exp_ms * TPS
+        assert emu_snippet(pe, mem, 0x02cf0de5, 0x02cf0de8, {UC_X86_REG_EAX: TPS}).reg_read(UC_X86_REG_EAX) == exp_cr * TPS
+        assert emu_snippet(pe, mem, 0x02cfd418, 0x02cfd41e, {UC_X86_REG_EAX: TPS}).reg_read(UC_X86_REG_EAX) == exp_il * TPS
+        assert emu_snippet(pe, mem, 0x02cdbad2, 0x02cdbad6, {UC_X86_REG_EAX: TPS}).reg_read(UC_X86_REG_EAX) == exp_lp * TPS
+        assert emu_snippet(pe, mem, 0x02ce8a53, 0x02ce8a5d, {}).reg_read(UC_X86_REG_ECX) == exp_pfwd * 6
+        assert emu_snippet(pe, mem, 0x02cea619, 0x02cea621, {}).reg_read(UC_X86_REG_EDX) == exp_pfwd * 3
+
+    print("ok 4 - Unicorn CPU emulation: Layers 1-9 (incl. PassForward, GKClear, GKPassShort, EarlyCross, QuickTurn, SideRunMakeSpace, SideCrossRunning, SideInnerlap, LongPassFlick, DecoySide, SpaceRunToCenter)")
 
 
 def main():
@@ -521,7 +610,7 @@ def main():
     test_guards_and_rollback(pe)
     test_coexistence(pe)
     test_emulation(pe)
-    print("\nRESULT: all MatchAI v3 tests passed")
+    print("\nRESULT: all MatchAI v5 tests passed")
 
 
 if __name__ == "__main__":
