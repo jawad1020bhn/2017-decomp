@@ -1,9 +1,10 @@
--- MatchAI.lua v3: Next-Gen Competitive Pro AI + Off-the-Ball & Tactical Shape
--- across all PES 2017 AI layers (SubConcept* pressing/transitions, ThinkUnit*
--- on-ball decisions, ActionSelector* off-ball runners, ActionTeamActionSpaceRun
--- / ActionBasePosition off-the-ball & tactical shape, ZoneDefenceManager,
--- KeepAITacticsUnit* live tactics, and TeamMemberChange substitution timing &
--- thresholds) in one safe, self-contained Sider Lua module.
+-- MatchAI.lua v5: Next-Gen Competitive Pro AI + On-Ball Finishing, Skill Moves,
+-- 1v1, Passing/GK Distribution & Offensive Combinations across all PES 2017 AI
+-- layers (SubConcept* pressing/transitions/combos, ThinkUnit* on-ball decisions,
+-- passing, GK distribution & finishing, ActionSelector* off-ball runners,
+-- ActionTeamActionSpaceRun / ActionBasePosition off-the-ball & tactical shape,
+-- ZoneDefenceManager, KeepAITacticsUnit* live tactics, TeamMemberChange
+-- substitution timing & thresholds) in one safe, self-contained Sider Lua module.
 --
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
@@ -12,21 +13,22 @@
 -- Design guarantees:
 --   * Strictly OPEN PLAY: SubConceptRetreatBlockCreate / RetreatCrossBlockCreate
 --     ("Compact Block When Protecting a Lead" / parking the bus) are NEVER touched.
+--   * Strictly NO COM-level difficulty-table unlocks in COM_MGR (0x0428eb90..0x0428eca9).
 --   * Strictly NO 5-substitutions rule: competition max_subs reads from
 --     *([0x025a9e68]+0x138)+0x18 are never modified.
 --   * Strictly NO cheat buffs: decisions, timing, reaction windows, and
 --     positioning only - never player attributes/stamina/shot power.
---   * Zero code-cave bytes: all 67 patches rewrite verified, v4==v5-identical
+--   * Zero code-cave bytes: all 103 patches rewrite verified, v4==v5-identical
 --     inline instruction bytes (or ref==1 unique constants).
---   * Zero shared .srdata writes: fmul swaps point to verified read-only
---     doubles already present in PES2017.exe .xtls (0.5..12.0).
+--   * Zero shared .srdata writes: fmul/fcomp swaps point to verified read-only
+--     doubles already present in PES2017.exe .xtls.
 --   * Zero overlap with all 16 other Sider modules in sider/.
 --   * Full pre-flight byte check + atomic rollback on any partial write failure.
 --   * Symmetry note: Action* / ActionSelector* / SubConcept* / ThinkUnit* patches
 --     run in shared AI routines and therefore enhance BOTH teams' AI-controlled
---     off-the-ball players (your 10 AI teammates AND the CPU's). Without a code
---     cave (only 9 B RX free in .link), inline patches cannot inject a new
---     user-team-only branch.
+--     players (your 10 AI teammates AND the CPU's). Without a code cave (only
+--     9 B RX free in .link), inline patches cannot inject a new user-team-only
+--     branch.
 --
 -- What MatchAI v3 upgrades:
 --
@@ -85,6 +87,52 @@
 --        (1.5s -> 0.75s/0.5s via RO .xtls double) so players snap back into
 --        formation faster instead of bailing out early.
 --
+--   7. Layer 7 - On-Ball Pro Intelligence: Finishing, Skill Moves & 1v1 (ENABLE_ONBALL_PRO)
+--      * ThinkUnitFeint::check (x2): cuts consecutive skill-move cooldown
+--        (48 -> 24/12 ticks = 1.0s -> 0.5s/0.25s) and widens feint engagement
+--        distance vs nearest defender (10m -> 12m/14m via RO .xtls double).
+--      * ThinkUnitDribbleMatchUp (x2): unlocks COM-level lockout & skill-card
+--        gate for 1v1 lane-blocked MatchUp feint (FEINT sub=9); still enforces
+--        attacking-angle >= 60 deg and space >= 30 checks.
+--      * ThinkUnitDribbleBreakThrough & ThinkUnitDribbleAim (x2): unlock
+--        COM-level lockout gates ([table + com_level*4 + 0xac]) so pro dribble
+--        take-ons run at every difficulty.
+--      * ThinkUnitShoot::f2 (x2): unlock COM-level lockouts for Eval_83ee
+--        (shoot_type=3 GK-aware curled/finesse shot, mapped to 4) and Eval_674a
+--        (shoot_type=2 close-range/angle shot).
+--      * ThinkUnitShoot::Eval_83ee & Eval_72d8 (x3): unlock card_id=7 finesse
+--        curl restriction (still enforces GK pos [eax+0x508], preferred foot,
+--        angle <= 90 deg, and LOS check) and widen Eval_83ee GK-aware finesse
+--        range (225 = 15m^2 -> 324/400 = 18m^2/20m^2 via RO .xtls double).
+--      * ThinkUnitOnePattern (x1): cuts attacking-pattern combo cooldown
+--        (4*48 = 192 -> 4*24 = 96 or 4*12 = 48 ticks = 4s -> 2s/1s).
+--      * Scope note: ThinkUnitShoot exposes shoot_type 1..5 (mapped via
+--        0x01f54410 -> [0,2,2,4,7,2,2,2]); no separate AI chip/lob-shot branch
+--        was confirmed in ThinkUnitShoot. [0x25a9e68]+0x188+4 behaves like a
+--        per-frame RNG byte (0x41/0x0a checks in Eval_72d8), and KNUCKLE_SHOT
+--        (card_id=8) is intentionally left vanilla.
+--
+--   8. Layer 8 - Passing, GK Distribution & Build-Up (ENABLE_PASSING, 7 sites)
+--      * ThinkUnitPassForward / PassSideChange: cuts 6s cooldown -> 3s/2s.
+--      * ThinkUnitPassEarlyCross: unlocks card_id=0xe / style_id=3 gate so any
+--        well-placed winger can whip in early crosses.
+--      * ThinkUnitPassRotate: cuts midfield recycling cooldown (1s -> 0.5s/0.33s).
+--      * ThinkUnitDribbleQuickTurn: unlocks COM-style gate for sharp quick turns.
+--      * ThinkUnitGKClear: adds composure before panic long hoofs (1s -> 1.5s/2s).
+--      * ThinkUnitGKPassShort: cuts short build-up hesitation (1s -> 0.5s/0.25s).
+--      * KeepAITacticsUnitDribblePlayer: cuts "Feed Dribble Player" cooldown (1s -> 0.5s/0.33s).
+--
+--   9. Layer 9 - Offensive Combinations (ENABLE_COMBOS, 17 SubConcept* sites)
+--      * Cuts verified cooldowns (3s/4s/5s/6s/8s) across 17 non-Retreat attacking
+--        SubConcept* routines: LongPassFlick, LongPassLayOffAndBreakthrough,
+--        LongPassLayOffAndShoot, ForwardPassAndLayOff, PenetrateInsideOneTwo,
+--        SpaceRunToCenterForCreateSideSpace, ToCenterDecoySide,
+--        SpaceRunRelaySquarePass, SideCrossRunning, SideRunMakeSpace,
+--        SpaceRunToCreateSpaceForOneTouchPass, CreateSpaceOneTwo,
+--        SideOverlapAndSupport, SideOverlapAndSpaceRun, SideLongitudinalOneTwo,
+--        SideInnerlap, and OneTwoPassCutIn. (DisorderByOneTwo f3 has inverted
+--        polarity and is intentionally untouched.)
+--
 -- Note on tick rate: PES 2017 initializes get_tps() (0x04062429 -> [0x0255b740])
 -- to 48 ticks/s. Sites that rewrite `call 0x4062429` use `mov eax, IMM32` (5 B)
 -- calibrated to 48 ticks/s; all fmul/lea/add sites scale dynamically with get_tps().
@@ -113,6 +161,9 @@ local ENABLE_RUNNERS     = true   -- ActionSelector* off-ball runs & ZoneDefence
 local ENABLE_TACTICS     = true   -- KeepAITacticsUnit* live in-match tactics
 local ENABLE_SUBS        = true   -- TeamMemberChange substitution timing & thresholds
 local ENABLE_OFFBALL     = true   -- Off-the-ball runs & tactical base-position responsiveness
+local ENABLE_ONBALL_PRO  = true   -- match::ai::bp::* finishing, skill moves & 1v1 attacking
+local ENABLE_PASSING     = true   -- ThinkUnitPass*, QuickTurn, GK distribution & DribblePlayer
+local ENABLE_COMBOS      = true   -- 17 non-Retreat attacking SubConcept* combination cooldowns
 
 -- Preset selector: "realistic" (default), "pro_competitive", "vanilla", or "custom".
 --   * "realistic":       sharp modern competitive football (natural timings, open play).
@@ -207,6 +258,48 @@ local CUSTOM = {
     slsr_unit_cd      = 24,    -- SecondLineSpaceRun unit cooldown base ticks (48 vanilla, 24)
     tasr_react_cd     = 24,    -- TeamActionSpaceRun base ticks (/3: 48->16t vanilla, 24->8t)
     abp_repos_delay   = 0.75,  -- ActionBasePosition recompute delay (s, RO dbl: 1.5/0.75/0.5)
+
+    -- Layer 7: On-Ball Pro Intelligence (match::ai::bp::* finishing, skill moves & 1v1)
+    feint_cd          = 24,    -- ThinkUnitFeint consecutive skill-move cooldown (48=1.0s vanilla, 24=0.5s, 12=0.25s)
+    feint_dist        = 12,    -- ThinkUnitFeint max defender dist (m, RO dbl: 10/12/14)
+    drib_match_com    = 1,     -- 1 = unlock ThinkUnitDribbleMatchUp COM-level gate (FEINT sub=9)
+    drib_match_card0  = 1,     -- 1 = unlock ThinkUnitDribbleMatchUp card_id=0/style=0 gate (FEINT sub=9)
+    drib_break_com    = 1,     -- 1 = unlock ThinkUnitDribbleBreakThrough COM-level gate
+    drib_aim_com      = 1,     -- 1 = unlock ThinkUnitDribbleAim COM-level gate
+    shoot_e83_com     = 1,     -- 1 = unlock ThinkUnitShoot::f2 Eval_83ee COM-level gate (shoot_type=3)
+    shoot_e67_com     = 1,     -- 1 = unlock ThinkUnitShoot::f2 Eval_674a COM-level gate (shoot_type=2)
+    shoot_e83_card7   = 1,     -- 1 = unlock Eval_83ee card_id=7 finesse gate (keeps GK/foot/LOS checks)
+    shoot_e72_card7   = 1,     -- 1 = unlock Eval_72d8 card_id=7 finesse gate (keeps <=40m/foot checks)
+    shoot_e83_dist_sq = 324,   -- Eval_83ee shooter-to-GK dist^2 (225=15m vanilla, 324=18m, 400=20m)
+    onepat2_cd        = 24,    -- ThinkUnitOnePattern combo cooldown base (4*48=4s vanilla, 4*24=2s, 4*12=1s)
+
+    -- Layer 8: Passing, GK Distribution & Build-Up (7 sites)
+    pass_fwd_sc_cd    = 24,    -- PassForward/SideChange base ticks (6*48=6s vanilla, 6*24=3s, 6*16=2s)
+    pass_earlyx_card  = 1,     -- 1 = unlock PassEarlyCross card_id=0xe / style_id=3 gate
+    pass_rotate_cd    = 24,    -- PassRotate recycling cooldown (48=1s vanilla, 24=0.5s, 16=0.33s)
+    drib_qturn_style  = 1,     -- 1 = unlock DribbleQuickTurn COM-style gate
+    gk_clear_cd       = 72,    -- GKClear composure delay before hoofing (48=1s vanilla, 72=1.5s, 96=2s)
+    gk_passshort_cd   = 24,    -- GKPassShort build-up hesitation (48=1s vanilla, 24=0.5s, 12=0.25s)
+    keep_dribp_cd     = 24,    -- KeepAITacticsUnitDribblePlayer cooldown (48=1s vanilla, 24=0.5s, 16=0.33s)
+
+    -- Layer 9: Offensive Combinations (17 non-Retreat SubConcept* cooldowns)
+    lp_flick_cd       = 2,     -- LongPassFlick mult (4=vanilla, 2, 1)
+    lp_layoff_bt_cd   = 2,     -- LongPassLayOffAndBreakthrough mult (4=vanilla, 2, 1)
+    lp_layoff_sh_cd   = 4,     -- LongPassLayOffAndShoot mult (8=vanilla, 4, 2)
+    fwd_layoff_cd     = 2,     -- ForwardPassAndLayOff mult (4=vanilla, 2, 1)
+    pen_12_cd         = 2,     -- PenetrateInsideOneTwo mult (4=vanilla, 2, 1)
+    sr_cntr_side_cd   = 24,    -- SpaceRunToCenterForCreateSideSpace base (6*48=6s vanilla, 24=3s, 16=2s)
+    decoy_side_cd     = 24,    -- ToCenterDecoySide base (3*48=3s vanilla, 24=1.5s, 16=1s)
+    relay_sq_cd       = 2,     -- SpaceRunRelaySquarePass mult (4=vanilla, 2, 1)
+    side_cross_run_cd = 2,     -- SideCrossRunning mult (3=vanilla, 2, 1)
+    side_make_sp_cd   = 3,     -- SideRunMakeSpace mult (5=vanilla, 3, 2)
+    sr_onetouch_cd    = 2,     -- SpaceRunToCreateSpaceForOneTouchPass mult (4=vanilla, 2, 1)
+    create_12_cd      = 4,     -- CreateSpaceOneTwo mult (8=vanilla, 4, 2)
+    ovl_support_cd    = 2,     -- SideOverlapAndSupport mult (4=vanilla, 2, 1)
+    ovl_spacerun_cd   = 2,     -- SideOverlapAndSpaceRun mult (4=vanilla, 2, 1)
+    side_long_12_cd   = 2,     -- SideLongitudinalOneTwo mult (4=vanilla, 2, 1)
+    side_innerlap_cd  = 4,     -- SideInnerlap mult (8=vanilla, 4, 2)
+    one2_cutin_cd     = 2,     -- OneTwoPassCutIn mult (4=vanilla, 2, 1)
 }
 
 -- ======================= end of settings =========================
@@ -287,6 +380,45 @@ local PRESETS = {
         slsr_unit_cd      = 48,
         tasr_react_cd     = 48,
         abp_repos_delay   = 1.5,
+
+        feint_cd          = 48,
+        feint_dist        = 10,
+        drib_match_com    = 0,
+        drib_match_card0  = 0,
+        drib_break_com    = 0,
+        drib_aim_com      = 0,
+        shoot_e83_com     = 0,
+        shoot_e67_com     = 0,
+        shoot_e83_card7   = 0,
+        shoot_e72_card7   = 0,
+        shoot_e83_dist_sq = 225,
+        onepat2_cd        = 48,
+
+        pass_fwd_sc_cd    = 48,
+        pass_earlyx_card  = 0,
+        pass_rotate_cd    = 48,
+        drib_qturn_style  = 0,
+        gk_clear_cd       = 48,
+        gk_passshort_cd   = 48,
+        keep_dribp_cd     = 48,
+
+        lp_flick_cd       = 4,
+        lp_layoff_bt_cd   = 4,
+        lp_layoff_sh_cd   = 8,
+        fwd_layoff_cd     = 4,
+        pen_12_cd         = 4,
+        sr_cntr_side_cd   = 48,
+        decoy_side_cd     = 48,
+        relay_sq_cd       = 4,
+        side_cross_run_cd = 3,
+        side_make_sp_cd   = 5,
+        sr_onetouch_cd    = 4,
+        create_12_cd      = 8,
+        ovl_support_cd    = 4,
+        ovl_spacerun_cd   = 4,
+        side_long_12_cd   = 4,
+        side_innerlap_cd  = 8,
+        one2_cutin_cd     = 4,
     },
     realistic = {
         fcp_duration_1    = 7,
@@ -363,6 +495,45 @@ local PRESETS = {
         slsr_unit_cd      = 24,
         tasr_react_cd     = 24,
         abp_repos_delay   = 0.75,
+
+        feint_cd          = 24,
+        feint_dist        = 12,
+        drib_match_com    = 1,
+        drib_match_card0  = 1,
+        drib_break_com    = 1,
+        drib_aim_com      = 1,
+        shoot_e83_com     = 1,
+        shoot_e67_com     = 1,
+        shoot_e83_card7   = 1,
+        shoot_e72_card7   = 1,
+        shoot_e83_dist_sq = 324,
+        onepat2_cd        = 24,
+
+        pass_fwd_sc_cd    = 24,
+        pass_earlyx_card  = 1,
+        pass_rotate_cd    = 24,
+        drib_qturn_style  = 1,
+        gk_clear_cd       = 72,
+        gk_passshort_cd   = 24,
+        keep_dribp_cd     = 24,
+
+        lp_flick_cd       = 2,
+        lp_layoff_bt_cd   = 2,
+        lp_layoff_sh_cd   = 4,
+        fwd_layoff_cd     = 2,
+        pen_12_cd         = 2,
+        sr_cntr_side_cd   = 24,
+        decoy_side_cd     = 24,
+        relay_sq_cd       = 2,
+        side_cross_run_cd = 2,
+        side_make_sp_cd   = 3,
+        sr_onetouch_cd    = 2,
+        create_12_cd      = 4,
+        ovl_support_cd    = 2,
+        ovl_spacerun_cd   = 2,
+        side_long_12_cd   = 2,
+        side_innerlap_cd  = 4,
+        one2_cutin_cd     = 2,
     },
     pro_competitive = {
         fcp_duration_1    = 8,
@@ -439,7 +610,59 @@ local PRESETS = {
         slsr_unit_cd      = 16,
         tasr_react_cd     = 15,
         abp_repos_delay   = 0.5,
+
+        feint_cd          = 12,
+        feint_dist        = 14,
+        drib_match_com    = 1,
+        drib_match_card0  = 1,
+        drib_break_com    = 1,
+        drib_aim_com      = 1,
+        shoot_e83_com     = 1,
+        shoot_e67_com     = 1,
+        shoot_e83_card7   = 1,
+        shoot_e72_card7   = 1,
+        shoot_e83_dist_sq = 400,
+        onepat2_cd        = 12,
+
+        pass_fwd_sc_cd    = 16,
+        pass_earlyx_card  = 1,
+        pass_rotate_cd    = 16,
+        drib_qturn_style  = 1,
+        gk_clear_cd       = 96,
+        gk_passshort_cd   = 12,
+        keep_dribp_cd     = 16,
+
+        lp_flick_cd       = 1,
+        lp_layoff_bt_cd   = 1,
+        lp_layoff_sh_cd   = 2,
+        fwd_layoff_cd     = 1,
+        pen_12_cd         = 1,
+        sr_cntr_side_cd   = 16,
+        decoy_side_cd     = 16,
+        relay_sq_cd       = 1,
+        side_cross_run_cd = 1,
+        side_make_sp_cd   = 2,
+        sr_onetouch_cd    = 1,
+        create_12_cd      = 2,
+        ovl_support_cd    = 1,
+        ovl_spacerun_cd   = 1,
+        side_long_12_cd   = 1,
+        side_innerlap_cd  = 2,
+        one2_cutin_cd     = 1,
     },
+}
+
+-- Verified v4==v5 read-only .xtls double pointers encoded as `fcomp qword ptr [addr]`.
+local RO_FCOMP_FEINT_DIST = {
+    [10] = "dc1d60d0ef01", -- 10.0m (vanilla)
+    [12] = "dc1df8aaf001", -- 12.0m
+    [14] = "dc1d180df101", -- 14.0m
+}
+
+local RO_FCOMP_FINESSE_SQ = {
+    [225] = "dc1d20abf001", -- 15m^2 (vanilla)
+    [324] = "dc1d4045f101", -- 18m^2
+    [400] = "dc1dc0d3ef01", -- 20m^2
 }
 
 -- Verified v4==v5 read-only .xtls double pointers encoded as `fmul qword ptr [addr]`.
@@ -487,6 +710,7 @@ local MAP_ADD_2_1       = { [2] = "01c0",         [1] = "9090" }
 local MAP_EAX_3_2_1     = { [3] = "8d0440",       [2] = "01c090",       [1] = "909090" }
 local MAP_EAX_4_2_1     = { [4] = "01c001c0",     [2] = "01c09090",     [1] = "90909090" }
 local MAP_EAX_5_3_2     = { [5] = "8d0480",       [3] = "8d0440",       [2] = "01c090" }
+local MAP_EDX_5_3_2     = { [5] = "8d1480",       [3] = "8d1440",       [2] = "8d1400" }
 local MAP_EAX_8_4_2     = { [8] = "01c001c001c0", [4] = "01c001c09090", [2] = "01c090909090" }
 local MAP_EAX_8_10_12   = { [8] = "01c001c001c0", [10] = "8d048001c090",[12] = "8d0440c1e002" }
 local MAP_ECX_10_5_3    = { [10] = "8d0c8001c9",  [5] = "8d0c809090",   [3] = "8d0c409090" }
@@ -650,6 +874,84 @@ local SITES = {
       addr = 0x0302347a, orig_hex = "e8aaef0301",           kind = "tps_mov", vanilla = 48 },
     { name = "ABP_REPOS_DELAY",   group = "offball", key = "abp_repos_delay",
       addr = 0x0300d7c8, orig_hex = "dc0df890f001",         kind = "table", map = RO_FMUL },
+
+    -- ===== Layer 7: On-Ball Pro Intelligence (match::ai::bp::* finishing, skill moves & 1v1) =====
+    { name = "FEINT_CD",          group = "onball_pro", key = "feint_cd",
+      addr = 0x042b77f0, orig_hex = "e834acdaff",           kind = "tps_mov", vanilla = 48 },
+    { name = "FEINT_DIST",        group = "onball_pro", key = "feint_dist",
+      addr = 0x042b78d2, orig_hex = "dc1d60d0ef01",         kind = "table", map = RO_FCOMP_FEINT_DIST },
+    { name = "DRIB_MATCH_COM",    group = "onball_pro", key = "drib_match_com",
+      addr = 0x042c6a82, orig_hex = "0f84a1000000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "DRIB_MATCH_CARD0",  group = "onball_pro", key = "drib_match_card0",
+      addr = 0x042c6af0, orig_hex = "7437",                 patch_hex = "9090",         kind = "toggle_hex" },
+    { name = "DRIB_BREAK_COM",    group = "onball_pro", key = "drib_break_com",
+      addr = 0x042c4db7, orig_hex = "0f84dc030000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "DRIB_AIM_COM",      group = "onball_pro", key = "drib_aim_com",
+      addr = 0x042c9c5a, orig_hex = "0f8425020000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "SHOOT_E83_COM",     group = "onball_pro", key = "shoot_e83_com",
+      addr = 0x042a9814, orig_hex = "0f848c000000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "SHOOT_E67_COM",     group = "onball_pro", key = "shoot_e67_com",
+      addr = 0x042a98c8, orig_hex = "0f8487000000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "SHOOT_E83_CARD7",   group = "onball_pro", key = "shoot_e83_card7",
+      addr = 0x042a8489, orig_hex = "0f84d0010000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "SHOOT_E72_CARD7",   group = "onball_pro", key = "shoot_e72_card7",
+      addr = 0x042a7bfd, orig_hex = "0f8487000000",         patch_hex = "909090909090", kind = "toggle_hex" },
+    { name = "SHOOT_E83_DIST_SQ", group = "onball_pro", key = "shoot_e83_dist_sq",
+      addr = 0x042a869f, orig_hex = "dc1d20abf001",         kind = "table", map = RO_FCOMP_FINESSE_SQ },
+    { name = "ONEPAT2_CD",        group = "onball_pro", key = "onepat2_cd",
+      addr = 0x042bac8e, orig_hex = "e89677daff",           kind = "tps_mov", vanilla = 48 },
+
+    -- ===== Layer 8: Passing, GK Distribution & Build-Up (7 sites) =====
+    { name = "PASS_FWD_SC_CD",    group = "passing", key = "pass_fwd_sc_cd",
+      addr = 0x042b3ef8, orig_hex = "e82ce5daff",           kind = "tps_mov", vanilla = 48 },
+    { name = "PASS_EARLYX_CARD",  group = "passing", key = "pass_earlyx_card",
+      addr = 0x042b5439, orig_hex = "7446",                 patch_hex = "9090", kind = "toggle_hex" },
+    { name = "PASS_ROTATE_CD",    group = "passing", key = "pass_rotate_cd",
+      addr = 0x042b5b60, orig_hex = "e8c4c8daff",           kind = "tps_mov", vanilla = 48 },
+    { name = "DRIB_QTURN_STYLE",  group = "passing", key = "drib_qturn_style",
+      addr = 0x042c5eb3, orig_hex = "7478",                 patch_hex = "9090", kind = "toggle_hex" },
+    { name = "GK_CLEAR_CD",       group = "passing", key = "gk_clear_cd",
+      addr = 0x042a11e3, orig_hex = "e84112dcff",           kind = "tps_mov", vanilla = 48 },
+    { name = "GK_PASSSHORT_CD",   group = "passing", key = "gk_passshort_cd",
+      addr = 0x042a13e6, orig_hex = "e83e10dcff",           kind = "tps_mov", vanilla = 48 },
+    { name = "KEEP_DRIBPLAYER_CD",group = "passing", key = "keep_dribp_cd",
+      addr = 0x02d427d7, orig_hex = "e84dfc3101",           kind = "tps_mov", vanilla = 48 },
+
+    -- ===== Layer 9: Offensive Combinations (17 non-Retreat SubConcept* cooldowns) =====
+    { name = "LP_FLICK_CD",       group = "combos", key = "lp_flick_cd",
+      addr = 0x02cdbad2, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "LP_LAYOFF_BT_CD",   group = "combos", key = "lp_layoff_bt_cd",
+      addr = 0x02cdfae4, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "LP_LAYOFF_SH_CD",   group = "combos", key = "lp_layoff_sh_cd",
+      addr = 0x02ce1f65, orig_hex = "01c001c001c0",         kind = "table", map = MAP_EAX_8_4_2 },
+    { name = "FWD_LAYOFF_CD",     group = "combos", key = "fwd_layoff_cd",
+      addr = 0x02ce27cf, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "PEN_12_CD",         group = "combos", key = "pen_12_cd",
+      addr = 0x02ce706b, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "SR_CNTR_SIDE_CD",   group = "combos", key = "sr_cntr_side_cd",
+      addr = 0x02ce8a53, orig_hex = "e8d1993701",           kind = "tps_mov", vanilla = 48 },
+    { name = "DECOY_SIDE_CD",     group = "combos", key = "decoy_side_cd",
+      addr = 0x02cea619, orig_hex = "e80b7e3701",           kind = "tps_mov", vanilla = 48 },
+    { name = "RELAY_SQ_CD",       group = "combos", key = "relay_sq_cd",
+      addr = 0x02cec1df, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "SIDE_CROSS_RUN_CD", group = "combos", key = "side_cross_run_cd",
+      addr = 0x02cf0de5, orig_hex = "8d0440",               kind = "table", map = MAP_EAX_3_2_1 },
+    { name = "SIDE_MAKE_SP_CD",   group = "combos", key = "side_make_sp_cd",
+      addr = 0x02cf1d91, orig_hex = "8d1480",               kind = "table", map = MAP_EDX_5_3_2 },
+    { name = "SR_ONETOUCH_CD",    group = "combos", key = "sr_onetouch_cd",
+      addr = 0x02cf4322, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "CREATE_12_CD",      group = "combos", key = "create_12_cd",
+      addr = 0x02cf63ae, orig_hex = "01c001c001c0",         kind = "table", map = MAP_EAX_8_4_2 },
+    { name = "OVL_SUPPORT_CD",    group = "combos", key = "ovl_support_cd",
+      addr = 0x02cf8534, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "OVL_SPACERUN_CD",   group = "combos", key = "ovl_spacerun_cd",
+      addr = 0x02cfaad6, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "SIDE_LONG_12_CD",   group = "combos", key = "side_long_12_cd",
+      addr = 0x02cfbeaa, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
+    { name = "SIDE_INNERLAP_CD",  group = "combos", key = "side_innerlap_cd",
+      addr = 0x02cfd418, orig_hex = "01c001c001c0",         kind = "table", map = MAP_EAX_8_4_2 },
+    { name = "ONE2_CUTIN_CD",     group = "combos", key = "one2_cutin_cd",
+      addr = 0x02cffbc5, orig_hex = "01c001c0",             kind = "table", map = MAP_EAX_4_2_1 },
 }
 
 local RANGES = {
@@ -702,6 +1004,28 @@ local RANGES = {
     csr_chance_cd     = { 6, 96 },
     slsr_unit_cd      = { 6, 96 },
     tasr_react_cd     = { 6, 96 },
+
+    feint_cd          = { 6, 96 },
+    drib_match_com    = { 0, 1 },
+    drib_match_card0  = { 0, 1 },
+    drib_break_com    = { 0, 1 },
+    drib_aim_com      = { 0, 1 },
+    shoot_e83_com     = { 0, 1 },
+    shoot_e67_com     = { 0, 1 },
+    shoot_e83_card7   = { 0, 1 },
+    shoot_e72_card7   = { 0, 1 },
+    onepat2_cd        = { 6, 96 },
+
+    pass_fwd_sc_cd    = { 6, 96 },
+    pass_earlyx_card  = { 0, 1 },
+    pass_rotate_cd    = { 6, 96 },
+    drib_qturn_style  = { 0, 1 },
+    gk_clear_cd       = { 12, 144 },
+    gk_passshort_cd   = { 6, 96 },
+    keep_dribp_cd     = { 6, 96 },
+
+    sr_cntr_side_cd   = { 6, 96 },
+    decoy_side_cd     = { 6, 96 },
 }
 
 local function hex(data)
@@ -742,6 +1066,9 @@ local function resolve_config()
     if type(ENABLE_TACTICS) ~= "boolean" then return nil, "ENABLE_TACTICS must be true or false" end
     if type(ENABLE_SUBS) ~= "boolean" then return nil, "ENABLE_SUBS must be true or false" end
     if type(ENABLE_OFFBALL) ~= "boolean" then return nil, "ENABLE_OFFBALL must be true or false" end
+    if type(ENABLE_ONBALL_PRO) ~= "boolean" then return nil, "ENABLE_ONBALL_PRO must be true or false" end
+    if type(ENABLE_PASSING) ~= "boolean" then return nil, "ENABLE_PASSING must be true or false" end
+    if type(ENABLE_COMBOS) ~= "boolean" then return nil, "ENABLE_COMBOS must be true or false" end
     if type(PRESET) ~= "string" then return nil, "PRESET must be a string" end
 
     local cfg
@@ -823,8 +1150,11 @@ local function group_enabled(group)
     if group == "think"    then return ENABLE_THINK_UNITS end
     if group == "runners"  then return ENABLE_RUNNERS end
     if group == "tactics"  then return ENABLE_TACTICS end
-    if group == "subs"     then return ENABLE_SUBS end
-    if group == "offball"  then return ENABLE_OFFBALL end
+    if group == "subs"       then return ENABLE_SUBS end
+    if group == "offball"    then return ENABLE_OFFBALL end
+    if group == "onball_pro" then return ENABLE_ONBALL_PRO end
+    if group == "passing"    then return ENABLE_PASSING end
+    if group == "combos"     then return ENABLE_COMBOS end
     return false
 end
 
@@ -836,8 +1166,8 @@ local function rollback(written)
 end
 
 function m.init(ctx)
-    log("MatchAI v3: Next-Gen Competitive Pro AI + Off-the-Ball & Tactical Shape "
-        .. "(open play; NO RetreatBlock; NO 5-sub rule; NO cheat buffs)")
+    log("MatchAI v5: Next-Gen Competitive Pro AI + Passing, GK Distribution & Combos "
+        .. "(open play; NO RetreatBlock; NO COM_MGR gates; NO 5-sub rule; NO cheat buffs)")
 
     local cfg, fault = resolve_config()
     if fault then
@@ -850,13 +1180,18 @@ function m.init(ctx)
         return
     end
 
-    if not (ENABLE_PLAYBOOK or ENABLE_THINK_UNITS or ENABLE_RUNNERS or ENABLE_TACTICS or ENABLE_SUBS or ENABLE_OFFBALL) then
+    if not (ENABLE_PLAYBOOK or ENABLE_THINK_UNITS or ENABLE_RUNNERS or ENABLE_TACTICS
+            or ENABLE_SUBS or ENABLE_OFFBALL or ENABLE_ONBALL_PRO
+            or ENABLE_PASSING or ENABLE_COMBOS) then
         log("MatchAI: all layer toggles are false; nothing written")
         return
     end
 
     local plan = {}
-    local counts = { playbook = 0, think = 0, runners = 0, tactics = 0, subs = 0, offball = 0 }
+    local counts = {
+        playbook = 0, think = 0, runners = 0, tactics = 0,
+        subs = 0, offball = 0, onball_pro = 0, passing = 0, combos = 0,
+    }
     local n_same = 0
 
     for _, site in ipairs(SITES) do
@@ -894,8 +1229,11 @@ function m.init(ctx)
     if not WRITE then
         log(string.format(
             "MatchAI: WRITE = false; all checks passed for preset=%s "
-            .. "(playbook=%d think=%d runners=%d tactics=%d subs=%d offball=%d, %d already matching)",
-            PRESET, counts.playbook, counts.think, counts.runners, counts.tactics, counts.subs, counts.offball, n_same))
+            .. "(playbook=%d think=%d runners=%d tactics=%d subs=%d offball=%d onball_pro=%d "
+            .. "passing=%d combos=%d, %d already matching)",
+            PRESET, counts.playbook, counts.think, counts.runners, counts.tactics,
+            counts.subs, counts.offball, counts.onball_pro,
+            counts.passing, counts.combos, n_same))
         return
     end
 
@@ -915,15 +1253,20 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "MatchAI v3: installed preset=%s "
-        .. "(playbook=%d think=%d runners=%d tactics=%d subs=%d offball=%d, %d unchanged, 0 cave bytes) "
+        "MatchAI v5: installed preset=%s "
+        .. "(playbook=%d think=%d runners=%d tactics=%d subs=%d offball=%d onball_pro=%d "
+        .. "passing=%d combos=%d, %d unchanged, 0 cave bytes) "
         .. "[press=%gs/%gs counter=%gs->%gs/%gx side=%gs gk=%gx tri=%gx/%gx mf=%gx/%gx "
         .. "passCut=%d layoff=%d | shoot=%gx clr=%dt | lb=%dt ovl=%gx/%gx pa=%gx/%dt zdm=%gx | "
         .. "CBdrib=%d' open=%d' shots=%d/%d highLine=%d ko=%gx | stamCap=%d%% "
         .. "agg=%d'/%d' bal=%d'/%d'/%d' con=%d' htDef=%d/%d sb=%d'/%d' sc=%d'/%d' | "
-        .. "offball csr=%dt/3 slsr=%gs/%gs/%dt tasr=%dt/3 abp=%gs]",
+        .. "offball csr=%dt/3 slsr=%gs/%gs/%dt tasr=%dt/3 abp=%gs | "
+        .. "pro feint=%dt/%dm drib=%d/%d/%d/%d shoot=%d/%d/%d/%d/sq%d onepat=%dt | "
+        .. "pass fwd=%dt earlyX=%d rot=%dt qturn=%d gkClr=%dt gkShort=%dt keepDrib=%dt]",
         PRESET,
-        counts.playbook, counts.think, counts.runners, counts.tactics, counts.subs, counts.offball, n_same,
+        counts.playbook, counts.think, counts.runners, counts.tactics,
+        counts.subs, counts.offball, counts.onball_pro,
+        counts.passing, counts.combos, n_same,
         cfg.fcp_duration_1, cfg.fcp_duration_2,
         cfg.fc_delay, cfg.fc_window, cfg.fc_max_ticks,
         cfg.sc_flank_window, cfg.cagk_cooldown,
@@ -942,7 +1285,13 @@ function m.init(ctx)
         45 + cfg.sb_b1_early, 45 + cfg.sb_b1_late,
         45 + cfg.sc_second_min, 45 + cfg.sc_third_min,
         cfg.csr_chance_cd, cfg.slsr_wait_1, cfg.slsr_wait_2, cfg.slsr_unit_cd,
-        cfg.tasr_react_cd, cfg.abp_repos_delay))
+        cfg.tasr_react_cd, cfg.abp_repos_delay,
+        cfg.feint_cd, cfg.feint_dist,
+        cfg.drib_match_com, cfg.drib_match_card0, cfg.drib_break_com, cfg.drib_aim_com,
+        cfg.shoot_e83_com, cfg.shoot_e67_com, cfg.shoot_e83_card7, cfg.shoot_e72_card7,
+        cfg.shoot_e83_dist_sq, cfg.onepat2_cd,
+        cfg.pass_fwd_sc_cd, cfg.pass_earlyx_card, cfg.pass_rotate_cd,
+        cfg.drib_qturn_style, cfg.gk_clear_cd, cfg.gk_passshort_cd, cfg.keep_dribp_cd))
 end
 
 return m
