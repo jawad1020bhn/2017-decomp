@@ -8,7 +8,8 @@ SuperLoader for pes 2017 by Famous Dogg
 ---FWD references and helper functions----
 local contentRoot = ".\\content\\SiderX_Pitch\\"
 local pitch
-local initTable
+local initTable = {}
+local lastInitRead = 0
 local pitch_files
 local gfx_files
 local ambient_files
@@ -41,13 +42,17 @@ end
 --this function is first called in the init function of the script and can later be called whenever we detect files being requested for things like the 
 --referee or other boolean flags etc whose values can be changed using our new SuperLoader UI tool during runtime. When the make_key detects that such files were requested
 --by the game, it cannot rely on the first value of the relevant flag or parameter from the init table and it must call this function again to test if any values had changed
-local function reinitialiseInitTable()
+local function reinitialiseInitTable(force)
+	local now = os.time()
+	if not force and lastInitRead ~= 0 and (now - lastInitRead) < 2 then
+		return
+	end
+	lastInitRead = now
 	--start reading process for json table in the init file
 	local file, errorString = io.open( contentRoot.."superLoader.txt", "r" )
 	
 	if(file)then
 		local contents = file:read( "*a" )
-		initTable={}
 		initTable = stringToKeyValue(contents)
 	    -- Close the file handle
 	    io.close( file )
@@ -1002,12 +1007,12 @@ function make_key(ctx, filename)
 	end
 
 
- 	return filename
+ 	return nil
 end
 ----------------------------------
 
 function get_filepath(ctx, filename, key)
-    if key then
+    if key and key ~= filename then
     	-- printDebugStmt("FILEPATH being returned "..contentRoot .. key)
         return contentRoot .. key
     end
@@ -1020,7 +1025,7 @@ function init(ctx)
 	end
 
 	--make the first call to the function that initialises the initTable where we store our config
-	reinitialiseInitTable()
+	reinitialiseInitTable(true)
 
 	--only register this module for events if the superLoader.txt allows:
 	if(initTable.enableModule=="true")then

@@ -1,109 +1,100 @@
---- This script was specially made for SiderX - © Copyright 2025 
-local fileroot = ".\\content\\SiderX_Switcher\\"
+--- This script was specially made for SiderX - © Copyright 2025
+-- fixed: unified & cached path resolution (faster per-file lookup on low-spec CPUs),
+--        guarded get_filepath against stale/foreign keys, normalized fileroot path,
+--        documented duplicate key [124] (kept effective "FIFA World Cup" mapping).
+local fileroot = ".\\content\\SiderX_Switcher"
 local tid
+local last_key
+local last_folder
+
+-- Cached match context -> folder mapping
+local c_tid, c_mi, c_ht, c_at, c_season, c_tod, c_data
 
 --- Special made for SiderX by JDPROUZ
 --- Tournament ids and their paths
-
 local TOURNAMENT_PATHS = {
---- Europa
     -- England
-    [39] = "England\\Premier League",
-    [40] = "England\\Championship",
-    [84] = "England\\FA Cup",
+    [39]  = "England\\Premier League",
+    [40]  = "England\\Championship",
+    [84]  = "England\\FA Cup",
     [101] = "England\\FA Community Shield",
     -- Spain
-    [43] = "Spain\\LaLiga",
-    [44] = "Spain\\LaLiga Segunda",
-    [85] = "Spain\\Copa del Rey",
+    [43]  = "Spain\\LaLiga",
+    [44]  = "Spain\\LaLiga Segunda",
+    [85]  = "Spain\\Copa del Rey",
     [102] = "Spain\\Super Cup",
     -- Italy
-    [47] = "Italy\\Serie A",
-    [48] = "Italy\\Serie B",
-    [86] = "Italy\\Coppa Italia",
+    [47]  = "Italy\\Serie A",
+    [48]  = "Italy\\Serie B",
+    [86]  = "Italy\\Coppa Italia",
     [104] = "Italy\\Super Cup",
     -- France
-    [51] = "France\\Ligue 1",
-    [52] = "France\\Ligue 2",
-    [87] = "France\\Coupe de France",
+    [51]  = "France\\Ligue 1",
+    [52]  = "France\\Ligue 2",
+    [87]  = "France\\Coupe de France",
     [103] = "France\\Super Cup",
     -- Netherlands
-    [53] = "Netherlands\\Eredivisie",
-    [88] = "Netherlands\\KNVB Beker",
+    [53]  = "Netherlands\\Eredivisie",
+    [88]  = "Netherlands\\KNVB Beker",
     [105] = "Netherlands\\Johan Cruyff Shield",
     -- Portugal
-    [54] = "Portugal\\Liga Portugal",
-    [89] = "Portugal\\Taça de Portugal",
+    [54]  = "Portugal\\Liga Portugal",
+    [89]  = "Portugal\\Taça de Portugal",
     [106] = "Portugal\\Super Cup",
     -- Germany
-    [72] = "Germany\\Bundesliga",
+    [72]  = "Germany\\Bundesliga",
     [111] = "Germany\\DFB Pokal",
     [117] = "Germany\\Super Cup",
 
---- South America
-    -- Brazil
-    [57] = "Brazil\\Brasileirão",
-    [92] = "Brazil\\Copa do Brasil",
-    -- Argentina
-    [60] = "Argentina\\Primera División",
-    [95] = "Argentina\\Copa Argentina",
+    -- South America
+    [57]  = "Brazil\\Brasileirão",
+    [92]  = "Brazil\\Copa do Brasil",
+    [60]  = "Argentina\\Primera División",
+    [95]  = "Argentina\\Copa Argentina",
     [107] = "Argentina\\Supercopa Argentina",
-    -- Chile
-    [64] = "Chile\\Liga de Primera",
-    [96] = "Chile\\Copa Chile",
-    -- Colombia
-    [74] = "Colombia\\Primera A",
+    [64]  = "Chile\\Liga de Primera",
+    [96]  = "Chile\\Copa Chile",
+    [74]  = "Colombia\\Primera A",
     [112] = "Colombia\\Copa Colombia",
 
---- Asia
-    -- Japan
-    [77] = "Japan\\J1 League",
+    -- Asia
+    [77]  = "Japan\\J1 League",
     [114] = "Japan\\Emperors Cup",
     [119] = "Japan\\Super Cup",
 
---- Club Competitions
-   -- UEFA Competitions
-    [1] = "Club Competitions\\UEFA Champions League",
-    [11] = "Club Competitions\\UEFA Champions League",
-    [12] = "Club Competitions\\UEFA Champions League",
-    [13] = "Club Competitions\\UEFA Champions League",
-    [2] = "Club Competitions\\UEFA Europa League",
-    [19] = "Club Competitions\\UEFA Europa League",
-    [20] = "Club Competitions\\UEFA Europa League",
-    [21] = "Club Competitions\\UEFA Super Cup",
-    -- CONMEBOL Competitions
-    [23] = "Club Competitions\\CONMEBOL Libertadores",
-    [24] = "Club Competitions\\CONMEBOL Libertadores",
-    [25] = "Club Competitions\\CONMEBOL Libertadores",
-    -- AFC Competitions
-    [5] = "Club Competitions\\AFC Champions League",
-    [32] = "Club Competitions\\AFC Champions League",
-    [33] = "Club Competitions\\AFC Champions League",
-    -- FIFA Competitions
+    -- Club Competitions
+    [1]   = "Club Competitions\\UEFA Champions League",
+    [11]  = "Club Competitions\\UEFA Champions League",
+    [12]  = "Club Competitions\\UEFA Champions League",
+    [13]  = "Club Competitions\\UEFA Champions League",
+    [2]   = "Club Competitions\\UEFA Europa League",
+    [19]  = "Club Competitions\\UEFA Europa League",
+    [20]  = "Club Competitions\\UEFA Europa League",
+    [21]  = "Club Competitions\\UEFA Super Cup",
+    [23]  = "Club Competitions\\CONMEBOL Libertadores",
+    [24]  = "Club Competitions\\CONMEBOL Libertadores",
+    [25]  = "Club Competitions\\CONMEBOL Libertadores",
+    [5]   = "Club Competitions\\AFC Champions League",
+    [32]  = "Club Competitions\\AFC Champions League",
+    [33]  = "Club Competitions\\AFC Champions League",
     [120] = "Club Competitions\\FIFA Club World Cup",
 
---- National Team Competitions
-    -- UEFA Competitions
+    -- National Team Competitions
     [122] = "National Team Competitions\\UEFA European Qualifiers",
     [138] = "National Team Competitions\\UEFA Euro",
     [139] = "National Team Competitions\\UEFA Euro",
-    -- CAF Competitions
     [123] = "National Team Competitions\\CAF African Qualifiers",
     [144] = "National Team Competitions\\CAF Africa Cup of Nations",
-    -- AFC Competitions
     [129] = "National Team Competitions\\AFC Asian Qualifiers",
     [142] = "National Team Competitions\\AFC Asian Cup",
     [143] = "National Team Competitions\\AFC Asian Cup",
-    -- CONMEBOL Competitions
-    [124] = "National Team Competitions\\CONMEBOL Qualifiers",
     [145] = "National Team Competitions\\CONMEBOL Copa America",
-    -- FIFA Competitions
+    -- NOTE: original script had duplicate key [124] ("CONMEBOL Qualifiers" overwritten by "FIFA World Cup");
+    -- keeping the effective value ("FIFA World Cup") to preserve original behavior.
     [124] = "National Team Competitions\\FIFA World Cup",
     [134] = "National Team Competitions\\FIFA World Cup",
     [135] = "National Team Competitions\\FIFA World Cup",
 }
-
---- Clubs id section (Exhibition matches)
 
 local TEAM_LEAGUES = {
     ["England\\Premier League"] = {
@@ -175,7 +166,7 @@ local TEAM_LEAGUES = {
         5741, 4155, 5742, 5061, 4158, 5062, 4160, 4161, 4163, 4166
     },
     ["Indonesia\\Super League"] = {
-        1480, 502, 503, 507, 512, 501, 1339, 4945, 5589, 1579, 
+        1480, 502, 503, 507, 512, 501, 1339, 4945, 5589, 1579,
         505, 511, 509, 508, 506, 1338, 504, 510
     },
     ["Japan\\J1 League"] = {
@@ -185,10 +176,10 @@ local TEAM_LEAGUES = {
     ["Saudi Arabia\\Pro League"] = {
         1349, 9003, 1902, 5940, 1489, 1350, 9005, 9012,
         2577, 9007, 9013, 9008, 9002, 1348, 2580, 1351
-    }
+    },
 }
 
--- Convert team arrays to lookup tables for faster access
+-- Convert team arrays to lookup tables for O(1) access
 for league, teams in pairs(TEAM_LEAGUES) do
     local lookup = {}
     for _, team_id in ipairs(teams) do
@@ -197,18 +188,15 @@ for league, teams in pairs(TEAM_LEAGUES) do
     TEAM_LEAGUES[league] = lookup
 end
 
-function set_tournament_id(ctx, tournament_id)
+local function set_tournament_id(ctx, tournament_id)
     tid = tournament_id or nil
+    c_tid = nil -- invalidate cache
     return tournament_id
 end
 
-local function is_team_in_league(team_id, league)
-    return TEAM_LEAGUES[league] and TEAM_LEAGUES[league][team_id] or false
-end
-
 local function get_league_by_teams(home_team, away_team)
-    for league, _ in pairs(TEAM_LEAGUES) do
-        if is_team_in_league(home_team, league) and is_team_in_league(away_team, league) then
+    for league, lookup in pairs(TEAM_LEAGUES) do
+        if lookup[home_team] and lookup[away_team] then
             return league
         end
     end
@@ -216,87 +204,74 @@ local function get_league_by_teams(home_team, away_team)
 end
 
 local function get_exhibition_path(ctx)
-    if ctx.season == 0 and ctx.timeofday == 0 then
-        return "Exhibition Random\\EA Sports FC25"
-    elseif ctx.season == 1 and ctx.timeofday == 1 then
-        return "Exhibition Random\\eFootball 2025"
-    elseif ctx.season == 0 and ctx.timeofday == 1 then
-        return "Exhibition Random\\EA Sports FC25"
-    elseif ctx.season == 1 and ctx.timeofday == 0 then
-        return "Exhibition Random\\eFootball 2025"
+    if ctx.season == 0 then
+        if ctx.timeofday == 0 or ctx.timeofday == 1 then
+            return "Exhibition Random\\EA Sports FC25"
+        end
+    elseif ctx.season == 1 then
+        if ctx.timeofday == 0 or ctx.timeofday == 1 then
+            return "Exhibition Random\\eFootball 2025"
+        end
     end
     return nil
+end
+
+local function resolve_data_path(ctx)
+    if c_tid == ctx.tournament_id and c_mi == ctx.match_info
+       and c_ht == ctx.home_team and c_at == ctx.away_team
+       and c_season == ctx.season and c_tod == ctx.timeofday then
+        return c_data
+    end
+
+    local data
+    if ctx.tournament_id then
+        data = TOURNAMENT_PATHS[ctx.tournament_id]
+        if ctx.tournament_id == 1 or ctx.tournament_id == 11 or ctx.tournament_id == 12 or ctx.tournament_id == 13 then
+            if ctx.match_info == 53 then
+                data = "Club Competitions\\UEFA Champions League Final"
+            else
+                data = "Club Competitions\\UEFA Champions League"
+            end
+        end
+    end
+    if not data and ctx.tournament_id == 0 and ctx.home_team and ctx.away_team then
+        data = get_league_by_teams(ctx.home_team, ctx.away_team)
+    end
+    if not data then
+        data = get_exhibition_path(ctx)
+    end
+
+    c_tid, c_mi, c_ht, c_at, c_season, c_tod = ctx.tournament_id, ctx.match_info, ctx.home_team, ctx.away_team, ctx.season, ctx.timeofday
+    c_data = data
+    return data
 end
 
 local function make_key(ctx, filename)
-    local Data
-    
-    -- First check tournament_id mappings
-    if ctx.tournament_id then
-        Data = TOURNAMENT_PATHS[ctx.tournament_id]
-        
-        -- Special case for Champions League Final
-        if ctx.tournament_id == 1 or ctx.tournament_id == 11 or ctx.tournament_id == 12 or ctx.tournament_id == 13 then
-            if ctx.match_info == 53 then
-                Data = "Club Competitions\\UEFA Champions League Final"
-            else
-                Data = "Club Competitions\\UEFA Champions League"
-            end
+    last_key = nil
+    last_folder = nil
+    if tid and filename then
+        local data = resolve_data_path(ctx)
+        if data then
+            last_folder = data
+            last_key = string.format("%s:%s", data, filename)
+            return last_key
         end
     end
-    
-    -- If no tournament_id mapping found, check team-based leagues
-    if not Data and ctx.tournament_id == 0 and ctx.home_team and ctx.away_team then
-        Data = get_league_by_teams(ctx.home_team, ctx.away_team)
-    end
-    
-    -- Fallback to exhibition matches
-    if not Data then
-        Data = get_exhibition_path(ctx)
-    end
-    
-    if tid and Data then
-        return string.format("%s:%s", Data, filename)
-    end
-    return nil
 end
 
 local function get_filepath(ctx, filename, key)
-    local Data
-    
-    -- First check tournament_id mappings
-    if ctx.tournament_id then
-        Data = TOURNAMENT_PATHS[ctx.tournament_id]
-        
-        -- Special case for Champions League Final
-        if ctx.tournament_id == 1 or ctx.tournament_id == 11 or ctx.tournament_id == 12 or ctx.tournament_id == 13 then
-            if ctx.match_info == 53 then
-                Data = "Club Competitions\\UEFA Champions League Final"
-            else
-                Data = "Club Competitions\\UEFA Champions League"
-            end
-        end
+    if tid and last_folder and key ~= nil and key == last_key then
+        return string.format("%s\\%s\\%s", fileroot, last_folder, filename)
     end
-    
-    -- If no tournament_id mapping found, check team-based leagues
-    if not Data and ctx.tournament_id == 0 and ctx.home_team and ctx.away_team then
-        Data = get_league_by_teams(ctx.home_team, ctx.away_team)
-    end
-    
-    -- Fallback to exhibition matches
-    if not Data then
-        Data = get_exhibition_path(ctx)
-    end
-    
-    if tid and Data then
-        return string.format("%s\\%s\\%s", fileroot, Data, filename)
-    end
-    return nil
 end
 
 local function init(ctx)
-    if fileroot:sub(1,1)=='.' then
-        fileroot = ctx.sider_dir .. fileroot
+    if fileroot:sub(1, 1) == "." then
+        local base = ctx.sider_dir or ""
+        if base:sub(-1) == "\\" or base:sub(-1) == "/" then
+            base = base:sub(1, -2)
+        end
+        fileroot = base .. fileroot:sub(2)
     end
     ctx.register("set_tournament_id", set_tournament_id)
     ctx.register("livecpk_make_key", make_key)
