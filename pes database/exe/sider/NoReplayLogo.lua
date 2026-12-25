@@ -1,79 +1,108 @@
--- NoReplayLogo.lua v1: Removes the broadcast replay wipe logo transition (.usm + sound)
+-- NoReplayLogo.lua v2: Smart limiter for the broadcast replay wipe logo (.usm + SE_WIPE_IN_01)
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
 --
--- How PES 2017 renders replay transition logos:
---   FadeManager (0x026c4a84) holds 5 fade objects per slot (0..4). Slot [4] is
---   fade::Wipe (vtable 0x02267f04), which loads and plays the competition wipe video
---   from cpk_dat/common/menu/fade/*wipe*.usm (WEPESwipe, UCLwipe, UELwipe, ACLwipe,
---   USCwipe, JCwipe, LG1wipe, LG2wipe) and triggers "SE_WIPE_IN_01".
+-- What it does (smart pacing, max 2 replay wipe logos per match by default):
+--   FadeManager (0x026c4a84) slot [4] is fade::Wipe (vtable 0x02267f04), which plays
+--   cpk_dat/common/menu/fade/*wipe*.usm (WEPESwipe, UCLwipe, UELwipe, ACLwipe, etc.)
+--   and triggers "SE_WIPE_IN_01".
 --
--- What this module patches (27 bytes inline across 3 fade::Wipe methods, 0 cave bytes):
---   1. fade::Wipe::StartIn  (0x0410617e, __thiscall, 2 stack args -> ret 8):
---      Sets this->state (+0x04) = 2 (covered / complete), returns true (al = 1).
---      Skips opening/decoding the *wipe*.usm Sofdec2 movie file entirely.
---   2. fade::Wipe::StartOut (0x041061de, __thiscall, 1 stack arg -> ret 4):
---      Sets this->state (+0x04) = 0 (idle / complete), returns true (al = 1).
---      Skips movie player creation and "SE_WIPE_IN_01" sound trigger.
---   3. fade::Wipe::Update   (0x04106a16, __thiscall, 1 stack arg -> ret 4):
---      Immediate no-op return so no wipe frame/quad is ticked or drawn.
+--   With default settings (MAX_PER_MATCH = 2, SMART_SPLIT_HALVES = true):
+--     * 1st replay wipe in the match plays normally (count: 0 -> 1).
+--     * After the 1st wipe, ordinary replays (fouls/corners/throw-ins/shots) in the
+--       same half are skipped instantly (no .usm disk read, no Sofdec2 CPU decode,
+--       no SE_WIPE_IN_01, zero black screen).
+--     * The 2nd (and final) wipe is unlocked smartly when EITHER:
+--         - the match reaches the 2nd half / extra time (status+0x1168 >= 3 after a
+--           1st-half wipe), OR
+--         - a big moment fires: goal kickoff (restart == 1), penalty (restart == 6),
+--           or flagged penalty free-kick (restart == 5, +0x1520 == 1, +0x153d != 0).
+--     * Once count == MAX_PER_MATCH (2), every remaining wipe in the match is skipped
+--       instantly.
+--     * Counter resets automatically on every new match (Sider events: set_teams,
+--       set_conditions, after_set_conditions, enter_replay_gallery) AND in-cave on
+--       rematch (when match period drops from >= 3 back to 1).
 --
--- State-machine safety:
---   FadeManager::StartIn  (0x0410526a) enforces state == 0 (unless force != 0).
---   FadeManager::StartOut (0x041053d8 / 0x041054cd) enforces state == 2 (unless force != 0).
---   IsIdleOrCovered       (0x04105b03) returns 1 when state == 0 or state == 2.
---   All three methods are patched atomically as one unit (if any write fails, all
---   earlier writes are rolled back) so StartIn/StartOut state transitions never desync.
+-- Settings:
+--   MAX_PER_MATCH      = 2    (0 = remove replay wipe logo completely, like v1)
+--   SMART_SPLIT_HALVES = true (false = simply allow the first MAX_PER_MATCH wipes)
 --
--- Compatibility:
---   Works in-memory regardless of LiveCPK wipe overrides (Script_Switcher.lua,
---   Script_CustomCup.lua, etc.) — no .usm files need to be deleted or replaced.
---   Zero effect on gameplay, physics, AI, Master League, or the replay HUD controls
---   (game2dReplay.bin). Also saves disk reads & Sofdec2 CPU decode on low-spec PCs.
---   0 byte overlap with all other Sider modules (incl. NoFoulReplay.lua & LowSpecBoost.lua).
+-- Memory layout (verified pure zeros on v4 & v5, 0 overlap with all other 18 modules):
+--   * DATA     0x0298c000..0x0298c014 (20 B RW in .text padding 0x0298c000..0x0298c0e0)
+--   * CODE_IN  0x02e8b6c8..0x02e8b75f (151 B RWX in .trace hole 0x02e8b6c6..0x02e8b770)
+--   * CODE_OUT 0x03eeb050..0x03eeb0bc (108 B RWX in .trace hole 0x03eeb050..0x03eeb0d0)
+--   * Sites: StartIn (0x0410617e, 7 B, ret 8), StartOut (0x041061de, 7 B, ret 4),
+--     Update (0x04106a16, 6 B, ret 4). StartIn/StartOut/Update share data.active
+--     so a wipe either runs completely vanilla or skips completely — never desynced.
+--   * Null-checks every pointer along *(*(0x025a9e68)+0x124) (same chain used by
+--     NoFoulReplay.lua). Works above LiveCPK (Script_Switcher.lua / CustomCup).
+--   * Preserves replay HUD controls (game2dReplay.bin), gameplay, AI, and Master League.
+--   * Generated & Capstone-verified by replaylogo_cave.py.
 --
 -- Install: copy into sider/modules/ and add:
 --     lua.module = "NoReplayLogo.lua"
 --
--- Note: to also skip automatic free-kick/offside replays entirely, pair with NoFoulReplay.lua.
--- Uses only: log, memory.read, memory.write, string, ipairs, table, type.
+-- Uses only: log, memory.read, memory.write, string, math, ipairs, table, tonumber, type.
 
 local m = {}
 
 -- ============================ settings ============================
 
-local WRITE   = true   -- false = verify bytes and log only
-local ENABLED = true   -- master switch
+local WRITE              = true   -- false = verify bytes and log only
+local ENABLED            = true   -- master switch
+local MAX_PER_MATCH      = 2      -- max replay wipe logos per match (0 = remove completely)
+local SMART_SPLIT_HALVES = true   -- true = save 2nd+ wipe for 2H/ET or goal/penalty
 
 -- ======================= end of settings =========================
+
+local DATA     = 0x0298c000
+local DATA_LEN = 20
+local D_COUNT  = DATA + 0x00   -- u32: wipes shown this match
+local D_ACTIVE = DATA + 0x04   -- u32: 1 if current wipe runs vanilla, 0 if skipped
+local D_MAX    = DATA + 0x08   -- u32: MAX_PER_MATCH
+local D_SMART  = DATA + 0x0c   -- u32: 1 if SMART_SPLIT_HALVES else 0
+local D_LASTP  = DATA + 0x10   -- u32: match period of last shown wipe
+
+local CODE_IN  = 0x02e8b6c8
+local CODE_OUT = 0x03eeb050
+
+-- Generated by replaylogo_cave.py (test_replaylogo.py checks byte-for-byte match).
+local CODE_IN_HEX =
+    "53bb00c0980283790400740b837b0400745ae97300000031d2a1689e5a0285c0" ..
+    "74228b802401000085c074188b906811000083fa01750d837b10037207832300" ..
+    "83631000508b033b4308731f85c0742d837b0c0074275885c0742383fa037206" ..
+    "837b10037218e955f9050158836304005bc7410402000000b001c2080058ff03" ..
+    "c74304010000008953105b5589e5d9450856e926aa2701"
+
+local CODE_OUT_HEX =
+    "833d04c0980200740c5589e5d9450856e980b12100c7410400000000b001c204" ..
+    "00833d04c0980200740b5589e583ec68e997b92100c20400528b900c15000083" ..
+    "fa01742283fa06741d83fa05751283b82015000001750980b83d150000007506" ..
+    "5ae97e06fafe5ae98a06fafe"
 
 local SITES = {
     {
         name = "WIPE_START_IN",
         addr = 0x0410617e,
-        -- push ebp; mov ebp, esp; fld [ebp+8]; push esi; push -1; push ecx; fstp [esp]
-        orig = string.char(0x55, 0x89, 0xe5, 0xd9, 0x45, 0x08, 0x56, 0x6a, 0xff, 0x51, 0xd9, 0x1c),
-        -- mov dword ptr [ecx+4], 2; mov al, 1; ret 8
-        new  = string.char(0xc7, 0x41, 0x04, 0x02, 0x00, 0x00, 0x00, 0xb0, 0x01, 0xc2, 0x08, 0x00),
+        orig = "5589e5d9450856",   -- push ebp; mov ebp,esp; fld [ebp+8]; push esi
+        new  = "e94555d8fe9090",   -- jmp cave_start_in (0x02e8b6c8); nop; nop
     },
     {
         name = "WIPE_START_OUT",
         addr = 0x041061de,
-        -- push ebp; mov ebp, esp; fld [ebp+8]; push esi; push ecx; fstp [esp]; mov esi, ecx
-        orig = string.char(0x55, 0x89, 0xe5, 0xd9, 0x45, 0x08, 0x56, 0x51, 0xd9, 0x1c, 0x24, 0x89),
-        -- mov dword ptr [ecx+4], 0; mov al, 1; ret 4
-        new  = string.char(0xc7, 0x41, 0x04, 0x00, 0x00, 0x00, 0x00, 0xb0, 0x01, 0xc2, 0x04, 0x00),
+        orig = "5589e5d9450856",   -- push ebp; mov ebp,esp; fld [ebp+8]; push esi
+        new  = "e96d4edeff9090",   -- jmp cave_start_out (0x03eeb050); nop; nop
     },
     {
         name = "WIPE_UPDATE",
         addr = 0x04106a16,
-        -- push ebp; mov ebp, esp
-        orig = string.char(0x55, 0x89, 0xe5),
-        -- ret 4
-        new  = string.char(0xc2, 0x04, 0x00),
+        orig = "5589e583ec68",     -- push ebp; mov ebp,esp; sub esp, 0x68
+        new  = "e95646deff90",     -- jmp cave_update (0x03eeb071); nop
     },
 }
+
+local installed = false
 
 local function hex(s)
     local out = {}
@@ -83,11 +112,54 @@ local function hex(s)
     return table.concat(out)
 end
 
-function m.init(ctx)
-    log("NoReplayLogo v1: disables replay wipe logo (.usm + SE_WIPE_IN_01) via fade::Wipe")
+local function unhex(t)
+    local out = {}
+    for i = 1, #t, 2 do
+        out[#out + 1] = string.char(tonumber(string.sub(t, i, i + 1), 16))
+    end
+    return table.concat(out)
+end
 
-    if type(WRITE) ~= "boolean" or type(ENABLED) ~= "boolean" then
-        log("NoReplayLogo: INVALID CONFIG - WRITE and ENABLED must be boolean; nothing written")
+local function u32_bytes(v)
+    local out = {}
+    for i = 1, 4 do
+        out[i] = string.char(v % 256)
+        v = math.floor(v / 256)
+    end
+    return table.concat(out)
+end
+
+local function build_data()
+    return u32_bytes(0) .. u32_bytes(0) .. u32_bytes(MAX_PER_MATCH)
+        .. u32_bytes(SMART_SPLIT_HALVES and 1 or 0) .. u32_bytes(0)
+end
+
+local function reset_counter(ctx)
+    if not installed then return end
+    memory.write(D_COUNT, u32_bytes(0))
+    memory.write(D_ACTIVE, u32_bytes(0))
+    memory.write(D_LASTP, u32_bytes(0))
+end
+
+local function register_resets(ctx)
+    if ctx and ctx.register then
+        ctx.register("set_teams", reset_counter)
+        ctx.register("set_conditions", reset_counter)
+        ctx.register("after_set_conditions", reset_counter)
+        ctx.register("enter_replay_gallery", reset_counter)
+    end
+end
+
+function m.init(ctx)
+    log(string.format(
+        "NoReplayLogo v2: smart replay wipe limiter (max=%d/match, smart_split=%s)",
+        MAX_PER_MATCH, tostring(SMART_SPLIT_HALVES)))
+
+    if type(WRITE) ~= "boolean" or type(ENABLED) ~= "boolean"
+       or type(SMART_SPLIT_HALVES) ~= "boolean"
+       or type(MAX_PER_MATCH) ~= "number"
+       or MAX_PER_MATCH < 0 or MAX_PER_MATCH ~= math.floor(MAX_PER_MATCH) then
+        log("NoReplayLogo: INVALID CONFIG - check WRITE/ENABLED/SMART_SPLIT_HALVES/MAX_PER_MATCH; nothing written")
         return
     end
 
@@ -96,61 +168,119 @@ function m.init(ctx)
         return
     end
 
-    local plan = {}
-    local already = 0
+    local code_in = unhex(CODE_IN_HEX)
+    local code_out = unhex(CODE_OUT_HEX)
+    local data = build_data()
+    local blocks = {
+        { name = "DATA",     addr = DATA,     payload = data,     zeros = string.rep("\0", DATA_LEN) },
+        { name = "CODE_IN",  addr = CODE_IN,  payload = code_in,  zeros = string.rep("\0", #code_in) },
+        { name = "CODE_OUT", addr = CODE_OUT, payload = code_out, zeros = string.rep("\0", #code_out) },
+    }
+
+    -- Inspect all 3 hook sites
+    local matched_new = 0
+    local matched_orig = 0
     for _, s in ipairs(SITES) do
-        local cur = memory.read(s.addr, #s.orig)
-        if not cur or #cur ~= #s.orig then
+        local orig_b = unhex(s.orig)
+        local new_b = unhex(s.new)
+        local cur = memory.read(s.addr, #orig_b)
+        if not cur or #cur ~= #orig_b then
             log(string.format("NoReplayLogo: read failed at %s (0x%08x); nothing written", s.name, s.addr))
             return
         end
-        if cur == s.new then
-            already = already + 1
-        elseif cur ~= s.orig then
+        if cur == new_b then
+            matched_new = matched_new + 1
+        elseif cur == orig_b then
+            matched_orig = matched_orig + 1
+        else
             log(string.format(
                 "NoReplayLogo: unexpected bytes at %s (0x%08x): got %s, expected %s; nothing written",
-                s.name, s.addr, hex(cur), hex(s.orig)))
+                s.name, s.addr, hex(cur), s.orig))
             return
-        else
-            plan[#plan + 1] = s
         end
     end
 
-    if #plan == 0 then
-        log(string.format("NoReplayLogo: already active (%d site(s) match); nothing to write", already))
+    if matched_new == #SITES then
+        if memory.read(CODE_IN, #code_in) ~= code_in or memory.read(CODE_OUT, #code_out) ~= code_out then
+            log("NoReplayLogo: sites patched but cave code differs; nothing written")
+            return
+        end
+        if WRITE then
+            memory.write(D_MAX, u32_bytes(MAX_PER_MATCH))
+            memory.write(D_SMART, u32_bytes(SMART_SPLIT_HALVES and 1 or 0))
+            installed = true
+            register_resets(ctx)
+        end
+        log(string.format("NoReplayLogo: already active (3 site(s) match, settings refreshed: max=%d, smart=%s)",
+            MAX_PER_MATCH, tostring(SMART_SPLIT_HALVES)))
         return
     end
 
-    if already > 0 then
-        log(string.format(
-            "NoReplayLogo: partial state detected (%d already patched, %d pending); nothing written",
-            already, #plan))
+    if matched_new > 0 then
+        log(string.format("NoReplayLogo: partial state detected (%d new, %d orig); nothing written",
+            matched_new, matched_orig))
         return
+    end
+
+    for _, b in ipairs(blocks) do
+        local room = memory.read(b.addr, #b.payload)
+        if not room or #room ~= #b.payload then
+            log(string.format("NoReplayLogo: %s read failed at 0x%08x (%d bytes); nothing written",
+                b.name, b.addr, #b.payload))
+            return
+        end
+        if room ~= b.zeros then
+            log(string.format("NoReplayLogo: %s cave not empty at 0x%08x (%d bytes); nothing written",
+                b.name, b.addr, #b.payload))
+            return
+        end
     end
 
     if not WRITE then
-        log(string.format("NoReplayLogo: WRITE = false; all checks passed (%d site(s) ready)", #plan))
+        log(string.format("NoReplayLogo: WRITE = false; all checks passed (3 sites + %d+%d+%d B ready)",
+            DATA_LEN, #code_in, #code_out))
         return
     end
 
-    local written = {}
-    for _, s in ipairs(plan) do
-        memory.write(s.addr, s.new)
-        local after = memory.read(s.addr, #s.new)
-        written[#written + 1] = s
-        if after ~= s.new then
-            for i = #written, 1, -1 do
-                local w = written[i]
-                memory.write(w.addr, w.orig)
+    -- Write data + caves first, verify each, then patch all 3 sites atomically
+    local written_blocks = {}
+    for _, b in ipairs(blocks) do
+        memory.write(b.addr, b.payload)
+        written_blocks[#written_blocks + 1] = b
+        if memory.read(b.addr, #b.payload) ~= b.payload then
+            for i = #written_blocks, 1, -1 do
+                memory.write(written_blocks[i].addr, written_blocks[i].zeros)
             end
-            log(string.format(
-                "NoReplayLogo: write verify failed at %s (0x%08x); rolled back %d write(s)",
-                s.name, s.addr, #written))
+            log(string.format("NoReplayLogo: %s write verify failed at 0x%08x; rolled back", b.name, b.addr))
             return
         end
     end
 
-    log(string.format("RESULT: installed NoReplayLogo v1 (%d site(s), 27 bytes inline, 0 cave bytes)", #written))
+    local written_sites = {}
+    for _, s in ipairs(SITES) do
+        local orig_b = unhex(s.orig)
+        local new_b = unhex(s.new)
+        memory.write(s.addr, new_b)
+        written_sites[#written_sites + 1] = { addr = s.addr, orig = orig_b, name = s.name }
+        if memory.read(s.addr, #new_b) ~= new_b then
+            for i = #written_sites, 1, -1 do
+                memory.write(written_sites[i].addr, written_sites[i].orig)
+            end
+            for i = #written_blocks, 1, -1 do
+                memory.write(written_blocks[i].addr, written_blocks[i].zeros)
+            end
+            log(string.format(
+                "NoReplayLogo: write verify failed at %s (0x%08x); rolled back %d site(s) + %d block(s)",
+                s.name, s.addr, #written_sites, #written_blocks))
+            return
+        end
+    end
+
+    installed = true
+    register_resets(ctx)
+    log(string.format(
+        "RESULT: installed NoReplayLogo v2 (3 sites, %d+%d+%d B caves, max=%d/match, smart_split=%s)",
+        DATA_LEN, #code_in, #code_out, MAX_PER_MATCH, tostring(SMART_SPLIT_HALVES)))
 end
 
 return m
