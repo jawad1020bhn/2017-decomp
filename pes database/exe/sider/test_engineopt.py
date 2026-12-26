@@ -270,33 +270,32 @@ def main():
         assert got == exp, f"{nm} mismatch:\n  got={got.hex()}\n  exp={exp.hex()}"
     print(f"ok 1 - all 4 caves match engineopt_cave.py byte-for-byte ({33+24+18+len(rt_def)} B)")
 
-    # 2. Default install (51 ops), idempotency, live refresh, guards & rollback
+    # 2. Default install (9 ops), idempotency, live refresh, guards & rollback
     shared = {}
     mem, writes, logs = run_mod(pe, shared=shared)
-    # 6 LUT (3 code + 3 live data) + 1 postFX (Mirror only; LightEffect OFF!) + RT cave + RT hook + 42 spinlocks = 51 ops
-    assert len(writes) == 51, (len(writes), logs)
-    assert any("installed EngineOpt v4 (51 op(s), 0 already active" in l for l in logs), logs
-    assert any("mip_bias=off" in l and "max_aniso=off" in l and "bilinear=true" in l and "rt_budget=true(ms=false,m=true,lfx=false,dof=true,turf=false)" in l and "lightfx_skip=false" in l for l in logs), logs
+    # 6 LUT (3 code + 3 live data) + 1 postFX (Mirror only) + RT cave + RT hook = 9 ops (TUNE_SPINLOCKS=false!)
+    assert len(writes) == 9, (len(writes), logs)
+    assert any("installed EngineOpt v5 (9 op(s), 0 already active" in l for l in logs), logs
+    assert any("mip_bias=off" in l and "max_aniso=off" in l and "bilinear=true" in l and "rt_budget=true(ms=false,m=true,lfx=false,dof=true,turf=false)" in l and "lightfx_skip=false" in l and "spin=4000" in l for l in logs), logs
     assert bytes(mem.get(LIGHTEFFECT_RENDER + i, pe.read(LIGHTEFFECT_RENDER + i, 1)[0]) for i in range(3)) == b"\x55\x89\xe5"
     assert bytes(mem.get(ec.MIPBIAS_HOOK + i, pe.read(ec.MIPBIAS_HOOK + i, 1)[0]) for i in range(5)) == b"\x8b\x4f\x1c\x8b\x06"
     assert bytes(mem.get(ec.MAXANISO_HOOK + i, pe.read(ec.MAXANISO_HOOK + i, 1)[0]) for i in range(5)) == b"\x8b\x4f\x24\x8b\x06"
     _, w2, l2 = run_mod(pe, shared=shared)
-    assert len(w2) == 0 and any("already active (51 op(s) match)" in l for l in l2), l2
+    assert len(w2) == 0 and any("already active (9 op(s) match)" in l for l in l2), l2
 
     # Verify trailing padding after default shorter RT cave is pure 0xcc (before refresh extends it!)
     tail = bytes(mem[ec.RT_BUDGET_CAVE + i] for i in range(len(rt_def), ec.RT_BUDGET_CAVE_MAX))
     assert tail == b"\xcc" * (ec.RT_BUDGET_CAVE_MAX - len(rt_def))
 
-    # Refresh SPINLOCK_LIMIT 64 -> 128, HALF_MODELSHADOW_RT false -> true
+    # Refresh HALF_MODELSHADOW_RT false -> true (opt-in TUNE_SPINLOCKS still off!)
     _, w_ref, l_ref = run_mod(
         pe,
         shared=shared,
         overrides=[
-            (r"^local SPINLOCK_LIMIT\s*=\s*64", "local SPINLOCK_LIMIT = 128"),
             (r"^local HALF_MODELSHADOW_RT\s*=\s*false", "local HALF_MODELSHADOW_RT = true"),
         ],
     )
-    assert len(w_ref) == 43, (len(w_ref), l_ref)  # 1 rt_budget cave + 42 spinlocks
+    assert len(w_ref) == 1, (len(w_ref), l_ref)  # 1 rt_budget cave
 
     # Auto-guard check: SKIP_MIRROR = false disables Mirror RT shrinking automatically
     _, _, l_mg = run_mod(pe, overrides=[(r"^local SKIP_MIRROR\s*=\s*true", "local SKIP_MIRROR = false")])
@@ -307,7 +306,7 @@ def main():
         (r"^local FORCE_MIP_LOD_BIAS\s*=\s*false", 'local FORCE_MIP_LOD_BIAS = true\nlocal MIP_LOD_BIAS = "9.9"'),
         (r"^local CLAMP_ANISOTROPY\s*=\s*false", "local CLAMP_ANISOTROPY = true\nlocal MAX_ANISOTROPY = 8"),
         (r"^local MAX_MIP_LEVEL\s*=\s*0", "local MAX_MIP_LEVEL = 5"),
-        (r"^local SPINLOCK_LIMIT\s*=\s*64", "local SPINLOCK_LIMIT = 1"),
+        (r"^local TUNE_SPINLOCKS\s*=\s*false", "local TUNE_SPINLOCKS = true\nlocal SPINLOCK_LIMIT = 1"),
         (r"^local BILINEAR_FILTER\s*=\s*true", "local BILINEAR_FILTER = 1"),
     ]:
         _, w_bad, _ = run_mod(pe, overrides=[(pat, repl)])
@@ -323,15 +322,19 @@ def main():
         _, w_dirty, l_dirty = run_mod(pe_bad)
         assert len(w_dirty) == 0 and any(f"unexpected bytes at {tag}" in x for x in l_dirty), l_dirty
 
-    # Atomic rollback across LUT, post-FX, RT budgeter & spinlocks
-    rb_mem, _, l_rb = run_mod(pe, fail_at=SPIN_SAMPLE + 2)
+    # Atomic rollback across LUT, post-FX, RT budgeter & opt-in spinlocks
+    rb_mem, _, l_rb = run_mod(
+        pe,
+        fail_at=SPIN_SAMPLE + 2,
+        overrides=[(r"^local TUNE_SPINLOCKS\s*=\s*false", "local TUNE_SPINLOCKS = true")],
+    )
     assert any("rolled back" in x for x in l_rb), l_rb
     assert bytes(rb_mem[MIRROR_RENDER + i] for i in range(3)) == b"\x53\x89\xe3"
     assert bytes(rb_mem[ec.RT_FACTORY_HOOK + i] for i in range(6)) == b"\x55\x89\xe5\x8b\x55\x20"
     assert bytes(rb_mem[ec.RT_BUDGET_CAVE + i] for i in range(ec.RT_BUDGET_CAVE_MAX)) == b"\xcc" * ec.RT_BUDGET_CAVE_MAX
     assert bytes(rb_mem[ec.LUT_MIP_LINEAR_CODE + i] for i in range(6)) == b"\x89\x15\xbc\x9c\x6c\x02"
     assert bytes(rb_mem.get(SPIN_SAMPLE + 2 + i, pe.read(SPIN_SAMPLE + 2 + i, 1)[0]) for i in range(4)) == struct.pack("<I", 4000)
-    print("ok 2 - default install (51 ops), idempotency, refresh, auto-guards, dirty abort & atomic rollback")
+    print("ok 2 - default install (9 ops), idempotency, refresh, auto-guards, dirty abort & atomic rollback")
 
     # 3. Unicorn emulation: sampler hooks, bilinear LUT, RT budgeter (18 dead + ModelShadow + 11 active), post-FX & spinlocks
     # MIPMAPLODBIAS (+1.0f = 0x3f800000)
@@ -372,7 +375,7 @@ def main():
     emu_ret4(pe, MIRROR_RENDER, b"\xc2\x04\x00")
     emu_ret4(pe, LIGHTEFFECT_RENDER, b"\xc2\x04\x00")
     emu_ret4(pe, AVGLUM_RENDER, b"\xc2\x04\x00")
-    mem64, _, _ = run_mod(pe)
+    mem64, _, _ = run_mod(pe, overrides=[(r"^local TUNE_SPINLOCKS\s*=\s*false", "local TUNE_SPINLOCKS = true")])
     assert struct.unpack("<I", bytes(mem64[SPIN_SAMPLE + 2 + i] for i in range(4)))[0] == 64
     assert struct.unpack("<I", bytes(mem64[ec.LUT_MIN_ANISO_DATA + i] for i in range(4)))[0] == 2
     assert struct.unpack("<I", bytes(mem64[ec.LUT_MIP_LINEAR_DATA + i] for i in range(4)))[0] == 1
@@ -392,13 +395,13 @@ def main():
     for fn in ALL_OTHER_MODULES + ["EngineOpt.lua"]:
         _, w, l = run_mod(pe, src_path=os.path.join(HERE, fn), shared=shared)
         if fn == "EngineOpt.lua":
-            assert len(w) == 51, l
+            assert len(w) == 9, l
         for a, d in w:
             for x in range(a, a + len(d)):
                 assert x not in owners or owners[x] == fn, f"OVERLAP at {x:#x}: {owners[x]} vs {fn}"
                 owners[x] = fn
     print(f"ok 4 - low-spec quad ({len(quad_owners)} B) & {len(ALL_OTHER_MODULES) + 1}-module coexistence: {len(owners)} bytes, 0 overlaps")
-    print("\nRESULT: all EngineOpt v4 tests passed")
+    print("\nRESULT: all EngineOpt v5 tests passed")
 
 
 if __name__ == "__main__":

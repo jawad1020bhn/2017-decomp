@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification suite for StateCache.lua v1 on PES2017.exe (1.04 & 1.05)."""
+"""Verification suite for StateCache.lua v2 on PES2017.exe (1.04 & 1.05)."""
 
 import os
 import re
@@ -172,24 +172,31 @@ def main():
     assert bytes(mem[sc.CACHE_PS + i] for i in range(sc.CACHE_BYTES)) == b"\x00" * sc.CACHE_BYTES
     print(f"ok 1 - caves match statecache_cave.py byte-for-byte ({len(exp_dedup)}+{len(exp_inval)} B + {sc.CACHE_BYTES} B cache)")
 
-    # 2. Default install (11 ops), idempotency, refresh, dirty abort & atomic rollback
+    # 2. Default install (6 ops), idempotency, refresh, dirty abort & atomic rollback
     shared = {}
     _, w1, l1 = run_mod(pe, shared=shared)
-    assert len(w1) == 11, (len(w1), l1)
-    assert any("installed StateCache v1 (11 op(s), 0 already active" in l for l in l1), l1
+    assert len(w1) == 6, (len(w1), l1)
+    assert any("installed StateCache v2 (6 op(s), 0 already active" in l for l in l1), l1
     # Simulate runtime cache dirtiness before re-running init (should stay idempotent & preserve CACHE_PS!)
     shared[sc.CACHE_PS] = 0xAA
     _, w2, l2 = run_mod(pe, shared=shared)
-    assert len(w2) == 0 and any("already active (11 op(s) match)" in l for l in l2), l2
+    assert len(w2) == 0 and any("already active (6 op(s) match)" in l for l in l2), l2
     assert shared[sc.CACHE_PS] == 0xAA
 
-    # Refresh CS_SPIN_COUNT 64 -> 128
-    _, w_ref, _ = run_mod(pe, shared=shared, overrides=[(r"^local CS_SPIN_COUNT\s*=\s*64", "local CS_SPIN_COUNT = 128")])
+    # Opt-in CS_SPIN_COUNT refresh (64 -> 128)
+    _, w_ref, _ = run_mod(
+        pe,
+        shared=shared,
+        overrides=[
+            (r"^local TUNE_CS_SPINCOUNT\s*=\s*false", "local TUNE_CS_SPINCOUNT = true"),
+            (r"^local CS_SPIN_COUNT\s*=\s*64", "local CS_SPIN_COUNT = 128"),
+        ],
+    )
     assert len(w_ref) == 5, len(w_ref)
 
     # Invalid configs
     for pat, repl in [
-        (r"^local CS_SPIN_COUNT\s*=\s*64", "local CS_SPIN_COUNT = 1"),
+        (r"^local TUNE_CS_SPINCOUNT\s*=\s*false", "local TUNE_CS_SPINCOUNT = true\nlocal CS_SPIN_COUNT = 1"),
         (r"^local DEDUP_SAMPLER_STATES\s*=\s*true", "local DEDUP_SAMPLER_STATES = 1"),
     ]:
         _, w_bad, _ = run_mod(pe, overrides=[(pat, repl)])
@@ -204,14 +211,18 @@ def main():
     _, w_dirty, l_dirty = run_mod(pe_bad)
     assert len(w_dirty) == 0 and any("unexpected bytes at SAMPLER_ENTRY_HOOK" in x for x in l_dirty), l_dirty
 
-    # Atomic rollback
-    rb_mem, _, l_rb = run_mod(pe, fail_at=CS_SPIN_SAMPLE + 1)
+    # Atomic rollback (with opt-in CS spin enabled)
+    rb_mem, _, l_rb = run_mod(
+        pe,
+        fail_at=CS_SPIN_SAMPLE + 1,
+        overrides=[(r"^local TUNE_CS_SPINCOUNT\s*=\s*false", "local TUNE_CS_SPINCOUNT = true")],
+    )
     assert any("rolled back" in x for x in l_rb), l_rb
     assert bytes(rb_mem[sc.SAMPLER_ENTRY_HOOK + i] for i in range(7)) == b"\x55\x89\xe5\x53\x8b\x5d\x0c"
     assert bytes(rb_mem[sc.FLUSH_CALL_HOOK + i] for i in range(5)) == b"\xe8\xd9\xea\xff\xff"
     assert bytes(rb_mem[sc.CASE28_HOOK + i] for i in range(6)) == b"\x8b\x8a\x14\x01\x00\x00"
-    assert bytes(rb_mem[sc.CACHE_PS + i] for i in range(sc.CACHE_BYTES)) == b"\xcc" * sc.CACHE_BYTES
-    print("ok 2 - default install (11 ops), idempotency, refresh, guards, dirty abort & atomic rollback")
+    assert bytes(rb_mem[sc.CACHE_PS + i] for i in range(sc.CACHE_BYTES)) == b"\x00" * sc.CACHE_BYTES
+    print("ok 2 - default install (6 ops), idempotency, refresh, guards, dirty abort & atomic rollback")
 
     # 3. Unicorn emulation: dedup hit/miss, stage isolation, OOB stages, case 0x28 & flush reset
     uc, esp0 = make_uc(
@@ -263,21 +274,21 @@ def main():
     assert uc.reg_read(UC_X86_REG_EDI) == 0x33333333
     assert uc.mem_read(sc.CACHE_PS, sc.CACHE_BYTES) == b"\x00" * sc.CACHE_BYTES
     assert emu_sampler_entry(uc, esp0, 1, 0x20001000) == "apply"  # cleared by flush!
-    assert struct.unpack("<I", bytes(mem[CS_SPIN_SAMPLE + 1 + i] for i in range(4)))[0] == 64
-    print("ok 3 - Unicorn emulation: dedup hit/miss, stage isolation, OOB stages, case 0x28, flush reset & CS spin=64")
+    assert struct.unpack("<I", bytes(mem.get(CS_SPIN_SAMPLE + 1 + i, pe.read(CS_SPIN_SAMPLE + 1 + i, 1)[0]) for i in range(4)))[0] == 4000
+    print("ok 3 - Unicorn emulation: dedup hit/miss, stage isolation, OOB stages, case 0x28, flush reset & CS spin=4000 (vanilla)")
 
-    # 4. Full 21-module coexistence (incl. EngineOpt v2, LowSpecBoost v2, NoReplayLogo v2, NoFoulReplay)
+    # 4. Full coexistence (incl. EngineOpt v5, LowSpecBoost v2, NoReplayLogo v2, NoFoulReplay)
     owners, shared = {}, {}
     for fn in ALL_OTHER_MODULES + ["StateCache.lua"]:
         _, w, l = run_mod(pe, src_path=os.path.join(HERE, fn), shared=shared)
         if fn == "StateCache.lua":
-            assert len(w) == 11, l
+            assert len(w) == 6, l
         for a, d in w:
             for x in range(a, a + len(d)):
                 assert x not in owners or owners[x] == fn, f"OVERLAP at {x:#x}: {owners[x]} vs {fn}"
                 owners[x] = fn
     print(f"ok 4 - {len(ALL_OTHER_MODULES) + 1}-module coexistence: {len(owners)} bytes, 0 overlaps")
-    print("\nRESULT: all StateCache v1 tests passed")
+    print("\nRESULT: all StateCache v2 tests passed")
 
 
 if __name__ == "__main__":
