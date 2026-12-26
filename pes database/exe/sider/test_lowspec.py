@@ -162,23 +162,33 @@ def main():
         sys.exit(2)
     pe = PEImage(sys.argv[1])
 
-    # 1. Default install (7 sites, 25 B inline) & idempotency + SHADOW_RES refresh
+    # 1. Default install (6 sites, 22 B inline — keeps crowd visible!) & idempotency + SHADOW_RES refresh
     shared = {}
     mem, writes, logs = run_mod(pe, shared=shared)
-    assert len(writes) == 7, (len(writes), writes, logs)
+    assert len(writes) == 6, (len(writes), writes, logs)
+    assert AUD_RENDER not in {a for a, _ in writes}, "default must NOT remove crowd!"
     total_b = sum(len(d) for _, d in writes)
-    assert total_b == 25, total_b
-    assert any("installed LowSpecBoost v2 (7 site(s), 0 already active, 25 B inline" in l for l in logs), logs
-    assert any("shadows=512px" in l for l in logs), logs
+    assert total_b == 22, total_b
+    assert any("installed LowSpecBoost v2 (6 site(s), 0 already active, 22 B inline" in l for l in logs), logs
+    assert any("aud_draw=false" in l and "shadows=512px" in l for l in logs), logs
     _, writes2, logs2 = run_mod(pe, shared=shared)
-    assert len(writes2) == 0 and any("already active (7 site(s) match)" in l for l in logs2), logs2
+    assert len(writes2) == 0 and any("already active (6 site(s) match)" in l for l in logs2), logs2
+
+    # Opt-in SKIP_AUDIENCE_RENDER = true enables all 7 sites (25 B)
+    _, w_aud, l_aud = run_mod(
+        pe,
+        shared={},
+        overrides=[(r"^local SKIP_AUDIENCE_RENDER\s*=\s*false", "local SKIP_AUDIENCE_RENDER = true")],
+    )
+    assert len(w_aud) == 7 and sum(len(d) for _, d in w_aud) == 25, (w_aud, l_aud)
+    assert AUD_RENDER in {a for a, _ in w_aud}
 
     # Changing SHADOW_RES from 512 -> 256 refreshes cleanly (2 writes only)
     _, w_ref, l_ref = run_mod(
         pe, shared=shared, overrides=[(r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 256")]
     )
     assert len(w_ref) == 2 and all(d == b"\xbb\x00\x01\x00\x00" for _, d in w_ref), (w_ref, l_ref)
-    assert any("5 already active" in l for l in l_ref), l_ref
+    assert any("4 already active" in l for l in l_ref), l_ref
 
     # Reject SHADOW_RES = 0 (shadows may only be reduced, never disabled!)
     _, w0, l0 = run_mod(pe, overrides=[(r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 0")])
@@ -196,11 +206,10 @@ def main():
             (r"^local SKIP_SIDELINE_PROPS\s*=\s*true", "local SKIP_SIDELINE_PROPS = false"),
             (r"^local SKIP_DEPTH_OF_FIELD\s*=\s*true", "local SKIP_DEPTH_OF_FIELD = false"),
             (r"^local SKIP_3D_TURF\s*=\s*true", "local SKIP_3D_TURF = false"),
-            (r"^local SKIP_AUDIENCE_RENDER\s*=\s*true", "local SKIP_AUDIENCE_RENDER = false"),
         ],
     )
     assert len(w) == 2 and {a for a, _ in w} == {SH_MED, SH_HIGH}, w
-    print("ok 1 - default install (7 sites, 25B inline), idempotency, SHADOW_RES refresh & shadow-only-reduce guard")
+    print("ok 1 - default install (6 sites, 22B, crowd visible), opt-in aud_draw, idempotency, SHADOW_RES refresh & guard")
 
     # 2. Foreign-byte abort & atomic rollback (restores ALL earlier writes incl. shadows)
     pe_bad = PEImage(sys.argv[1])
@@ -211,7 +220,11 @@ def main():
     _, w, l = run_mod(pe_bad)
     assert len(w) == 0 and any("unexpected bytes at DOF_RENDER" in x for x in l), l
 
-    rb_mem, _, l = run_mod(pe, fail_at=SH_HIGH)
+    rb_mem, _, l = run_mod(
+        pe,
+        fail_at=SH_HIGH,
+        overrides=[(r"^local SKIP_AUDIENCE_RENDER\s*=\s*false", "local SKIP_AUDIENCE_RENDER = true")],
+    )
     assert any("rolled back 7 write(s)" in x for x in l), l
     for addr, orig in (
         (MOB_MAIN, b"\x55\x89\xe5"),
@@ -250,7 +263,7 @@ def main():
     for fn in ALL_OTHER_MODULES + ["LowSpecBoost.lua"]:
         _, w, l = run_mod(pe, src_path=os.path.join(HERE, fn), shared=shared)
         if fn == "LowSpecBoost.lua":
-            assert len(w) == 7, l
+            assert len(w) == 6, l
         for a, d in w:
             for x in range(a, a + len(d)):
                 assert x not in owners or owners[x] == fn, f"OVERLAP at {x:#x}: {owners[x]} vs {fn}"
