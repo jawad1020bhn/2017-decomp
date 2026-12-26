@@ -236,7 +236,16 @@ def main():
     assert bytes(mem.get(LIGHTEFFECT_RENDER + i, pe.read(LIGHTEFFECT_RENDER + i, 1)[0]) for i in range(3)) == b"\x55\x89\xe5"
     assert bytes(mem.get(ec.MIPBIAS_HOOK + i, pe.read(ec.MIPBIAS_HOOK + i, 1)[0]) for i in range(5)) == b"\x8b\x4f\x1c\x8b\x06"
     assert bytes(mem.get(ec.MAXANISO_HOOK + i, pe.read(ec.MAXANISO_HOOK + i, 1)[0]) for i in range(5)) == b"\x8b\x4f\x24\x8b\x06"
-    assert any("installed PerfSuite v1 (68 op(s), 0 already active, 473 B total)" in l for l in logs), logs
+    assert any("installed PerfSuite v1.1 (68 op(s), 0 already active, 473 B total)" in l for l in logs), logs
+    # 0. LuaJIT 2.0/2.1 & Lua 5.1 hard compile-time limit: <= 60 upvalues in m.init!
+    cleaned = re.sub(r"--[^\n]*", "", PS_SRC)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+    i0 = cleaned.find("function m.init")
+    i1 = cleaned.rfind("\nreturn m")
+    top_locals = re.findall(r"^local\s+(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)", cleaned[:i0], re.M)
+    upvals = [n for n in dict.fromkeys(top_locals) if re.search(r"\b" + re.escape(n) + r"\b", cleaned[i0 + 15 : i1])]
+    assert len(upvals) <= 60, f"m.init has {len(upvals)} upvalues (> 60 LuaJIT/Lua 5.1 limit): {upvals}"
+    print(f"ok 0 - LuaJIT/Lua 5.1 upvalue check passed ({len(upvals)} / 60 upvalues in m.init)")
     print("ok 1 - default install (68 ops, 473 B), 0 internal overlaps, caves match engineopt_cave & statecache_cave")
 
     # 2. Idempotency (CACHE_PS preserved!), live refresh, auto-guards, invalid guards, dirty abort & atomic rollback
