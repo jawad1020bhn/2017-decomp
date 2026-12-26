@@ -1,31 +1,51 @@
--- EngineOpt.lua v1: VODKA-inspired D3D9 memory, bandwidth, post-FX & frame-pacing optimizer
+-- EngineOpt.lua v2: VODKA-inspired D3D9 memory, VRAM, bandwidth, post-FX & frame-pacing optimizer
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
 --
--- Keeps the stadium crowd 100% VISIBLE, keeps shadows ON, keeps flat pitch ON,
+-- Keeps the stadium crowd 100% VISIBLE, keeps shadows ON (reduced), keeps flat pitch ON,
 -- and keeps 2D UI / menus / fonts / scoreboard / radar razor-sharp!
 -- ZERO effect on gameplay, physics, player AI, referees, MatchAI, Master League, or saves.
 --
--- Three real, decompilation-verified engine pillars (all v4==v5):
---   1. Texture Bandwidth & Mipmap LOD Bias (VODKA "Texture Detail -1 / -2")
---      Hooks IDirect3DDevice9::SetSamplerState (fcn_0419a59d, 352/352 B v4==v5):
---      - D3DSAMP_MIPMAPLODBIAS (0x0419a653 -> cave 0x03eeafd0, 33 B):
---        Forces mipmap LOD bias >= MIP_LOD_BIAS (default +1.0 = 0x3f800000) ONLY on
---        mip-filtered 3D textures (mipFilter != 0). 2D UI/fonts/radar stay untouched!
---        Cuts Intel HD / DDR3 texture memory bandwidth by up to 4x & boosts L1/L2 hits.
---      - D3DSAMP_MAXANISOTROPY (0x0419a677 -> cave 0x0419d53e, 17 B):
---        Clamps max anisotropy <= MAX_ANISOTROPY (default 1 = AF off on Intel HD).
---      - D3DSAMP_MAXMIPLEVEL (0x0419a665 -> cave 0x0419e676, 23 B, opt-in 0=off):
---        When set to 1+, skips mip level 0 on mip-filtered 3D textures (ultra mode).
+-- Four real, decompilation-verified engine pillars (all v4==v5):
+--   1. Texture Bandwidth, Bilinear LUT & Mipmap LOD Bias (VODKA "Texture Detail -1 / -2")
+--      a) Hooks IDirect3DDevice9::SetSamplerState (fcn_0419a59d, 352/352 B v4==v5):
+--         - D3DSAMP_MIPMAPLODBIAS (0x0419a653 -> cave 0x03eeafd0, 33 B):
+--           Forces mipmap LOD bias >= MIP_LOD_BIAS (default +1.0 = 0x3f800000) ONLY on
+--           mip-filtered 3D textures (mipFilter != 0). 2D UI/fonts/radar stay untouched!
+--         - D3DSAMP_MAXANISOTROPY (0x0419a677 -> cave 0x0419d53e, 18 B):
+--           Clamps max anisotropy <= MAX_ANISOTROPY (default 1 = AF off on Intel HD).
+--         - D3DSAMP_MAXMIPLEVEL (0x0419a665 -> cave 0x0419e676, 24 B, opt-in 0=off):
+--           When set to 1+, skips mip level 0 on mip-filtered 3D textures (ultra mode).
+--      b) Global Trilinear -> Bilinear + Point-Mip LUT patch (fcn_04199b0a, 0 cave B):
+--         - 0x04199be5: MINFILTER[ANISO=3] -> D3DTEXF_LINEAR (2)
+--         - 0x04199c04: MIPFILTER[LINEAR=2] -> D3DTEXF_POINT (1)  (8 -> 4 texel reads!)
+--         - 0x04199c0a: MIPFILTER[ANISO=3] -> D3DTEXF_POINT (1)
+--         Also writes live LUT dwords (0x026c9cf8, 0x026c9cbc, 0x026c9cc0) in case Sider
+--         loads after D3D9 init. Halves Intel HD DDR3 texture bandwidth with mipmaps ON!
 --
---   2. Heavy cobra::rs Post-FX Render-Target Passes (GPU fill-rate + shared VRAM)
---      - Dx9PluginMirror::Render      (0x03e32848, __thiscall, ret 4, 3 B):
---        Skips planar mirror/reflection render passes.
---      - Dx9PluginLightEffect::Render (0x03e3977f, __thiscall, ret 4, 3 B):
---        Skips bloom/glare/flare/volumetric light-shaft passes.
---      - Dx9PluginAverageLuminance::Render (0x03e34e99, ret 4, opt-in false):
---        Skips HDR auto-exposure luminance pass (off by default to preserve exposure).
+--   2. Heavy cobra::rs Post-FX Passes & Unused Render-Target VRAM Recovery
+--      a) Skips post-FX Render passes (3 B each, __thiscall ret 4):
+--         - Dx9PluginMirror::Render           (0x03e32848): planar reflections (safe)
+--         - Dx9PluginLightEffect::Render      (0x03e3977f): OFF by default! Also runs
+--           AvgLum bind (fcn_03e2e56e), lighting consts (fcn_03e2e709), HDR composite
+--           (fcn_03e37bc1), and pass 0x30 (fcn_03e372d1) -> ret 4 turns 3D scene BLACK
+--           while 2D HUD stays visible!
+--         - Dx9PluginAverageLuminance::Render (0x03e34e99): opt-in false (auto-exposure)
+--      b) VRAM Render-Target Budgeter (fcn_03e1944c -> cave 0x03fee68d, 58/60 B):
+--         Even when Render() is skipped, Init() / OnReset() still allocate 18+ full/half-res
+--         HDR and depth-stencil RTs in shared DDR3 RAM! Instead of returning NULL (unsafe),
+--         clamps skipped RT dimensions to 4x4 (valid power-of-2 handle, >99.99% VRAM saved)
+--         and halves ModelShadow (0x80000002 -> w/2 x h/2, 75% less VRAM, shadows stay ON!):
+--           - 0x80000002:       ModelShadow (1 RT)           -> w>>1, h>>1
+--           - 0x80000004:       Turf (1 RT, LowSpecBoost)    -> 4x4
+--           - 0x80000005..0x06: Mirror (2 RTs incl. depth)   -> 4x4
+--           - 0x80000020..0x6f: LightEffect (kept full-size while SKIP_LIGHT_EFFECT=false)
+--           - 0x80000070..0x76: DoF (7 RTs, LowSpecBoost)    -> 4x4
+--         Active scene/audience/UI RTs (0x80000000, 0x8000000a, 0x80000010, 0) untouched!
+--         Mirror/LightFX RT shrinking auto-guards on SKIP_MIRROR / SKIP_LIGHT_EFFECT.
+--         NOTE: SHRINK_DOF_RT & SHRINK_TURF_RT assume LowSpecBoost.lua skips DoF & Turf.
+--               If running EngineOpt.lua WITHOUT LowSpecBoost.lua, set those two to false!
 --
 --   3. D3D9 Spinlock Contention Relief (VODKA 0.9.0 frame-pacing / 1%-low fix)
 --      All 42 verified v4==v5 spin-wait loops inside PES 2017's D3D9 layer
@@ -33,48 +53,72 @@
 --      4000 (0xfa0) to SPINLOCK_LIMIT (default 64). On 2-core CPUs (Celeron B815),
 --      waiting threads stop starving the render, audio, and HDD streaming threads.
 --
--- Caves: 0x03eeafd0 (33 B / 0x00), 0x0419e676 (23 B / 0xcc), 0x0419d53e (17 B / 0xcc)
--- — all verified v4 & v5, 0 refs, 0 overlap with all 19 other Sider modules.
+-- Caves (all v4 & v5, 0 refs, 0 overlap with all 19 other Sider modules):
+--   MIPBIAS_CAVE   0x03eeafd0 (33 B in 46 B 0x00)
+--   MAXMIP_CAVE    0x0419e676 (24 B in 28 B 0xcc)
+--   MAXANISO_CAVE  0x0419d53e (18 B in 25 B 0xcc)
+--   RT_BUDGET_CAVE 0x03fee68d (58 B in 60 B 0xcc, .trace RWX)
+--
 -- Recommended sider.ini stack (any order, 0 overlaps):
---     lua.module = "EngineOpt.lua"      -- texture LOD bias, AF=1, Mirror/LightFX, 42 spinlocks
+--     lua.module = "EngineOpt.lua"      -- LOD bias, bilinear LUT, RT VRAM budgeter, post-FX, 42 spinlocks
 --     lua.module = "LowSpecBoost.lua"   -- crowd/prop CPU freeze, DoF, 3D turf, 512px shadows
 --     lua.module = "NoReplayLogo.lua"   -- smart max-2/match replay wipe (.usm HDD reduction)
 --     lua.module = "NoFoulReplay.lua"   -- skips automatic foul/offside replays
 --
--- Uses only: log, memory.read, memory.write, string, struct/pack-free LE32 helper, ipairs, table, tostring, type.
+-- Uses only: log, memory.read, memory.write, string, ipairs, table, tostring, type, math.floor.
 
 local m = {}
 
 -- ============================ settings ============================
 
-local WRITE              = true   -- false = verify bytes and log only
-local ENABLED            = true   -- master switch
+local WRITE               = true   -- false = verify bytes and log only
+local ENABLED             = true   -- master switch
 
--- Pillar 1: D3D9 texture bandwidth & VODKA-style Texture Detail
-local FORCE_MIP_LOD_BIAS = true   -- 3D mip-filtered textures only (UI/menus untouched)
-local MIP_LOD_BIAS       = "1.0"  -- allowed: "0.0", "0.5", "1.0", "1.5", "2.0"
-local CLAMP_ANISOTROPY   = true   -- clamp D3DSAMP_MAXANISOTROPY
-local MAX_ANISOTROPY     = 1      -- allowed: 1, 2, 4
-local MAX_MIP_LEVEL      = 0      -- 0 = off (recommended), 1 = ultra (skip mip 0 on 3D textures)
+-- Pillar 1: D3D9 texture bandwidth, bilinear filter & VODKA-style Texture Detail
+local FORCE_MIP_LOD_BIAS  = true   -- 3D mip-filtered textures only (UI/menus untouched)
+local MIP_LOD_BIAS        = "1.0"  -- allowed: "0.0", "0.5", "1.0", "1.5", "2.0"
+local CLAMP_ANISOTROPY    = true   -- clamp D3DSAMP_MAXANISOTROPY
+local MAX_ANISOTROPY      = 1      -- allowed: 1, 2, 4
+local MAX_MIP_LEVEL       = 0      -- 0 = off (recommended), 1 = ultra (skip mip 0 on 3D textures)
+local BILINEAR_FILTER     = true   -- trilinear/aniso LUT -> bilinear + point mip (2x less bandwidth)
 
--- Pillar 2: heavy cobra::rs post-processing passes (crowd & shadows stay ON!)
-local SKIP_MIRROR        = true   -- skip Dx9PluginMirror::Render (planar reflections)
-local SKIP_LIGHT_EFFECT  = true   -- skip Dx9PluginLightEffect::Render (bloom/glare/flare)
-local SKIP_AVG_LUMINANCE = false  -- opt-in: skip HDR auto-exposure (may lock brightness)
+-- Pillar 2A: heavy cobra::rs post-processing passes (crowd & shadows stay ON!)
+local SKIP_MIRROR         = true   -- skip Dx9PluginMirror::Render (planar reflections)
+local SKIP_LIGHT_EFFECT   = false  -- UNSAFE (DO NOT enable): causes BLACK 3D scene (HUD-only) because fcn_03e3977f also composites HDR (-0x80000000) & pass 0x30!
+local SKIP_AVG_LUMINANCE  = false  -- opt-in: skip HDR auto-exposure (may lock brightness)
+
+-- Pillar 2B: VRAM Render-Target Budgeter (frees tens of MB of shared DDR3 RAM!)
+local SHRINK_UNUSED_RT    = true   -- master switch for fcn_03e1944c RT budgeter
+local HALF_MODELSHADOW_RT = true   -- halve ModelShadow RT (0x80000002) w/2 x h/2 (shadows stay ON!)
+local SHRINK_MIRROR_RT    = true   -- 4x4 Mirror RTs (only applied when SKIP_MIRROR = true)
+local SHRINK_LIGHTFX_RT   = true   -- 4x4 LightEffect RTs (auto-disabled while SKIP_LIGHT_EFFECT = false)
+local SHRINK_DOF_RT       = true   -- 4x4 DoF RTs (requires LowSpecBoost.lua skipping DoF!)
+local SHRINK_TURF_RT      = true   -- 4x4 Turf RT (requires LowSpecBoost.lua skipping Turf!)
 
 -- Pillar 3: D3D9 spinlock contention relief (frame pacing on 2-core CPUs)
-local TUNE_SPINLOCKS     = true   -- reduce 42 D3D9 busy-spin loops before Sleep(1)
-local SPINLOCK_LIMIT     = 64     -- allowed: 16..4000 (4000 = vanilla)
+local TUNE_SPINLOCKS      = true   -- reduce 42 D3D9 busy-spin loops before Sleep(1)
+local SPINLOCK_LIMIT      = 64     -- allowed: 16..4000 (4000 = vanilla)
 
 -- ======================= end of settings =========================
 
-local MIPBIAS_CAVE  = 0x03eeafd0   -- 33 B inside 46 B pure-0x00 gap
-local MAXMIP_CAVE   = 0x0419e676   -- 23 B inside 28 B pure-0xcc gap
-local MAXANISO_CAVE = 0x0419d53e   -- 17 B inside 25 B pure-0xcc gap
+local MIPBIAS_CAVE       = 0x03eeafd0   -- 33 B inside 46 B pure-0x00 gap
+local MAXMIP_CAVE        = 0x0419e676   -- 24 B inside 28 B pure-0xcc gap
+local MAXANISO_CAVE      = 0x0419d53e   -- 18 B inside 25 B pure-0xcc gap
+local RT_BUDGET_CAVE     = 0x03fee68d   -- <= 60 B inside 60 B pure-0xcc gap (.trace RWX)
+local RT_BUDGET_CAVE_MAX = 60
 
-local MIPBIAS_HOOK  = 0x0419a653
-local MAXMIP_HOOK   = 0x0419a665
-local MAXANISO_HOOK = 0x0419a677
+local MIPBIAS_HOOK       = 0x0419a653
+local MAXMIP_HOOK        = 0x0419a665
+local MAXANISO_HOOK      = 0x0419a677
+local RT_FACTORY_HOOK    = 0x03e1944c
+
+-- fcn_04199b0a sampler filter LUT init sites (eax=1, edx=2, ecx=3)
+local LUT_MIN_ANISO_CODE  = 0x04199be5
+local LUT_MIP_LINEAR_CODE = 0x04199c04
+local LUT_MIP_ANISO_CODE  = 0x04199c0a
+local LUT_MIN_ANISO_DATA  = 0x026c9cf8
+local LUT_MIP_LINEAR_DATA = 0x026c9cbc
+local LUT_MIP_ANISO_DATA  = 0x026c9cc0
 
 local MIRROR_RENDER      = 0x03e32848
 local LIGHTEFFECT_RENDER = 0x03e3977f
@@ -144,19 +188,105 @@ local function build_maxaniso_cave(max_aniso)
         .. jmp_rel32(MAXANISO_CAVE + 13, MAXANISO_HOOK + 5)
 end
 
+local function build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_dof)
+    local ranges = {}
+    if s_turf and s_mirror then
+        ranges[#ranges + 1] = { 0x80000004, 0x80000006 }
+    elseif s_turf then
+        ranges[#ranges + 1] = { 0x80000004, 0x80000004 }
+    elseif s_mirror then
+        ranges[#ranges + 1] = { 0x80000005, 0x80000006 }
+    end
+    if s_lightfx and s_dof then
+        ranges[#ranges + 1] = { 0x80000020, 0x80000076 }
+    elseif s_lightfx then
+        ranges[#ranges + 1] = { 0x80000020, 0x8000006f }
+    elseif s_dof then
+        ranges[#ranges + 1] = { 0x80000070, 0x80000076 }
+    end
+
+    local b = {}
+    local function emit(s)
+        for i = 1, #s do b[#b + 1] = string.byte(s, i) end
+    end
+
+    emit("\x8b\x44\x24\x0c")  -- mov eax, [esp + 0x0c] (rt_id)
+
+    local cur_base = 0
+    local j_not_ms = nil
+    local j_jmp_done = {}
+    local j_done = {}
+
+    if half_shadow then
+        emit("\x2d" .. le32(0x80000002))  -- sub eax, 0x80000002
+        cur_base = 0x80000002
+        j_not_ms = #b + 1
+        emit("\x75\x00")                  -- jne .check_ranges
+        emit("\xd1\x6c\x24\x10")          -- shr dword [esp + 0x10], 1
+        emit("\xd1\x6c\x24\x14")          -- shr dword [esp + 0x14], 1
+        j_jmp_done[#j_jmp_done + 1] = #b + 1
+        emit("\xeb\x00")                  -- jmp .done
+    end
+
+    local check_ranges = #b
+    if j_not_ms then
+        b[j_not_ms + 1] = check_ranges - (j_not_ms + 1)
+    end
+
+    local j_shrink = {}
+    for idx, r in ipairs(ranges) do
+        local lo, hi = r[1], r[2]
+        local delta = lo - cur_base
+        if cur_base == 0 then
+            emit("\x2d" .. le32(delta))
+        else
+            emit("\x83\xe8" .. string.char(delta))
+        end
+        cur_base = lo
+        local span = hi - lo
+        emit("\x83\xf8" .. string.char(span))
+        if idx < #ranges then
+            j_shrink[#j_shrink + 1] = #b + 1
+            emit("\x76\x00")  -- jbe .shrink
+        else
+            j_done[#j_done + 1] = #b + 1
+            emit("\x77\x00")  -- ja .done
+        end
+    end
+
+    local shrink = #b
+    for _, pos in ipairs(j_shrink) do
+        b[pos + 1] = shrink - (pos + 1)
+    end
+
+    if #ranges > 0 then
+        emit("\xb0\x04")          -- mov al, 4 (upper 24 bits already 0!)
+        emit("\x89\x44\x24\x10")  -- mov [esp + 0x10], eax
+        emit("\x89\x44\x24\x14")  -- mov [esp + 0x14], eax
+    end
+
+    local done = #b
+    for _, pos in ipairs(j_done) do
+        b[pos + 1] = done - (pos + 1)
+    end
+    for _, pos in ipairs(j_jmp_done) do
+        b[pos + 1] = done - (pos + 1)
+    end
+
+    emit("\x55\x89\xe5\x8b\x55\x20")  -- push ebp; mov ebp, esp; mov edx, [ebp + 0x20]
+    emit(jmp_rel32(RT_BUDGET_CAVE + #b, RT_FACTORY_HOOK + 6))
+
+    local out = {}
+    for i = 1, #b do out[i] = string.char(b[i]) end
+    return table.concat(out)
+end
+
 local function hex(s)
     local out = {}
     for i = 1, #s do
         out[i] = string.format("%02x", string.byte(s, i))
     end
     return table.concat(out)
-end
-
-local function is_zero(s)
-    for i = 1, #s do
-        if string.byte(s, i) ~= 0 then return false end
-    end
-    return true
 end
 
 local function is_valid_spin_imm(b)
@@ -184,12 +314,17 @@ local function same_cave_shape(cur, template, imm_offsets, imm_len)
 end
 
 function m.init(ctx)
-    log("EngineOpt v1: VODKA-inspired D3D9 texture LOD, post-FX & spinlock optimizer")
+    log("EngineOpt v2: VODKA-inspired D3D9 texture LOD, bilinear LUT, RT VRAM budgeter, post-FX & spinlock optimizer")
 
     if type(WRITE) ~= "boolean" or type(ENABLED) ~= "boolean"
        or type(FORCE_MIP_LOD_BIAS) ~= "boolean" or type(CLAMP_ANISOTROPY) ~= "boolean"
+       or type(BILINEAR_FILTER) ~= "boolean"
        or type(SKIP_MIRROR) ~= "boolean" or type(SKIP_LIGHT_EFFECT) ~= "boolean"
-       or type(SKIP_AVG_LUMINANCE) ~= "boolean" or type(TUNE_SPINLOCKS) ~= "boolean" then
+       or type(SKIP_AVG_LUMINANCE) ~= "boolean"
+       or type(SHRINK_UNUSED_RT) ~= "boolean" or type(HALF_MODELSHADOW_RT) ~= "boolean"
+       or type(SHRINK_MIRROR_RT) ~= "boolean" or type(SHRINK_LIGHTFX_RT) ~= "boolean"
+       or type(SHRINK_DOF_RT) ~= "boolean" or type(SHRINK_TURF_RT) ~= "boolean"
+       or type(TUNE_SPINLOCKS) ~= "boolean" then
         log("EngineOpt: INVALID CONFIG - toggles must be boolean; nothing written")
         return
     end
@@ -236,7 +371,7 @@ function m.init(ctx)
         return false
     end
 
-    -- Pillar 1: D3D9 SetSamplerState caves (caves written BEFORE hook jumps!)
+    -- Pillar 1A: D3D9 SetSamplerState caves (caves written BEFORE hook jumps!)
     if FORCE_MIP_LOD_BIAS then
         local cave = build_mipbias_cave(VALID_MIP_BIAS[MIP_LOD_BIAS])
         local zeros = string.rep("\0", #cave)
@@ -264,7 +399,18 @@ function m.init(ctx)
         if not check_and_add("MAXANISO_HOOK", MAXANISO_HOOK, "\x8b\x4f\x24\x8b\x06", jmp_rel32(MAXANISO_HOOK, MAXANISO_CAVE)) then return end
     end
 
-    -- Pillar 2: heavy cobra::rs post-FX render passes
+    -- Pillar 1B: Global trilinear -> bilinear + point-mip LUT patch (code + live data)
+    if BILINEAR_FILTER then
+        if not check_and_add("LUT_MIN_ANISO_CODE",  LUT_MIN_ANISO_CODE,  "\x89\x0d\xf8\x9c\x6c\x02", "\x89\x15\xf8\x9c\x6c\x02") then return end
+        if not check_and_add("LUT_MIP_LINEAR_CODE", LUT_MIP_LINEAR_CODE, "\x89\x15\xbc\x9c\x6c\x02", "\x89\x05\xbc\x9c\x6c\x02") then return end
+        if not check_and_add("LUT_MIP_ANISO_CODE",  LUT_MIP_ANISO_CODE,  "\x89\x0d\xc0\x9c\x6c\x02", "\x89\x05\xc0\x9c\x6c\x02") then return end
+        local zero4 = le32(0)
+        if not check_and_add("LUT_MIN_ANISO_DATA",  LUT_MIN_ANISO_DATA,  le32(3), le32(2), function(c) return c == zero4 end) then return end
+        if not check_and_add("LUT_MIP_LINEAR_DATA", LUT_MIP_LINEAR_DATA, le32(2), le32(1), function(c) return c == zero4 end) then return end
+        if not check_and_add("LUT_MIP_ANISO_DATA",  LUT_MIP_ANISO_DATA,  le32(3), le32(1), function(c) return c == zero4 end) then return end
+    end
+
+    -- Pillar 2A: heavy cobra::rs post-FX render passes
     if SKIP_MIRROR then
         if not check_and_add("MIRROR_RENDER", MIRROR_RENDER, "\x53\x89\xe3", "\xc2\x04\x00") then return end
     end
@@ -273,6 +419,26 @@ function m.init(ctx)
     end
     if SKIP_AVG_LUMINANCE then
         if not check_and_add("AVGLUM_RENDER", AVGLUM_RENDER, "\x53\x89\xe3", "\xc2\x04\x00") then return end
+    end
+
+    -- Pillar 2B: VRAM Render-Target Budgeter (auto-guards Mirror & LightFX on SKIP_* flags!)
+    local eff_mirror  = SHRINK_UNUSED_RT and SHRINK_MIRROR_RT and SKIP_MIRROR
+    local eff_lightfx = SHRINK_UNUSED_RT and SHRINK_LIGHTFX_RT and SKIP_LIGHT_EFFECT
+    local eff_dof     = SHRINK_UNUSED_RT and SHRINK_DOF_RT
+    local eff_turf    = SHRINK_UNUSED_RT and SHRINK_TURF_RT
+    local eff_shadow  = SHRINK_UNUSED_RT and HALF_MODELSHADOW_RT
+    if eff_shadow or eff_turf or eff_mirror or eff_lightfx or eff_dof then
+        local rt_cave = build_rt_budget_cave(eff_shadow, eff_turf, eff_mirror, eff_lightfx, eff_dof)
+        if #rt_cave > RT_BUDGET_CAVE_MAX then
+            log(string.format("EngineOpt: RT_BUDGET_CAVE overflow (%d > %d); nothing written", #rt_cave, RT_BUDGET_CAVE_MAX))
+            return
+        end
+        local rt_padded = rt_cave .. string.rep("\xcc", RT_BUDGET_CAVE_MAX - #rt_cave)
+        local rt_empty  = string.rep("\xcc", RT_BUDGET_CAVE_MAX)
+        if not check_and_add("RT_BUDGET_CAVE", RT_BUDGET_CAVE, rt_empty, rt_padded, function(c)
+            return string.sub(c, 1, 4) == "\x8b\x44\x24\x0c"
+        end) then return end
+        if not check_and_add("RT_FACTORY_HOOK", RT_FACTORY_HOOK, "\x55\x89\xe5\x8b\x55\x20", jmp_rel32(RT_FACTORY_HOOK, RT_BUDGET_CAVE) .. "\x90") then return end
     end
 
     -- Pillar 3: 42 D3D9 spinlock loops (cmp reg, 4000 -> SPINLOCK_LIMIT)
@@ -324,12 +490,16 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed EngineOpt v1 (%d op(s), %d already active, %d B total) "
-        .. "[mip_bias=%s max_mip=%d max_aniso=%s mirror_skip=%s lightfx_skip=%s avglum_skip=%s spin=%s]",
+        "RESULT: installed EngineOpt v2 (%d op(s), %d already active, %d B total) "
+        .. "[mip_bias=%s max_mip=%d max_aniso=%s bilinear=%s rt_budget=%s(ms=%s,m=%s,lfx=%s,dof=%s,turf=%s) "
+        .. "mirror_skip=%s lightfx_skip=%s avglum_skip=%s spin=%s]",
         #written, already, bytes_total,
         FORCE_MIP_LOD_BIAS and ("+" .. MIP_LOD_BIAS) or "off",
         MAX_MIP_LEVEL,
         CLAMP_ANISOTROPY and tostring(MAX_ANISOTROPY) or "off",
+        tostring(BILINEAR_FILTER),
+        tostring(eff_shadow or eff_turf or eff_mirror or eff_lightfx or eff_dof),
+        tostring(eff_shadow), tostring(eff_mirror), tostring(eff_lightfx), tostring(eff_dof), tostring(eff_turf),
         tostring(SKIP_MIRROR), tostring(SKIP_LIGHT_EFFECT), tostring(SKIP_AVG_LUMINANCE),
         TUNE_SPINLOCKS and tostring(SPINLOCK_LIMIT) or "4000"))
 end
