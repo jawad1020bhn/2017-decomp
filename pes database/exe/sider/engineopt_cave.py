@@ -105,11 +105,12 @@ def build_rt_budget_cave(
     fcn_03e1944c(this, arg1, arg2, rt_id, width, height, flags, a, b)
       [esp+0x0c] = rt_id, [esp+0x10] = width, [esp+0x14] = height
     Exclusive verified ranges (all 46 callers checked in 03e.c.xz):
-      0x80000002: ModelShadow (1 RT)   -> w>>1, h>>1 (shadows stay ON; guarded >= 2)
+      0x80000002: ModelShadow (1 RT)   -> opt-in w>>1, h>>1 (off by default: bound with full-res Scene DS)
       0x80000004: Turf (1 RT)          -> 4x4
       0x80000005..0x06: Mirror (2 RTs) -> 4x4 (incl. depth stencil)
-      0x80000020..0x6f: LightFX (8+ RTs, Init + OnReset) -> 4x4
-      0x80000070..0x76: DoF (7 RTs)    -> 4x4
+      0x80000020..0x6f: LightFX (8+ RTs, Init + OnReset) -> 4x4 (off by default)
+      0x80000070:       SHARED RT (full-res MRT1 + sampler 3 in fcn_03e270b7 "AudienceBillboard"!) -> MUST STAY FULL-SIZE!
+      0x80000071..0x76: DoF blur chain (6 RTs) -> 4x4
     """
     ranges = []
     if shrink_turf and shrink_mirror:
@@ -120,11 +121,12 @@ def build_rt_budget_cave(
         ranges.append((0x80000005, 0x80000006))
 
     if shrink_lightfx and shrink_dof:
-        ranges.append((0x80000020, 0x80000076))
+        ranges.append((0x80000020, 0x8000006F))
+        ranges.append((0x80000071, 0x80000076))
     elif shrink_lightfx:
         ranges.append((0x80000020, 0x8000006F))
     elif shrink_dof:
-        ranges.append((0x80000070, 0x80000076))
+        ranges.append((0x80000071, 0x80000076))
 
     b = bytearray()
     b += b"\x8b\x44\x24\x0c"  # mov eax, [esp + 0x0c]  (rt_id)

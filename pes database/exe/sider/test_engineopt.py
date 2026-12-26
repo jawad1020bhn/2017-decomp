@@ -43,19 +43,21 @@ DEAD_RT_IDS = [
     0x80000004,
     # Mirror (2 RTs incl. depth stencil)
     0x80000005, 0x80000006,
-    # DoF (7 RTs)
-    0x80000070, 0x80000071, 0x80000072, 0x80000073, 0x80000074, 0x80000075, 0x80000076,
+    # DoF blur chain (6 RTs — EXCLUDES 0x80000070!)
+    0x80000071, 0x80000072, 0x80000073, 0x80000074, 0x80000075, 0x80000076,
 ]
 
 ACTIVE_RT_IDS = [
     0x00000000,  # Audience 128x128 & general
     0x80000000,  # Main scene RT
     0x80000001,  # Boundary below ModelShadow
+    0x80000002,  # ModelShadow (kept full-size by default; bound with Scene DS in fcn_03e2cad9!)
     0x80000003,  # Boundary between ModelShadow & Turf
     0x80000007,  # Boundary above Mirror
     0x8000000A,  # Active (fcn_03e2c041)
     0x80000010,  # Active (7 callers)
     0x8000001F,  # Boundary below LightEffect
+    0x80000070,  # SHARED RT: MRT1 + sampler 3 in fcn_03e270b7 ("AudienceBillboard")! MUST stay full-size!
     0x80000077,  # Boundary above DoF
     0x80000100,  # Active (AvgLum/Mirror/etc.)
     0x80000101,  # Active
@@ -253,42 +255,43 @@ def main():
     mem_all, _, _ = run_mod(
         pe, overrides=[(r"^local MAX_MIP_LEVEL\s*=\s*0", "local MAX_MIP_LEVEL = 1")]
     )
+    rt_def = ec.build_rt_budget_cave(half_shadow=False, shrink_lightfx=False)
     for nm, addr, exp in [
         ("MIPBIAS", ec.MIPBIAS_CAVE, ec.build_mipbias_cave(0x3F800000)),
         ("MAXMIP", ec.MAXMIP_CAVE, ec.build_maxmip_cave(1)),
         ("MAXANISO", ec.MAXANISO_CAVE, ec.build_maxaniso_cave(1)),
-        ("RT_BUDGET", ec.RT_BUDGET_CAVE, ec.build_rt_budget_cave(shrink_lightfx=False)),
+        ("RT_BUDGET", ec.RT_BUDGET_CAVE, rt_def),
     ]:
         got = bytes(mem_all[addr + i] for i in range(len(exp)))
         assert got == exp, f"{nm} mismatch:\n  got={got.hex()}\n  exp={exp.hex()}"
-    print(f"ok 1 - all 4 caves match engineopt_cave.py byte-for-byte ({33+24+18+58} B)")
+    print(f"ok 1 - all 4 caves match engineopt_cave.py byte-for-byte ({33+24+18+len(rt_def)} B)")
 
     # 2. Default install (55 ops), idempotency, live refresh, guards & rollback
     shared = {}
     mem, writes, logs = run_mod(pe, shared=shared)
     # 2 sampler caves + 2 hooks + 6 LUT (3 code + 3 live data) + 1 postFX (Mirror only; LightEffect OFF!) + RT cave + RT hook + 42 spinlocks = 55 ops
     assert len(writes) == 55, (len(writes), logs)
-    assert any("installed EngineOpt v2 (55 op(s), 0 already active" in l for l in logs), logs
-    assert any("bilinear=true" in l and "rt_budget=true(ms=true,m=true,lfx=false,dof=true,turf=true)" in l and "lightfx_skip=false" in l for l in logs), logs
+    assert any("installed EngineOpt v3 (55 op(s), 0 already active" in l for l in logs), logs
+    assert any("bilinear=true" in l and "rt_budget=true(ms=false,m=true,lfx=false,dof=true,turf=true)" in l and "lightfx_skip=false" in l for l in logs), logs
     assert bytes(mem.get(LIGHTEFFECT_RENDER + i, pe.read(LIGHTEFFECT_RENDER + i, 1)[0]) for i in range(3)) == b"\x55\x89\xe5"
     _, w2, l2 = run_mod(pe, shared=shared)
     assert len(w2) == 0 and any("already active (55 op(s) match)" in l for l in l2), l2
 
-    # Refresh MIP_LOD_BIAS "1.0" -> "1.5", SPINLOCK_LIMIT 64 -> 128, HALF_MODELSHADOW_RT true -> false
+    # Verify trailing padding after default shorter RT cave is pure 0xcc (before refresh extends it!)
+    tail = bytes(mem[ec.RT_BUDGET_CAVE + i] for i in range(len(rt_def), ec.RT_BUDGET_CAVE_MAX))
+    assert tail == b"\xcc" * (ec.RT_BUDGET_CAVE_MAX - len(rt_def))
+
+    # Refresh MIP_LOD_BIAS "1.0" -> "1.5", SPINLOCK_LIMIT 64 -> 128, HALF_MODELSHADOW_RT false -> true
     _, w_ref, l_ref = run_mod(
         pe,
         shared=shared,
         overrides=[
             (r'^local MIP_LOD_BIAS\s*=\s*"1\.0"', 'local MIP_LOD_BIAS = "1.5"'),
             (r"^local SPINLOCK_LIMIT\s*=\s*64", "local SPINLOCK_LIMIT = 128"),
-            (r"^local HALF_MODELSHADOW_RT\s*=\s*true", "local HALF_MODELSHADOW_RT = false"),
+            (r"^local HALF_MODELSHADOW_RT\s*=\s*false", "local HALF_MODELSHADOW_RT = true"),
         ],
     )
     assert len(w_ref) == 44, (len(w_ref), l_ref)  # 1 mipbias cave + 1 rt_budget cave + 42 spinlocks
-    # Verify trailing padding after shorter RT cave is pure 0xcc
-    shorter = ec.build_rt_budget_cave(half_shadow=False, shrink_lightfx=False)
-    tail = bytes(shared[ec.RT_BUDGET_CAVE + i] for i in range(len(shorter), ec.RT_BUDGET_CAVE_MAX))
-    assert tail == b"\xcc" * (ec.RT_BUDGET_CAVE_MAX - len(shorter))
 
     # Auto-guard check: SKIP_MIRROR = false disables Mirror RT shrinking automatically
     _, _, l_mg = run_mod(pe, overrides=[(r"^local SKIP_MIRROR\s*=\s*true", "local SKIP_MIRROR = false")])
@@ -348,15 +351,18 @@ def main():
     assert min_lut == (0, 1, 2, 2, 1, 1), min_lut
     assert mip_lut == (0, 1, 1, 1, 1, 1), mip_lut
 
-    # RT budgeter emulation: 10 dead RTs -> 4x4, ModelShadow -> halved, LightEffect + 11 active RTs -> untouched!
+    # RT budgeter emulation: 9 dead RTs -> 4x4; 0x80000070, ModelShadow, LightEffect + active RTs -> untouched!
     for rt_id in DEAD_RT_IDS:
         assert emu_rt_budget_hook(pe, mem_all, rt_id, 1280, 720) == (4, 4), hex(rt_id)
     for rt_id in LIGHTFX_RT_IDS:
         assert emu_rt_budget_hook(pe, mem_all, rt_id, 1280, 720) == (1280, 720), hex(rt_id)
-    assert emu_rt_budget_hook(pe, mem_all, 0x80000002, 1280, 720) == (640, 360)
-    assert emu_rt_budget_hook(pe, mem_all, 0x80000002, 1920, 1080) == (960, 540)
     for rt_id in ACTIVE_RT_IDS:
         assert emu_rt_budget_hook(pe, mem_all, rt_id, 1280, 720) == (1280, 720), hex(rt_id)
+    # Opt-in HALF_MODELSHADOW_RT = true still halves 0x80000002 cleanly while keeping 0x80000070 full-size!
+    mem_ms, _, _ = run_mod(pe, overrides=[(r"^local HALF_MODELSHADOW_RT\s*=\s*false", "local HALF_MODELSHADOW_RT = true")])
+    assert emu_rt_budget_hook(pe, mem_ms, 0x80000002, 1280, 720) == (640, 360)
+    assert emu_rt_budget_hook(pe, mem_ms, 0x80000070, 1280, 720) == (1280, 720)
+    assert emu_rt_budget_hook(pe, mem_ms, 0x80000071, 1280, 720) == (4, 4)
 
     emu_ret4(pe, MIRROR_RENDER, b"\xc2\x04\x00")
     emu_ret4(pe, LIGHTEFFECT_RENDER, b"\xc2\x04\x00")
@@ -366,7 +372,7 @@ def main():
     assert struct.unpack("<I", bytes(mem64[ec.LUT_MIN_ANISO_DATA + i] for i in range(4)))[0] == 2
     assert struct.unpack("<I", bytes(mem64[ec.LUT_MIP_LINEAR_DATA + i] for i in range(4)))[0] == 1
     assert struct.unpack("<I", bytes(mem64[ec.LUT_MIP_ANISO_DATA + i] for i in range(4)))[0] == 1
-    print("ok 3 - Unicorn emulation: mip bias, max_mip, aniso=1, bilinear LUT, RT budgeter (10 dead + ModelShadow + LightFX & 11 active kept!), post-FX & spin=64")
+    print("ok 3 - Unicorn emulation: mip bias, max_mip, aniso=1, bilinear LUT, RT budgeter (9 dead -> 4x4; 0x80000070, ModelShadow, LightFX & active kept!), post-FX & spin=64")
 
     # 4. Full 20-module coexistence + low-spec quad
     quad_owners, quad_mem = {}, {}
@@ -387,7 +393,7 @@ def main():
                 assert x not in owners or owners[x] == fn, f"OVERLAP at {x:#x}: {owners[x]} vs {fn}"
                 owners[x] = fn
     print(f"ok 4 - low-spec quad ({len(quad_owners)} B) & {len(ALL_OTHER_MODULES) + 1}-module coexistence: {len(owners)} bytes, 0 overlaps")
-    print("\nRESULT: all EngineOpt v2 tests passed")
+    print("\nRESULT: all EngineOpt v3 tests passed")
 
 
 if __name__ == "__main__":

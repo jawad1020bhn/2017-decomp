@@ -1,4 +1,4 @@
--- EngineOpt.lua v2: VODKA-inspired D3D9 memory, VRAM, bandwidth, post-FX & frame-pacing optimizer
+-- EngineOpt.lua v3: VODKA-inspired D3D9 memory, VRAM, bandwidth, post-FX & frame-pacing optimizer
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
@@ -37,11 +37,12 @@
 --         HDR and depth-stencil RTs in shared DDR3 RAM! Instead of returning NULL (unsafe),
 --         clamps skipped RT dimensions to 4x4 (valid power-of-2 handle, >99.99% VRAM saved)
 --         and halves ModelShadow (0x80000002 -> w/2 x h/2, 75% less VRAM, shadows stay ON!):
---           - 0x80000002:       ModelShadow (1 RT)           -> w>>1, h>>1
---           - 0x80000004:       Turf (1 RT, LowSpecBoost)    -> 4x4
---           - 0x80000005..0x06: Mirror (2 RTs incl. depth)   -> 4x4
---           - 0x80000020..0x6f: LightEffect (kept full-size while SKIP_LIGHT_EFFECT=false)
---           - 0x80000070..0x76: DoF (7 RTs, LowSpecBoost)    -> 4x4
+--         - 0x80000002:       ModelShadow (kept full-size by default; bound with full-res Scene DS in fcn_03e2cad9)
+--         - 0x80000004:       Turf (1 RT, LowSpecBoost)    -> 4x4
+--         - 0x80000005..0x06: Mirror (2 RTs incl. depth)   -> 4x4
+--         - 0x80000020..0x6f: LightEffect (kept full-size while SKIP_LIGHT_EFFECT=false)
+--         - 0x80000070:       SHARED RT (kept full-size! MRT1 + sampler 3 in fcn_03e270b7 "AudienceBillboard"!)
+--         - 0x80000071..0x76: DoF blur chain (6 RTs)       -> 4x4
 --         Active scene/audience/UI RTs (0x80000000, 0x8000000a, 0x80000010, 0) untouched!
 --         Mirror/LightFX RT shrinking auto-guards on SKIP_MIRROR / SKIP_LIGHT_EFFECT.
 --         NOTE: SHRINK_DOF_RT & SHRINK_TURF_RT assume LowSpecBoost.lua skips DoF & Turf.
@@ -89,7 +90,7 @@ local SKIP_AVG_LUMINANCE  = false  -- opt-in: skip HDR auto-exposure (may lock b
 
 -- Pillar 2B: VRAM Render-Target Budgeter (frees tens of MB of shared DDR3 RAM!)
 local SHRINK_UNUSED_RT    = true   -- master switch for fcn_03e1944c RT budgeter
-local HALF_MODELSHADOW_RT = true   -- halve ModelShadow RT (0x80000002) w/2 x h/2 (shadows stay ON!)
+local HALF_MODELSHADOW_RT = false  -- opt-in (off by default): fcn_03e2cad9 binds 0x80000002 with full-res Scene DS (0x80000001)
 local SHRINK_MIRROR_RT    = true   -- 4x4 Mirror RTs (only applied when SKIP_MIRROR = true)
 local SHRINK_LIGHTFX_RT   = true   -- 4x4 LightEffect RTs (auto-disabled while SKIP_LIGHT_EFFECT = false)
 local SHRINK_DOF_RT       = true   -- 4x4 DoF RTs (requires LowSpecBoost.lua skipping DoF!)
@@ -198,11 +199,12 @@ local function build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_
         ranges[#ranges + 1] = { 0x80000005, 0x80000006 }
     end
     if s_lightfx and s_dof then
-        ranges[#ranges + 1] = { 0x80000020, 0x80000076 }
+        ranges[#ranges + 1] = { 0x80000020, 0x8000006f }
+        ranges[#ranges + 1] = { 0x80000071, 0x80000076 }
     elseif s_lightfx then
         ranges[#ranges + 1] = { 0x80000020, 0x8000006f }
     elseif s_dof then
-        ranges[#ranges + 1] = { 0x80000070, 0x80000076 }
+        ranges[#ranges + 1] = { 0x80000071, 0x80000076 }
     end
 
     local b = {}
@@ -314,7 +316,7 @@ local function same_cave_shape(cur, template, imm_offsets, imm_len)
 end
 
 function m.init(ctx)
-    log("EngineOpt v2: VODKA-inspired D3D9 texture LOD, bilinear LUT, RT VRAM budgeter, post-FX & spinlock optimizer")
+    log("EngineOpt v3: VODKA-inspired D3D9 texture LOD, bilinear LUT, RT VRAM budgeter, post-FX & spinlock optimizer")
 
     if type(WRITE) ~= "boolean" or type(ENABLED) ~= "boolean"
        or type(FORCE_MIP_LOD_BIAS) ~= "boolean" or type(CLAMP_ANISOTROPY) ~= "boolean"
@@ -490,7 +492,7 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed EngineOpt v2 (%d op(s), %d already active, %d B total) "
+        "RESULT: installed EngineOpt v3 (%d op(s), %d already active, %d B total) "
         .. "[mip_bias=%s max_mip=%d max_aniso=%s bilinear=%s rt_budget=%s(ms=%s,m=%s,lfx=%s,dof=%s,turf=%s) "
         .. "mirror_skip=%s lightfx_skip=%s avglum_skip=%s spin=%s]",
         #written, already, bytes_total,
