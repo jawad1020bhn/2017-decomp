@@ -1,4 +1,4 @@
--- EngineOpt.lua v3: VODKA-inspired D3D9 memory, VRAM, bandwidth, post-FX & frame-pacing optimizer
+-- EngineOpt.lua v4: VODKA-inspired D3D9 memory, VRAM, bandwidth, post-FX & frame-pacing optimizer
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
@@ -10,11 +10,11 @@
 -- Four real, decompilation-verified engine pillars (all v4==v5):
 --   1. Texture Bandwidth, Bilinear LUT & Mipmap LOD Bias (VODKA "Texture Detail -1 / -2")
 --      a) Hooks IDirect3DDevice9::SetSamplerState (fcn_0419a59d, 352/352 B v4==v5):
---         - D3DSAMP_MIPMAPLODBIAS (0x0419a653 -> cave 0x03eeafd0, 33 B):
---           Forces mipmap LOD bias >= MIP_LOD_BIAS (default +1.0 = 0x3f800000) ONLY on
---           mip-filtered 3D textures (mipFilter != 0). 2D UI/fonts/radar stay untouched!
---         - D3DSAMP_MAXANISOTROPY (0x0419a677 -> cave 0x0419d53e, 18 B):
---           Clamps max anisotropy <= MAX_ANISOTROPY (default 1 = AF off on Intel HD).
+--         - D3DSAMP_MIPMAPLODBIAS (0x0419a653 -> cave 0x03eeafd0, 33 B): OPT-IN FALSE!
+--           Confirmed in-game on Intel HD (Celeron B815): enabling the SetSamplerState
+--           LOD-bias/aniso hook pair caused a black 3D stadium (menus/HUD stayed normal).
+--         - D3DSAMP_MAXANISOTROPY (0x0419a677 -> cave 0x0419d53e, 18 B): OPT-IN FALSE!
+--           Redundant with BILINEAR_FILTER=true (which already eliminates ANISO in the LUT).
 --         - D3DSAMP_MAXMIPLEVEL (0x0419a665 -> cave 0x0419e676, 24 B, opt-in 0=off):
 --           When set to 1+, skips mip level 0 on mip-filtered 3D textures (ultra mode).
 --      b) Global Trilinear -> Bilinear + Point-Mip LUT patch (fcn_04199b0a, 0 cave B):
@@ -38,7 +38,7 @@
 --         clamps skipped RT dimensions to 4x4 (valid power-of-2 handle, >99.99% VRAM saved)
 --         and halves ModelShadow (0x80000002 -> w/2 x h/2, 75% less VRAM, shadows stay ON!):
 --         - 0x80000002:       ModelShadow (kept full-size by default; bound with full-res Scene DS in fcn_03e2cad9)
---         - 0x80000004:       Turf (1 RT, LowSpecBoost)    -> 4x4
+--         - 0x80000004:       PlaneTurf (kept full-size by default! Owned by Dx9PluginPlaneTurf, NOT Dx9PluginTurf!)
 --         - 0x80000005..0x06: Mirror (2 RTs incl. depth)   -> 4x4
 --         - 0x80000020..0x6f: LightEffect (kept full-size while SKIP_LIGHT_EFFECT=false)
 --         - 0x80000070:       SHARED RT (kept full-size! MRT1 + sampler 3 in fcn_03e270b7 "AudienceBillboard"!)
@@ -76,9 +76,9 @@ local WRITE               = true   -- false = verify bytes and log only
 local ENABLED             = true   -- master switch
 
 -- Pillar 1: D3D9 texture bandwidth, bilinear filter & VODKA-style Texture Detail
-local FORCE_MIP_LOD_BIAS  = true   -- 3D mip-filtered textures only (UI/menus untouched)
+local FORCE_MIP_LOD_BIAS  = false  -- OFF by default: opt-in only (with CLAMP_ANISOTROPY, caused black 3D stadium on Intel HD!)
 local MIP_LOD_BIAS        = "1.0"  -- allowed: "0.0", "0.5", "1.0", "1.5", "2.0"
-local CLAMP_ANISOTROPY    = true   -- clamp D3DSAMP_MAXANISOTROPY
+local CLAMP_ANISOTROPY    = false  -- OFF by default: BILINEAR_FILTER=true already removes ANISO in the LUT with 0 caves
 local MAX_ANISOTROPY      = 1      -- allowed: 1, 2, 4
 local MAX_MIP_LEVEL       = 0      -- 0 = off (recommended), 1 = ultra (skip mip 0 on 3D textures)
 local BILINEAR_FILTER     = true   -- trilinear/aniso LUT -> bilinear + point mip (2x less bandwidth)
@@ -93,8 +93,8 @@ local SHRINK_UNUSED_RT    = true   -- master switch for fcn_03e1944c RT budgeter
 local HALF_MODELSHADOW_RT = false  -- opt-in (off by default): fcn_03e2cad9 binds 0x80000002 with full-res Scene DS (0x80000001)
 local SHRINK_MIRROR_RT    = true   -- 4x4 Mirror RTs (only applied when SKIP_MIRROR = true)
 local SHRINK_LIGHTFX_RT   = true   -- 4x4 LightEffect RTs (auto-disabled while SKIP_LIGHT_EFFECT = false)
-local SHRINK_DOF_RT       = true   -- 4x4 DoF RTs (requires LowSpecBoost.lua skipping DoF!)
-local SHRINK_TURF_RT      = true   -- 4x4 Turf RT (requires LowSpecBoost.lua skipping Turf!)
+local SHRINK_DOF_RT       = true   -- 4x4 DoF blur RTs 0x80000071..76 (requires LowSpecBoost.lua skipping DoF!)
+local SHRINK_TURF_RT      = false  -- OFF by default: 0x80000004 belongs to Dx9PluginPlaneTurf (active!), NOT Dx9PluginTurf!
 
 -- Pillar 3: D3D9 spinlock contention relief (frame pacing on 2-core CPUs)
 local TUNE_SPINLOCKS      = true   -- reduce 42 D3D9 busy-spin loops before Sleep(1)
@@ -316,7 +316,7 @@ local function same_cave_shape(cur, template, imm_offsets, imm_len)
 end
 
 function m.init(ctx)
-    log("EngineOpt v3: VODKA-inspired D3D9 texture LOD, bilinear LUT, RT VRAM budgeter, post-FX & spinlock optimizer")
+    log("EngineOpt v4: VODKA-inspired D3D9 bilinear LUT, RT VRAM budgeter, post-FX & spinlock optimizer")
 
     if type(WRITE) ~= "boolean" or type(ENABLED) ~= "boolean"
        or type(FORCE_MIP_LOD_BIAS) ~= "boolean" or type(CLAMP_ANISOTROPY) ~= "boolean"
@@ -492,7 +492,7 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed EngineOpt v3 (%d op(s), %d already active, %d B total) "
+        "RESULT: installed EngineOpt v4 (%d op(s), %d already active, %d B total) "
         .. "[mip_bias=%s max_mip=%d max_aniso=%s bilinear=%s rt_budget=%s(ms=%s,m=%s,lfx=%s,dof=%s,turf=%s) "
         .. "mirror_skip=%s lightfx_skip=%s avglum_skip=%s spin=%s]",
         #written, already, bytes_total,
