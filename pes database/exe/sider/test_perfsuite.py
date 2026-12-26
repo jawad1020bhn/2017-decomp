@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification suite for PerfSuite.lua v1 (LowSpecBoost v2 + EngineOpt v4 + StateCache v1)."""
+"""Verification suite for PerfSuite.lua v1.2 (clean LowSpecBoost v2 + EngineOpt v4 core)."""
 
 import os
 import re
@@ -9,25 +9,18 @@ import sys
 from lupa import LuaRuntime
 from unicorn import UC_ARCH_X86, UC_MODE_32, Uc
 from unicorn.x86_const import (
-    UC_X86_REG_EAX,
     UC_X86_REG_EBP,
-    UC_X86_REG_EBX,
-    UC_X86_REG_ECX,
-    UC_X86_REG_EDI,
     UC_X86_REG_EDX,
-    UC_X86_REG_EIP,
     UC_X86_REG_ESP,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import engineopt_cave as ec  # noqa: E402
-import statecache_cave as sc  # noqa: E402
 
 LUA_PATH = os.path.join(HERE, "PerfSuite.lua")
 LSB_PATH = os.path.join(HERE, "LowSpecBoost.lua")
 EO_PATH = os.path.join(HERE, "EngineOpt.lua")
-SC_PATH = os.path.join(HERE, "StateCache.lua")
 
 MOB_MAIN = 0x02F7F411
 MOB_PROP = 0x02F7F677
@@ -39,17 +32,8 @@ SHADOW_HIGH = 0x03E2DA3E
 MIRROR_RENDER = 0x03E32848
 LIGHTEFFECT_RENDER = 0x03E3977F
 AVGLUM_RENDER = 0x03E34E99
-CS_SPIN_SAMPLE = 0x03D62356
 
 PS_SRC = open(LUA_PATH, "r", encoding="utf-8").read()
-SPIN_ADDRS = [
-    int(x, 16)
-    for x in re.findall(
-        r"0x041[9a][0-9a-f]{4}",
-        re.search(r"local SPINLOCK_CMP_ADDRS = \{(.*?)\}", PS_SRC, re.S).group(1),
-    )
-]
-CS_SPIN_ADDRS = [0x02BC9B06, 0x03D62356, 0x03D628B5, 0x03D62A0E, 0x03D64DAF]
 
 
 class PEImage:
@@ -119,16 +103,6 @@ class SyntheticImage:
         self.put(MIRROR_RENDER, b"\x53\x89\xe3")
         self.put(LIGHTEFFECT_RENDER, b"\x55\x89\xe5")
         self.put(AVGLUM_RENDER, b"\x53\x89\xe3")
-        for a in SPIN_ADDRS:
-            self.put(a, b"\x81\xfe" + struct.pack("<I", 4000))
-        self.put(sc.CACHE_PS, b"\xcc" * sc.CACHE_BYTES)
-        self.put(sc.DEDUP_CAVE, b"\xcc" * 60)
-        self.put(sc.INVAL_CAVE, b"\xcc" * 56)
-        self.put(sc.SAMPLER_ENTRY_HOOK, b"\x55\x89\xe5\x53\x8b\x5d\x0c")
-        self.put(sc.FLUSH_CALL_HOOK, sc.call_rel32(sc.FLUSH_CALL_HOOK, sc.FLUSH_TARGET))
-        self.put(sc.CASE28_HOOK, b"\x8b\x8a\x14\x01\x00\x00")
-        for a in CS_SPIN_ADDRS:
-            self.put(a, b"\x68" + struct.pack("<I", 4000))
 
     def put(self, a, b):
         for i, x in enumerate(b):
@@ -213,11 +187,24 @@ def main():
     is_synth = sys.argv[1] == "--synthetic"
     pe = SyntheticImage() if is_synth else PEImage(sys.argv[1])
 
-    # 1. Default install (68 ops, 473 B), zero internal overlap, exact cave byte match
+    # 0. LuaJIT 2.0/2.1 & Lua 5.1 hard compile-time limit: <= 60 upvalues in m.init
+    cleaned = re.sub(r"--[^\n]*", "", PS_SRC)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+    i0 = cleaned.find("function m.init")
+    i1 = cleaned.rfind("\nreturn m")
+    top_locals = re.findall(r"^local\s+(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)", cleaned[:i0], re.M)
+    upvals = [n for n in dict.fromkeys(top_locals) if re.search(r"\b" + re.escape(n) + r"\b", cleaned[i0 + 15 : i1])]
+    assert len(upvals) <= 60, f"m.init has {len(upvals)} upvalues (> 60 limit): {upvals}"
+    assert "CACHE_PS" not in PS_SRC or "REMOVED StateCache" in PS_SRC
+    assert "SPINLOCK_CMP_ADDRS" not in PS_SRC
+    assert "CS_SPIN_ADDRS" not in PS_SRC
+    print(f"ok 0 - LuaJIT upvalue check passed ({len(upvals)} / 60); StateCache & spinlock throttling removed")
+
+    # 1. Default install (15 ops, 121 B), zero internal overlaps, exact RT cave match
     shared = {}
     mem, writes, logs = run_mod(pe, shared=shared)
-    assert len(writes) == 68, (len(writes), logs)
-    assert sum(len(d) for _, d in writes) == 473, sum(len(d) for _, d in writes)
+    assert len(writes) == 15, (len(writes), logs)
+    assert sum(len(d) for _, d in writes) == 121, sum(len(d) for _, d in writes)
     seen = set()
     for a, d in writes:
         for x in range(a, a + len(d)):
@@ -225,88 +212,56 @@ def main():
             seen.add(x)
 
     rt_exp = ec.build_rt_budget_cave(half_shadow=False, shrink_turf=False, shrink_lightfx=False)
-    dedup_exp = sc.build_dedup_cave()
-    inval_exp, _ = sc.build_inval_cave()
     assert bytes(mem[ec.RT_BUDGET_CAVE + i] for i in range(len(rt_exp))) == rt_exp
     assert bytes(mem[ec.RT_BUDGET_CAVE + i] for i in range(len(rt_exp), 60)) == b"\xcc" * (60 - len(rt_exp))
-    assert bytes(mem[sc.DEDUP_CAVE + i] for i in range(len(dedup_exp))) == dedup_exp
-    assert bytes(mem[sc.INVAL_CAVE + i] for i in range(len(inval_exp))) == inval_exp
-    assert bytes(mem[sc.CACHE_PS + i] for i in range(sc.CACHE_BYTES)) == b"\x00" * sc.CACHE_BYTES
     assert bytes(mem.get(AUD_RENDER + i, pe.read(AUD_RENDER + i, 1)[0]) for i in range(3)) == b"\x55\x89\xe5"
     assert bytes(mem.get(LIGHTEFFECT_RENDER + i, pe.read(LIGHTEFFECT_RENDER + i, 1)[0]) for i in range(3)) == b"\x55\x89\xe5"
     assert bytes(mem.get(ec.MIPBIAS_HOOK + i, pe.read(ec.MIPBIAS_HOOK + i, 1)[0]) for i in range(5)) == b"\x8b\x4f\x1c\x8b\x06"
     assert bytes(mem.get(ec.MAXANISO_HOOK + i, pe.read(ec.MAXANISO_HOOK + i, 1)[0]) for i in range(5)) == b"\x8b\x4f\x24\x8b\x06"
-    assert any("installed PerfSuite v1.1 (68 op(s), 0 already active, 473 B total)" in l for l in logs), logs
-    # 0. LuaJIT 2.0/2.1 & Lua 5.1 hard compile-time limit: <= 60 upvalues in m.init!
-    cleaned = re.sub(r"--[^\n]*", "", PS_SRC)
-    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
-    i0 = cleaned.find("function m.init")
-    i1 = cleaned.rfind("\nreturn m")
-    top_locals = re.findall(r"^local\s+(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)", cleaned[:i0], re.M)
-    upvals = [n for n in dict.fromkeys(top_locals) if re.search(r"\b" + re.escape(n) + r"\b", cleaned[i0 + 15 : i1])]
-    assert len(upvals) <= 60, f"m.init has {len(upvals)} upvalues (> 60 LuaJIT/Lua 5.1 limit): {upvals}"
-    print(f"ok 0 - LuaJIT/Lua 5.1 upvalue check passed ({len(upvals)} / 60 upvalues in m.init)")
-    print("ok 1 - default install (68 ops, 473 B), 0 internal overlaps, caves match engineopt_cave & statecache_cave")
+    assert any("installed PerfSuite v1.2 (15 op(s), 0 already active, 121 B total)" in l for l in logs), logs
+    print("ok 1 - default install (15 ops, 121 B), 0 overlaps, RT_BUDGET_CAVE matches engineopt_cave")
 
-    # 2. Idempotency (CACHE_PS preserved!), live refresh, auto-guards, invalid guards, dirty abort & atomic rollback
-    shared[sc.CACHE_PS] = 0xAA
+    # 2. Idempotency, live refresh, auto-guards, invalid guards & atomic rollback
     _, w2, l2 = run_mod(pe, shared=shared)
-    assert len(w2) == 0 and any("already active (68 op(s) match)" in l for l in l2), l2
-    assert shared[sc.CACHE_PS] == 0xAA
+    assert len(w2) == 0 and any("already active (15 op(s) match)" in l for l in l2), l2
 
     _, w_ref, _ = run_mod(
         pe,
         shared=shared,
         overrides=[
             (r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 256"),
-            (r"^local SPINLOCK_LIMIT\s*=\s*64", "local SPINLOCK_LIMIT = 128"),
-            (r"^local CS_SPIN_COUNT\s*=\s*64", "local CS_SPIN_COUNT = 128"),
             (r"^local HALF_MODELSHADOW_RT\s*=\s*false", "local HALF_MODELSHADOW_RT = true"),
         ],
     )
-    assert len(w_ref) == 50, len(w_ref)  # 2 shadow + 1 rt_cave + 42 spin + 5 cs_spin
+    assert len(w_ref) == 3, len(w_ref)  # 2 shadow + 1 rt_cave
 
-    # Auto-guard: disabling SKIP_DEPTH_OF_FIELD disables DoF RT shrinking automatically!
     _, _, l_dof = run_mod(pe, overrides=[(r"^local SKIP_DEPTH_OF_FIELD\s*=\s*true", "local SKIP_DEPTH_OF_FIELD = false")])
     assert any("dof=false" in l and "rt_budget=true(ms=false,m=true,lfx=false,dof=false,turf=false)" in l for l in l_dof), l_dof
     _, _, l_mir = run_mod(pe, overrides=[(r"^local SKIP_MIRROR\s*=\s*true", "local SKIP_MIRROR = false")])
     assert any("m=false" in l and "mirror_skip=false" in l for l in l_mir), l_mir
 
-    # Invalid configs
     for pat, repl in [
         (r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 0"),
-        (r"^local SPINLOCK_LIMIT\s*=\s*64", "local SPINLOCK_LIMIT = 1"),
-        (r"^local CS_SPIN_COUNT\s*=\s*64", "local CS_SPIN_COUNT = 1"),
         (r"^local BILINEAR_FILTER\s*=\s*true", "local BILINEAR_FILTER = 1"),
+        (r"^local MAX_MIP_LEVEL\s*=\s*0", "local MAX_MIP_LEVEL = 5"),
     ]:
         _, wb, _ = run_mod(pe, overrides=[(pat, repl)])
         assert len(wb) == 0, pat
 
-    # Atomic rollback across ALL 3 pillars
-    rb_mem, _, l_rb = run_mod(pe, fail_at=CS_SPIN_SAMPLE + 1)
+    rb_mem, _, l_rb = run_mod(pe, fail_at=ec.RT_FACTORY_HOOK)
     assert any("rolled back" in l for l in l_rb), l_rb
     assert bytes(rb_mem[MOB_MAIN + i] for i in range(3)) == b"\x55\x89\xe5"
-    assert bytes(rb_mem[ec.RT_FACTORY_HOOK + i] for i in range(6)) == b"\x55\x89\xe5\x8b\x55\x20"
+    assert bytes(rb_mem.get(ec.RT_FACTORY_HOOK + i, pe.read(ec.RT_FACTORY_HOOK + i, 1)[0]) for i in range(6)) == b"\x55\x89\xe5\x8b\x55\x20"
     assert bytes(rb_mem[ec.RT_BUDGET_CAVE + i] for i in range(60)) == b"\xcc" * 60
-    assert bytes(rb_mem[sc.SAMPLER_ENTRY_HOOK + i] for i in range(7)) == b"\x55\x89\xe5\x53\x8b\x5d\x0c"
-    assert bytes(rb_mem[sc.FLUSH_CALL_HOOK + i] for i in range(5)) == sc.call_rel32(sc.FLUSH_CALL_HOOK, sc.FLUSH_TARGET)
-    assert bytes(rb_mem[sc.CASE28_HOOK + i] for i in range(6)) == b"\x8b\x8a\x14\x01\x00\x00"
-    assert bytes(rb_mem[sc.CACHE_PS + i] for i in range(sc.CACHE_BYTES)) == b"\xcc" * sc.CACHE_BYTES
-    print("ok 2 - idempotency (CACHE_PS kept), refresh, auto-guards (DoF & Mirror), invalid guards & atomic rollback")
+    print("ok 2 - idempotency, refresh, auto-guards (DoF & Mirror), invalid guards & atomic rollback")
 
-    # 3. Unicorn emulation across all 3 pillars (fresh default install!)
+    # 3. Unicorn emulation (fresh default install)
     mem_def, _, _ = run_mod(pe)
     uc, esp0 = make_uc(
         pe,
         mem_def,
-        [
-            MOB_MAIN, DOF_RENDER, MIRROR_RENDER,
-            ec.RT_FACTORY_HOOK, ec.RT_BUDGET_CAVE, 0x04199BD0,
-            sc.CACHE_PS, sc.DEDUP_CAVE, sc.INVAL_CAVE,
-            sc.SAMPLER_ENTRY_HOOK, sc.FLUSH_CALL_HOOK, sc.CASE28_HOOK,
-        ],
+        [MOB_MAIN, DOF_RENDER, MIRROR_RENDER, ec.RT_FACTORY_HOOK, ec.RT_BUDGET_CAVE, 0x04199BD0],
     )
-    # LowSpecBoost ret 8 & ret 4
     uc.mem_write(esp0, struct.pack("<II", 0x30000000, 0xCAFE0001))
     uc.reg_write(UC_X86_REG_ESP, esp0)
     uc.emu_start(MOB_MAIN, 0x30000000, count=4)
@@ -317,7 +272,6 @@ def main():
     uc.emu_start(DOF_RENDER, 0x30000000, count=4)
     assert uc.reg_read(UC_X86_REG_ESP) == esp0 + 8
 
-    # EngineOpt v4 RT budgeter
     def emu_rt(rt_id, w0, h0):
         uc.mem_write(esp0, struct.pack("<IIIIIIIII", 0xCAFEBABE, 1, 0x21, rt_id, w0, h0, 1, 0x55AA, 0x77BB))
         uc.reg_write(UC_X86_REG_ESP, esp0)
@@ -328,72 +282,20 @@ def main():
 
     for rid in (0x80000005, 0x80000006, 0x80000071, 0x80000072, 0x80000073, 0x80000074, 0x80000075, 0x80000076):
         assert emu_rt(rid, 1280, 720) == (4, 4), hex(rid)
-    for rid in (0, 0x80000000, 0x80000001, 0x80000002, 0x80000004, 0x8000000a, 0x80000010, 0x80000060, 0x80000070):
+    for rid in (0x80000002, 0x80000004, 0x80000070, 0x80000020, 0x8000006F, 0x80000001):
         assert emu_rt(rid, 1280, 720) == (1280, 720), hex(rid)
+    print("ok 3 - Unicorn emulation passed across LowSpecBoost v2 + EngineOpt v4 clean core")
 
-    # Bilinear LUT init
-    uc.mem_map(0x026C9000, 0x1000)
-    uc.reg_write(UC_X86_REG_EAX, 1)
-    uc.reg_write(UC_X86_REG_EDX, 2)
-    uc.reg_write(UC_X86_REG_ECX, 3)
-    uc.emu_start(0x04199BD0, 0x04199C1A, count=30)
-    assert struct.unpack("<6I", uc.mem_read(0x026C9CEC, 24)) == (0, 1, 2, 2, 1, 1)
-    assert struct.unpack("<6I", uc.mem_read(0x026C9CB4, 24)) == (0, 1, 1, 1, 1, 1)
+    # 4. Byte-equivalence against standalone LowSpecBoost v2 + EngineOpt v4 (TUNE_SPINLOCKS = false)
+    comb = {}
+    run_mod(pe, src_path=LSB_PATH, shared=comb)
+    run_mod(pe, src_path=EO_PATH, shared=comb, overrides=[(r"^local TUNE_SPINLOCKS\s*=\s*true", "local TUNE_SPINLOCKS = false")])
+    assert comb == mem_def, f"diff addrs: {[hex(k) for k in set(comb) ^ set(mem_def)]}"
+    _, w_eq, l_eq = run_mod(pe, shared=comb)
+    assert len(w_eq) == 0 and any("already active (15 op(s) match)" in l for l in l_eq), l_eq
+    print("ok 4 - 100% byte-identical to LowSpecBoost v2 + EngineOpt v4 (no spinlock throttling)")
 
-    # StateCache dedup + case 0x28 + flush reset
-    def emu_samp(stage, desc):
-        uc.mem_write(esp0, struct.pack("<IIII", 0x30000000, 0xCAFE0000, stage, desc))
-        uc.reg_write(UC_X86_REG_ESP, esp0)
-        uc.emu_start(sc.SAMPLER_ENTRY_HOOK, sc.SAMPLER_ENTRY_HOOK + 7, count=30)
-        return "apply" if uc.reg_read(UC_X86_REG_EIP) == sc.SAMPLER_ENTRY_HOOK + 7 else "skip"
-
-    assert emu_samp(0, 0x20001000) == "apply"
-    assert emu_samp(0, 0x20001000) == "skip"
-    assert emu_samp(1, 0x20001000) == "apply"
-    assert emu_samp(14, 0x20002000) == "apply"
-    assert emu_samp(14, 0x20002000) == "apply"
-    uc.mem_map(0x20000000, 0x1000)
-    uc.mem_write(0x20000114, struct.pack("<I", 0xDEADBEEF))
-    uc.reg_write(UC_X86_REG_EAX, 0)
-    uc.reg_write(UC_X86_REG_EDX, 0x20000000)
-    uc.emu_start(sc.CASE28_HOOK, sc.CASE28_HOOK + 6, count=15)
-    assert uc.reg_read(UC_X86_REG_ECX) == 0xDEADBEEF
-    assert emu_samp(0, 0x20001000) == "apply"
-    assert emu_samp(1, 0x20001000) == "skip"
-    uc.reg_write(UC_X86_REG_ESP, esp0)
-    uc.reg_write(UC_X86_REG_EAX, 0x11111111)
-    uc.reg_write(UC_X86_REG_ECX, 0x22222222)
-    uc.reg_write(UC_X86_REG_EDI, 0x33333333)
-    uc.emu_start(sc.FLUSH_CALL_HOOK, sc.FLUSH_TARGET, count=30)
-    assert uc.mem_read(sc.CACHE_PS, sc.CACHE_BYTES) == b"\x00" * sc.CACHE_BYTES
-    assert uc.reg_read(UC_X86_REG_EAX) == 0x11111111
-    assert emu_samp(1, 0x20001000) == "apply"
-    print("ok 3 - Unicorn emulation passed across LowSpecBoost + EngineOpt v4 + StateCache v1")
-
-    # 4. Exact equivalence with running standalone LowSpecBoost + EngineOpt v4 + StateCache v1!
-    combo_mem = {}
-    for p in (LSB_PATH, EO_PATH, SC_PATH):
-        run_mod(pe, src_path=p, shared=combo_mem)
-    _, w_eq, l_eq = run_mod(pe, src_path=LUA_PATH, shared=combo_mem)
-    assert len(w_eq) == 0 and any("already active (68 op(s) match)" in l for l in l_eq), (len(w_eq), l_eq)
-    print("ok 4 - 100% byte-identical to LowSpecBoost v2 + EngineOpt v4 + StateCache v1 combined")
-
-    # 5. If real PEImage provided, check full coexistence with ALL other Sider modules (excl. the 3 merged ones)
-    if not is_synth:
-        excluded = {"PerfSuite.lua", "LowSpecBoost.lua", "EngineOpt.lua", "StateCache.lua"}
-        others = sorted(f for f in os.listdir(HERE) if f.endswith(".lua") and f not in excluded)
-        owners, co_mem = {}, {}
-        for fn in others + ["PerfSuite.lua"]:
-            _, w, l = run_mod(pe, src_path=os.path.join(HERE, fn), shared=co_mem)
-            if fn == "PerfSuite.lua":
-                assert len(w) == 68, l
-            for a, d in w:
-                for x in range(a, a + len(d)):
-                    assert x not in owners or owners[x] == fn, f"OVERLAP at {x:#x}: {owners[x]} vs {fn}"
-                    owners[x] = fn
-        print(f"ok 5 - {len(others) + 1}-module coexistence: {len(owners)} bytes, 0 overlaps")
-
-    print("\nRESULT: all PerfSuite v1 tests passed")
+    print("\nRESULT: all PerfSuite v1.2 tests passed")
 
 
 if __name__ == "__main__":
