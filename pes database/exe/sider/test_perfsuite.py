@@ -286,14 +286,14 @@ def main():
         assert emu_rt(rid, 1280, 720) == (1280, 720), hex(rid)
     print("ok 3 - Unicorn emulation passed across LowSpecBoost v2 + EngineOpt v4 clean core")
 
-    # 4. Byte-equivalence against standalone LowSpecBoost v2 + EngineOpt v4 (TUNE_SPINLOCKS = false)
+    # 4. Byte-equivalence against standalone LowSpecBoost v2 + EngineOpt v5 (both default!)
     comb = {}
     run_mod(pe, src_path=LSB_PATH, shared=comb)
-    run_mod(pe, src_path=EO_PATH, shared=comb, overrides=[(r"^local TUNE_SPINLOCKS\s*=\s*true", "local TUNE_SPINLOCKS = false")])
+    run_mod(pe, src_path=EO_PATH, shared=comb)
     assert comb == mem_def, f"diff addrs: {[hex(k) for k in set(comb) ^ set(mem_def)]}"
     _, w_eq, l_eq = run_mod(pe, shared=comb)
     assert len(w_eq) == 0 and any("already active (15 op(s) match)" in l for l in l_eq), l_eq
-    print("ok 4 - 100% byte-identical to LowSpecBoost v2 + EngineOpt v4 (no spinlock throttling)")
+    print("ok 4 - 100% byte-identical to LowSpecBoost v2 + EngineOpt v5 defaults")
 
     print("\nRESULT: all PerfSuite v1.2 tests passed")
 

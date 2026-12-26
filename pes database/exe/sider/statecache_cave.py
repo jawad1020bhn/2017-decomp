@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Assemble & verify the zero-visual-loss D3D9 SetSamplerState deduplication caves for StateCache.lua v1."""
+"""Assemble & verify the zero-visual-loss D3D9 SetSamplerState deduplication caves for StateCache.lua v2."""
 
 import struct
 
-CACHE_PS = 0x03AE5EA6     # 56 B (14 x 4 B) inside 58 B pure-0xcc gap (.trace RWX, v4 & v5, 0 refs, 0 overlaps)
+CACHE_PS = 0x0298C040     # 56 B (14 x 4 B), 64-B aligned, single cache line inside .text RW- zero stub (0% SMC stalls; NoReplayLogo ends @ 0x0298c014, MLSimToDate starts @ 0x0298c0e0)
 DEDUP_CAVE = 0x045EA44A   # 42 B inside 60 B pure-0xcc gap (.trace RWX, v4 & v5, 0 refs, 0 overlaps)
 INVAL_CAVE = 0x0387CC8F   # 48 B inside 56 B pure-0xcc gap (.trace RWX, v4 & v5, 0 refs, 0 overlaps)
 

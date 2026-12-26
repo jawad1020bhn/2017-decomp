@@ -1,38 +1,25 @@
--- StateCache.lua v1: 100% zero-visual-loss D3D9 SetSamplerState deduplication & CS spin tuning
+-- StateCache.lua v2: 100% zero-visual-loss D3D9 SetSamplerState deduplication (RW- data cache, 0% SMC)
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
 --
+-- v2 fixes (verified from real Celeron B815 2c/2t FPS testing):
+--   - Moved CACHE_PS from 0x03ae5ea6 (.trace RWX, misaligned +2 mod 4, straddling two 64B cache
+--     lines -> Sandy Bridge SMC pipeline stalls!) to 0x0298c040 (.text RW- non-executable zero stub,
+--     64-byte aligned, single dedicated cache line between NoReplayLogo 0x0298c000..0x0298c014 and
+--     MLSimToDate 0x0298c0e0..0x0298c1ff; 0% SMC, 0% false sharing!).
+--   - Defaulted TUNE_CS_SPINCOUNT = false (opt-in only; premature blocking regresses FPS on 2c/2t).
+--   - NOTE: fcn_0419fba7 indexes a pooled texture array (slot*0x8c); FLUSH_CALL_HOOK resets all 14
+--     slots on every command-buffer flush. Test standalone alongside PerfSuite.lua v1.2 if desired.
+--
 -- ZERO visual loss — bit-identical pixels! Crowd, shadows, lighting, textures & UI 100% unchanged.
 -- ZERO effect on gameplay, physics, player AI, referees, MatchAI, Master League, or saves.
 --
--- Why this works (verified directly from PES2017.exe v4/v5 & 041.c.xz decompilation):
---   1. D3D9 SetSamplerState Deduplication (DEDUP_SAMPLER_STATES = true)
---      PES 2017's command-buffer replayer (fcn_04195c41) has NO state cache: every case 8 /
---      case 9 SetTexture unconditionally calls fcn_0419a59d(dev, stage, tex+0x2c), which fires
---      13 back-to-back IDirect3DDevice9::SetSamplerState calls. Because PES 2017 spawns a
---      concurrent GPU-fence polling thread (0x041a2623 calling IDirect3DQuery9::GetData with
---      D3DGETDATA_FLUSH), D3DCREATE_MULTITHREADED (0x04 @ 0x0419a1ab) MUST stay enabled —
---      so every redundant SetSamplerState enters d3d9.dll and acquires/releases D3D9's global
---      critical section!
---
---      Hooks (all v4==v5, 0 raw refs, 0 overlaps with all 20 other Sider modules):
---        - CACHE_PS           @ 0x03ae5ea6 (56 B / 58 B pure 0xcc .trace RWX): 14 stage slots (0..13)
---        - DEDUP_CAVE         @ 0x045ea44a (42 B / 60 B pure 0xcc .trace RWX): entry hook @ 0x0419a59d (7 B)
---          Skips all 13 SetSamplerState calls when desc_ptr matches cache[stage].
---          Stages >= 14 (incl. vertex texture samplers 0x101..0x104) pass straight through.
---        - INVAL_CAVE Entry A @ 0x0387cc8f (24 B): hook @ 0x04197163 (call fcn_04195c41, 5 B)
---          Clears ALL 14 cache slots every command-buffer flush -> zero heap-reuse or reset risk!
---        - INVAL_CAVE Entry B @ 0x0387cca7 (24 B): hook @ 0x04196b0a (case 0x28, 6 B)
---          Clears cache[stage] on any direct single SetSamplerState call (stage < 14).
---
---      100% compatible with EngineOpt.lua v2 (EngineOpt hooks inside fcn_0419a59d after 0x0419a5a4).
---      NOTE: If re-running StateCache.lua on live memory, CACHE_PS is preserved unless reset.
---
---   2. Non-D3D9 Critical-Section Spin Count Tuning (TUNE_CS_SPINCOUNT = true)
---      5 verified InitializeCriticalSectionAndSpinCount(..., 4000) sites (02b x1 + 03d x4 for
---      CS 0x2694b0c): lowers busy-spin count before yielding from 4000 (0xfa0) to CS_SPIN_COUNT
---      (default 64) for 2-core CPUs (Celeron B815).
+-- Hooks (all v4==v5, 0 raw refs, 0 overlaps with all other Sider modules):
+--   - CACHE_PS           @ 0x0298c040 (56 B / 64 B cache line in .text RW- zero stub): stages 0..13
+--   - DEDUP_CAVE         @ 0x045ea44a (42 B / 60 B pure 0xcc .trace RWX): entry hook @ 0x0419a59d (7 B)
+--   - INVAL_CAVE Entry A @ 0x0387cc8f (24 B): hook @ 0x04197163 (call fcn_04195c41, 5 B)
+--   - INVAL_CAVE Entry B @ 0x0387cca7 (24 B): hook @ 0x04196b0a (case 0x28, 6 B)
 --
 -- Uses only: log, memory.read, memory.write, string, ipairs, table, tostring, type, math.floor.
 
@@ -43,13 +30,13 @@ local m = {}
 local WRITE                = true   -- false = verify bytes and log only
 local ENABLED              = true   -- master switch
 
-local DEDUP_SAMPLER_STATES = true   -- skip redundant 13x SetSamplerState calls (0% visual loss)
-local TUNE_CS_SPINCOUNT    = true   -- 4000 -> CS_SPIN_COUNT on 5 non-D3D9 CS init sites
+local DEDUP_SAMPLER_STATES = true   -- skip redundant 13x SetSamplerState calls (RW- cache, 0% SMC)
+local TUNE_CS_SPINCOUNT    = false  -- OPT-IN only: 4000 -> CS_SPIN_COUNT regressed FPS on 2c/2t
 local CS_SPIN_COUNT        = 64     -- allowed: 16..4000 (4000 = vanilla)
 
 -- ======================= end of settings =========================
 
-local CACHE_PS            = 0x03ae5ea6
+local CACHE_PS            = 0x0298c040  -- 64-B aligned RW- data stub (zero SMC, single cache line)
 local DEDUP_CAVE          = 0x045ea44a
 local INVAL_CAVE          = 0x0387cc8f
 local INVAL_ENTRY_B_OFF   = 24
@@ -136,7 +123,7 @@ local function is_valid_spin_imm(b)
 end
 
 function m.init(ctx)
-    log("StateCache v1: zero-visual-loss D3D9 SetSamplerState dedup & CS spin tuner")
+    log("StateCache v2: zero-visual-loss D3D9 SetSamplerState dedup (RW- 64B-aligned cache, 0% SMC)")
 
     if type(WRITE) ~= "boolean" or type(ENABLED) ~= "boolean"
        or type(DEDUP_SAMPLER_STATES) ~= "boolean" or type(TUNE_CS_SPINCOUNT) ~= "boolean" then
@@ -176,14 +163,14 @@ function m.init(ctx)
 
     -- Pillar 1: zero-loss SetSamplerState deduplication (cache + caves BEFORE hooks!)
     if DEDUP_SAMPLER_STATES then
-        local cache_empty = string.rep("\xcc", CACHE_BYTES)
+        local cache_empty = string.rep("\0", CACHE_BYTES)
         local cache_zero  = string.rep("\0", CACHE_BYTES)
         local cur_cache = memory.read(CACHE_PS, CACHE_BYTES)
         if not cur_cache or #cur_cache ~= CACHE_BYTES then
             log(string.format("StateCache: read failed at CACHE_PS (0x%08x); nothing written", CACHE_PS))
             return
         end
-        -- Check whether already installed (hooks match); if not, require pure 0xcc in CACHE_PS!
+        -- Check whether already installed (hooks match); if not, require pure 0x00 in .text RW- stub!
         local cur_hook = memory.read(SAMPLER_ENTRY_HOOK, 7)
         local dedup_hook = jmp_rel32(SAMPLER_ENTRY_HOOK, DEDUP_CAVE) .. "\x90\x90"
         if cur_hook == dedup_hook then
@@ -257,7 +244,7 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed StateCache v1 (%d op(s), %d already active, %d B total) "
+        "RESULT: installed StateCache v2 (%d op(s), %d already active, %d B total) "
         .. "[sampler_dedup=%s cs_spin=%s]",
         #written, already, bytes_total,
         tostring(DEDUP_SAMPLER_STATES),

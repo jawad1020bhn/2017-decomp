@@ -1,4 +1,6 @@
--- EngineOpt.lua v4: VODKA-inspired D3D9 memory, VRAM, bandwidth, post-FX & frame-pacing optimizer
+-- EngineOpt.lua v5: VODKA-inspired D3D9 memory, VRAM, bandwidth & post-FX optimizer
+-- v5 fix: defaulted TUNE_SPINLOCKS = false after real Celeron B815 2c/2t testing confirmed
+--   much better FPS without throttling 42 D3D9 loops from 4000 -> 64 before Sleep(1).
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
@@ -96,8 +98,8 @@ local SHRINK_LIGHTFX_RT   = true   -- 4x4 LightEffect RTs (auto-disabled while S
 local SHRINK_DOF_RT       = true   -- 4x4 DoF blur RTs 0x80000071..76 (requires LowSpecBoost.lua skipping DoF!)
 local SHRINK_TURF_RT      = false  -- OFF by default: 0x80000004 belongs to Dx9PluginPlaneTurf (active!), NOT Dx9PluginTurf!
 
--- Pillar 3: D3D9 spinlock contention relief (frame pacing on 2-core CPUs)
-local TUNE_SPINLOCKS      = true   -- reduce 42 D3D9 busy-spin loops before Sleep(1)
+-- Pillar 3: D3D9 spinlock contention relief (OPT-IN only)
+local TUNE_SPINLOCKS      = false  -- OFF by default: disabling 4000->64 Sleep(1) gave big FPS gain on Celeron B815 2c/2t!
 local SPINLOCK_LIMIT      = 64     -- allowed: 16..4000 (4000 = vanilla)
 
 -- ======================= end of settings =========================
@@ -492,7 +494,7 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed EngineOpt v4 (%d op(s), %d already active, %d B total) "
+        "RESULT: installed EngineOpt v5 (%d op(s), %d already active, %d B total) "
         .. "[mip_bias=%s max_mip=%d max_aniso=%s bilinear=%s rt_budget=%s(ms=%s,m=%s,lfx=%s,dof=%s,turf=%s) "
         .. "mirror_skip=%s lightfx_skip=%s avglum_skip=%s spin=%s]",
         #written, already, bytes_total,
