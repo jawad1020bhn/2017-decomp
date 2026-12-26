@@ -1,0 +1,28 @@
+# Makefile for building PES 2017 UCL Swiss Format Engine
+#
+# Targets:
+#   make -f Makefile.mingw test       (native gcc unit & fuzz tests)
+#   make -f Makefile.mingw win32      (cross-compile pes17_swiss.dll + pes17_swiss.asi via MinGW-w64)
+#   make -f Makefile.mingw clean
+
+CC      ?= gcc
+WINCC   ?= i686-w64-mingw32-gcc
+CFLAGS  := -std=c99 -O2 -Wall -Wextra -Werror
+
+.PHONY: test win32 clean
+
+test:
+	$(CC) $(CFLAGS) swiss_core.c test_swiss.c -o test_swiss
+	./test_swiss
+
+win32:
+	$(WINCC) -O2 -Wall -Wextra -shared -s -static-libgcc \
+		-D_WIN32_WINNT=0x0600 \
+		pes17_swiss_dll.c swiss_core.c \
+		-o pes17_swiss.dll \
+		-Wl,--out-implib,libpes17_swiss.a
+	cp pes17_swiss.dll pes17_swiss.asi
+	@ls -lh pes17_swiss.dll pes17_swiss.asi
+
+clean:
+	rm -f test_swiss pes17_swiss.dll pes17_swiss.asi libpes17_swiss.a
