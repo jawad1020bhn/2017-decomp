@@ -1,0 +1,48 @@
+name: Build PES 2017 Swiss Format DLL
+
+on:
+  push:
+    paths:
+      - 'pes database/exe/swiss/**'
+      - '.github/workflows/build-swiss-dll.yml'
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & run swiss_core unit/fuzz tests
+        working-directory: 'pes database/exe/swiss'
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror swiss_core.c test_swiss.c -o test_swiss
+          ./test_swiss
+      - name: Verify real ML save inspection, simulation, patch & verify
+        run: |
+          python3 "pes database/exe/swiss/pes17_swiss_tool.py" inspect "pes database/exe/ML saves/ML00000013 (after)"
+          python3 "pes database/exe/swiss/pes17_swiss_tool.py" patch-save "pes database/exe/ML saves/ML00000013 (after)" /tmp/ML00000013_swiss
+          python3 "pes database/exe/swiss/pes17_swiss_tool.py" verify /tmp/ML00000013_swiss
+
+  build-win32-dll:
+    needs: test-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64 (32-bit Windows toolchain)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64-i686-dev gcc-mingw-w64-i686
+      - name: Cross-compile pes17_swiss.dll and pes17_swiss.asi
+        working-directory: 'pes database/exe/swiss'
+        run: |
+          make -f Makefile.mingw win32
+          file pes17_swiss.dll pes17_swiss.asi
+      - name: Upload Windows DLL/ASI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pes17-swiss-win32
+          path: |
+            pes database/exe/swiss/pes17_swiss.dll
+            pes database/exe/swiss/pes17_swiss.asi
+            pes database/exe/swiss/pes17_swiss.ini
+            pes database/exe/swiss/README.md

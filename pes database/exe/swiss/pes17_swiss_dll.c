@@ -1,0 +1,647 @@
+/*
+ * pes17_swiss_dll.c — Native 32-bit Windows DLL / ASI Plugin for PES 2017 (1.04 & 1.05)
+ *
+ * Transforms PES 2017 Master League's UEFA Champions League into the modern
+ * 2024+ Swiss Format:
+ *   - 36 clubs (32 stock UCL clubs + top 4 ranked non-UCL European clubs)
+ *   - 4 pots of 9, 8 matchdays, 144 League Phase matches (MD1-6 Sep-Dec, MD7-8 Jan)
+ *   - Uses genuine UCL competition id (600) so anthems/scoreboards/commentary stay UCL
+ *   - Knockout Phase Play-offs (9th-24th, 8 two-legged seeded ties, mid-February)
+ *   - Seeds Top 8 + 8 Play-off winners into native UCL Knockout (id=4)
+ *   - Zero match-time FPS cost (runs only in ML menus / advancement hooks)
+ *
+ * Build (Windows 32-bit, MinGW-w64):
+ *   i686-w64-mingw32-gcc -shared -O2 -Wall -Wextra -s \
+ *       pes17_swiss_dll.c swiss_core.c -o pes17_swiss.dll \
+ *       -Wl,--out-implib,libpes17_swiss.a
+ *   (Copy pes17_swiss.dll -> pes17_swiss.asi for Ultimate ASI Loader!)
+ *
+ * Compatible with:
+ *   - Ultimate ASI Loader (drop pes17_swiss.asi next to PES2017.exe)
+ *   - Any standard Win32 DLL loader or Sider ffi.load("pes17_swiss.dll")
+ */
+
+#ifdef _WIN32
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "swiss_core.h"
+
+/* ---------------- Verified PES 2017 1.04 / 1.05 Addresses ----------------
+ * From MASTER_LEAGUE.md and COMPATIBILITY.md (.text/.data byte-identical
+ * between 1.04.00 and 1.05.00).
+ */
+#define ADDR_MODE_OBJECT_PTR  0x026503e0u
+#define ADDR_MODE_SELECT_PTR  0x0264f3e8u
+#define ADDR_MODE_KIND_TABLE  0x0251d408u
+#define ADDR_ADVANCE_COMP     0x036f928du /* void __cdecl fcn_036f928d(int comp_id) */
+
+/* Mode data offsets (from *(mode_object + 0x30)) */
+#define MD_OFF_COMPS          0x00552e80u /* 300 x 0x224 */
+#define MD_OFF_COMP_COUNT     0x005fece8u /* u32 */
+#define MD_OFF_MATCHES        0x006f154cu /* 9000 x 0x24c */
+#define MD_OFF_TODAY_DAY      0x00c2cbb0u /* u16 0..364 */
+#define MD_OFF_TODAY_YEAR     0x00c2cbb2u /* u16 */
+#define MD_OFF_RANKING        0x00cc84ccu /* 499 x 0x10 */
+#define MD_OFF_RANK_COUNT     0x00ccad6cu /* 0xcc84cc + 0x28a0 */
+
+#define COMP_STRIDE           0x224u
+#define MAX_COMPS             300u
+#define MATCH_STRIDE          0x24cu
+#define MAX_MATCHES           9000u
+#define RANK_STRIDE           0x10u
+#define MAX_RANKS             499u
+
+#define MODE_KIND_ML          12u
+#define CID_UCL_PLAYOFF       2u
+#define CID_UCL_GS            3u
+#define CID_UCL_KO            4u
+#define CID_UCL_GROUP_A       600u
+#define CID_UCL_GROUP_H       607u
+
+/* ---------------- Configuration ---------------- */
+
+typedef struct {
+    int  enabled;
+    int  auto_expand_to_36;
+    int  enforce_nation_rule;
+    int  log_enabled;
+    int  hotkey_export_vk; /* default VK_F9 (0x78) */
+    int  md_month[SWISS_MATCHDAYS];
+    int  md_day[SWISS_MATCHDAYS];
+    int  po_leg1_month;
+    int  po_leg1_day;
+    int  po_leg2_month;
+    int  po_leg2_day;
+    char state_path[MAX_PATH];
+    char export_txt[MAX_PATH];
+    char export_csv[MAX_PATH];
+    char log_path[MAX_PATH];
+} SwissConfig;
+
+static SwissConfig g_cfg;
+static SwissState  g_state;
+static CRITICAL_SECTION g_lock;
+static volatile LONG g_running = 0;
+static HANDLE g_worker = NULL;
+
+/* Inline hook trampoline state for fcn_036f928d */
+typedef void (__cdecl *FnAdvanceComp)(int32_t comp_id);
+static FnAdvanceComp g_orig_advance = NULL;
+static uint8_t g_orig_bytes[16];
+static size_t  g_hook_len = 0;
+static uint8_t *g_trampoline = NULL;
+static int g_hook_installed = 0;
+
+/* ---------------- Logging ---------------- */
+
+static void swiss_log(const char *fmt, ...) {
+    if (!g_cfg.log_enabled || !g_cfg.log_path[0]) return;
+    FILE *fp = fopen(g_cfg.log_path, "a");
+    if (!fp) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fprintf(fp, "[%04d-%02d-%02d %02d:%02d:%02d] ",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(fp, fmt, ap);
+    va_end(ap);
+    fprintf(fp, "\n");
+    fclose(fp);
+}
+
+/* ---------------- INI Loader ---------------- */
+
+static void load_config(HMODULE self) {
+    char dir[MAX_PATH] = {0};
+    GetModuleFileNameA(self, dir, MAX_PATH);
+    char *slash = strrchr(dir, '\\');
+    if (slash) *(slash + 1) = '\0';
+
+    char ini[MAX_PATH];
+    snprintf(ini, sizeof(ini), "%spes17_swiss.ini", dir);
+
+    g_cfg.enabled             = GetPrivateProfileIntA("swiss", "enabled", 1, ini);
+    g_cfg.auto_expand_to_36   = GetPrivateProfileIntA("swiss", "auto_expand_to_36", 1, ini);
+    g_cfg.enforce_nation_rule = GetPrivateProfileIntA("swiss", "enforce_nation_rule", 1, ini);
+    g_cfg.log_enabled         = GetPrivateProfileIntA("swiss", "log_enabled", 1, ini);
+    g_cfg.hotkey_export_vk    = GetPrivateProfileIntA("swiss", "hotkey_export_vk", VK_F9, ini);
+
+    /* Matchday dates: MD1-MD6 match stock PES 2017 UCL dates; MD7-MD8 sit in late Jan */
+    static const int def_mo[SWISS_MATCHDAYS] = {  9,  9, 10, 11, 11, 12,  1,  1 };
+    static const int def_dy[SWISS_MATCHDAYS] = { 15, 29, 20,  3, 24,  8, 21, 28 };
+    for (int i = 0; i < SWISS_MATCHDAYS; ++i) {
+        char km[16], kd[16];
+        snprintf(km, sizeof(km), "md%d_month", i + 1);
+        snprintf(kd, sizeof(kd), "md%d_day", i + 1);
+        g_cfg.md_month[i] = GetPrivateProfileIntA("dates", km, def_mo[i], ini);
+        g_cfg.md_day[i]   = GetPrivateProfileIntA("dates", kd, def_dy[i], ini);
+    }
+    g_cfg.po_leg1_month = GetPrivateProfileIntA("dates", "po_leg1_month", 2, ini);
+    g_cfg.po_leg1_day   = GetPrivateProfileIntA("dates", "po_leg1_day",  12, ini);
+    g_cfg.po_leg2_month = GetPrivateProfileIntA("dates", "po_leg2_month", 2, ini);
+    g_cfg.po_leg2_day   = GetPrivateProfileIntA("dates", "po_leg2_day",  19, ini);
+
+    snprintf(g_cfg.state_path, sizeof(g_cfg.state_path), "%spes17_swiss_state.bin", dir);
+    snprintf(g_cfg.export_txt, sizeof(g_cfg.export_txt), "%spes17_swiss_table.txt", dir);
+    snprintf(g_cfg.export_csv, sizeof(g_cfg.export_csv), "%spes17_swiss_table.csv", dir);
+    snprintf(g_cfg.log_path,   sizeof(g_cfg.log_path),   "%spes17_swiss.log", dir);
+}
+
+/* ---------------- Safe Memory Helpers ---------------- */
+
+static int safe_read_ptr(uintptr_t addr, uintptr_t *out) {
+    if (!addr || IsBadReadPtr((const void *)addr, sizeof(uintptr_t))) return 0;
+    *out = *(const uintptr_t *)addr;
+    return (*out != 0);
+}
+
+static uintptr_t get_ml_mode_data(void) {
+    uintptr_t sel = 0, obj = 0, data = 0;
+    if (!safe_read_ptr(ADDR_MODE_SELECT_PTR, &sel)) return 0;
+    if (IsBadReadPtr((const void *)(sel + 0x20), 4)) return 0;
+    uint32_t mode_num = *(const uint32_t *)(sel + 0x20);
+    if (mode_num >= 70u) return 0;
+    if (IsBadReadPtr((const void *)(ADDR_MODE_KIND_TABLE + mode_num * 4), 4)) return 0;
+    uint32_t kind = *(const uint32_t *)(ADDR_MODE_KIND_TABLE + mode_num * 4);
+    if (kind != MODE_KIND_ML) return 0;
+
+    if (!safe_read_ptr(ADDR_MODE_OBJECT_PTR, &obj)) return 0;
+    if (!safe_read_ptr(obj + 0x30, &data)) return 0;
+    return data;
+}
+
+static uint8_t *find_comp(uintptr_t md, uint16_t cid) {
+    if (IsBadReadPtr((const void *)(md + MD_OFF_COMP_COUNT), 4)) return NULL;
+    uint32_t cnt = *(const uint32_t *)(md + MD_OFF_COMP_COUNT);
+    if (cnt > MAX_COMPS) cnt = MAX_COMPS;
+    uint8_t *base = (uint8_t *)(md + MD_OFF_COMPS);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        uint8_t *rec = base + i * COMP_STRIDE;
+        if (*(const uint16_t *)rec == cid) return rec;
+    }
+    return NULL;
+}
+
+static uint8_t *match_rec(uintptr_t md, uint16_t slot) {
+    if (slot >= MAX_MATCHES) return NULL;
+    return (uint8_t *)(md + MD_OFF_MATCHES + (size_t)slot * MATCH_STRIDE);
+}
+
+static int count_free_matches(uintptr_t md) {
+    int free_cnt = 0;
+    for (uint32_t i = 0; i < MAX_MATCHES; ++i) {
+        uint8_t *m = match_rec(md, (uint16_t)i);
+        if (*(const uint16_t *)m == 0xffffu) free_cnt++;
+    }
+    return free_cnt;
+}
+
+static uint16_t alloc_free_match(uintptr_t md) {
+    for (uint32_t i = 0; i < MAX_MATCHES; ++i) {
+        uint8_t *m = match_rec(md, (uint16_t)i);
+        if (*(const uint16_t *)m == 0xffffu) return (uint16_t)i;
+    }
+    return 0xffffu;
+}
+
+static void write_match_record(uintptr_t md, uint16_t slot, uint16_t comp_id,
+                               uint16_t round, uint16_t year, uint8_t mo, uint8_t dy,
+                               uint32_t home_id, uint32_t away_id) {
+    uint8_t *m = match_rec(md, slot);
+    if (!m || IsBadWritePtr(m, 0x20)) return;
+    *(uint16_t *)(m + 0x00) = slot;
+    *(uint16_t *)(m + 0x02) = 0;
+    *(uint16_t *)(m + 0x04) = comp_id;
+    *(uint16_t *)(m + 0x06) = (uint16_t)(0x2000u | (round & 0x0fffu));
+    *(uint16_t *)(m + 0x08) = year;
+    *(uint8_t  *)(m + 0x0a) = mo;
+    *(uint8_t  *)(m + 0x0b) = dy;
+    *(uint32_t *)(m + 0x0c) = home_id;
+    *(uint32_t *)(m + 0x10) = away_id;
+    *(uint8_t  *)(m + 0x14) = 0;
+    *(uint8_t  *)(m + 0x15) = 0;
+    *(uint8_t  *)(m + 0x16) = 0;
+    *(uint8_t  *)(m + 0x17) = 0;
+    *(uint8_t  *)(m + 0x18) = 0;
+    *(uint8_t  *)(m + 0x19) = 0;
+    *(uint16_t *)(m + 0x1a) = 0;
+    *(uint16_t *)(m + 0x1c) = 0xffffu;
+    *(uint16_t *)(m + 0x1e) = 0;
+}
+
+static void free_match_record(uintptr_t md, uint16_t slot) {
+    uint8_t *m = match_rec(md, slot);
+    if (!m || IsBadWritePtr(m, 0x20)) return;
+    *(uint16_t *)(m + 0x00) = 0xffffu;
+    *(uint16_t *)(m + 0x04) = 0xffffu;
+}
+
+/* ---------------- Collect 36 UCL Clubs ---------------- */
+
+static uint16_t lookup_rank_pos(uintptr_t md, uint16_t table_idx) {
+    if (IsBadReadPtr((const void *)(md + MD_OFF_RANK_COUNT), 4)) return 999;
+    uint32_t rcnt = *(const uint32_t *)(md + MD_OFF_RANK_COUNT);
+    if (rcnt > MAX_RANKS) rcnt = MAX_RANKS;
+    const uint8_t *rbase = (const uint8_t *)(md + MD_OFF_RANKING);
+    for (uint32_t i = 0; i < rcnt; ++i) {
+        const uint8_t *r = rbase + i * RANK_STRIDE;
+        uint32_t cid = *(const uint32_t *)r;
+        if ((cid & 0x3fffu) == table_idx) {
+            return *(const uint16_t *)(r + 4);
+        }
+    }
+    return 999;
+}
+
+static int collect_ucl_36(uintptr_t md, SwissTeam out[SWISS_NUM_TEAMS]) {
+    uint8_t *comp3 = find_comp(md, CID_UCL_GS);
+    if (!comp3) return 0;
+
+    uint32_t nteams = (*(const uint32_t *)(comp3 + 0x21c) >> 16) & 0x7fu;
+    if (nteams > 32) nteams = 32;
+    if (nteams < 24) {
+        swiss_log("UCL comp 3 has only %u teams (expected 32); skipping", nteams);
+        return 0;
+    }
+
+    memset(out, 0, sizeof(SwissTeam) * SWISS_NUM_TEAMS);
+    uint8_t used_idx[16384];
+    memset(used_idx, 0, sizeof(used_idx));
+
+    int count = 0;
+    for (uint32_t i = 0; i < nteams && count < SWISS_NUM_TEAMS; ++i) {
+        uint32_t pid = *(const uint32_t *)(comp3 + 0x148 + i * 4);
+        uint16_t idx = (uint16_t)(pid & 0x3fffu);
+        if (pid == 0xffffffffu || used_idx[idx]) continue;
+        used_idx[idx] = 1;
+        out[count].packed_id = pid;
+        out[count].table_idx = idx;
+        out[count].rank_pos  = lookup_rank_pos(md, idx);
+        out[count].is_expansion = 0;
+        snprintf(out[count].name, sizeof(out[count].name), "Club_%03u", idx);
+        count++;
+    }
+
+    /* Expand 32 -> 36 using top-ranked non-UCL clubs from ML ranking table */
+    if (g_cfg.auto_expand_to_36 && count < SWISS_NUM_TEAMS) {
+        uint32_t rcnt = *(const uint32_t *)(md + MD_OFF_RANK_COUNT);
+        if (rcnt > MAX_RANKS) rcnt = MAX_RANKS;
+        const uint8_t *rbase = (const uint8_t *)(md + MD_OFF_RANKING);
+        for (uint32_t i = 0; i < rcnt && count < SWISS_NUM_TEAMS; ++i) {
+            const uint8_t *r = rbase + i * RANK_STRIDE;
+            uint32_t pid = *(const uint32_t *)r;
+            uint16_t idx = (uint16_t)(pid & 0x3fffu);
+            if (pid == 0 || pid == 0xffffffffu || idx >= 16384 || used_idx[idx]) continue;
+            used_idx[idx] = 1;
+            out[count].packed_id = pid;
+            out[count].table_idx = idx;
+            out[count].rank_pos  = *(const uint16_t *)(r + 4);
+            out[count].is_expansion = 1;
+            snprintf(out[count].name, sizeof(out[count].name), "Club_%03u", idx);
+            count++;
+        }
+    }
+
+    return (count == SWISS_NUM_TEAMS);
+}
+
+/* ---------------- Core Integration Routines ---------------- */
+
+static void apply_swiss_season(uintptr_t md) {
+    uint16_t cur_year = *(const uint16_t *)(md + MD_OFF_TODAY_YEAR);
+    int free_slots = count_free_matches(md);
+    if (free_slots < 80) {
+        swiss_log("Not enough free match slots (%d < 80); aborting Swiss build", free_slots);
+        return;
+    }
+
+    SwissTeam teams[SWISS_NUM_TEAMS];
+    if (!collect_ucl_36(md, teams)) {
+        swiss_log("Failed to collect 36 UCL clubs");
+        return;
+    }
+
+    uint32_t seed = (uint32_t)cur_year * 2654435761u ^ 0x51a9c3e7u;
+    if (!swiss_init_state(&g_state, cur_year, seed, teams)) return;
+
+    SwissDrawOptions opt;
+    opt.enforce_nation_rule = g_cfg.enforce_nation_rule;
+    opt.max_attempts = 200;
+    SwissDrawReport rep;
+    if (!swiss_generate_draw(&g_state, &opt, &rep) || !rep.ok) {
+        swiss_log("Swiss draw generation FAILED (ok=%d)", rep.ok);
+        return;
+    }
+
+    /* Release stock UCL Group Stage (600..607) match records so we reuse them cleanly */
+    int freed = 0;
+    for (uint32_t i = 0; i < MAX_MATCHES; ++i) {
+        uint8_t *m = match_rec(md, (uint16_t)i);
+        uint16_t num = *(const uint16_t *)m;
+        uint16_t cid = *(const uint16_t *)(m + 0x04);
+        if (num != 0xffffu && cid >= CID_UCL_GROUP_A && cid <= CID_UCL_GROUP_H) {
+            free_match_record(md, (uint16_t)i);
+            freed++;
+        }
+    }
+
+    /* Write all 144 Swiss League Phase fixtures as genuine UCL matches (cid=600) */
+    int written = 0;
+    for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
+        uint16_t slot = alloc_free_match(md);
+        if (slot == 0xffffu) {
+            swiss_log("Ran out of match slots at fixture %d!", i);
+            break;
+        }
+        SwissMatch *sm = &g_state.lp_matches[i];
+        int mo = g_cfg.md_month[sm->round];
+        int dy = g_cfg.md_day[sm->round];
+        uint16_t yr = (mo >= 7) ? cur_year : (uint16_t)(cur_year + 1);
+        sm->year = yr;
+        sm->month = (uint8_t)mo;
+        sm->day = (uint8_t)dy;
+        sm->match_slot = slot;
+
+        write_match_record(md, slot, CID_UCL_GROUP_A, sm->round, yr, (uint8_t)mo, (uint8_t)dy,
+                           g_state.teams[sm->home_slot].packed_id,
+                           g_state.teams[sm->away_slot].packed_id);
+        written++;
+    }
+
+    swiss_state_save(&g_state, g_cfg.state_path);
+    swiss_export_txt(&g_state, g_cfg.export_txt);
+    swiss_export_csv(&g_state, g_cfg.export_csv);
+    swiss_log("Built UCL Swiss League Phase %u/%u: freed=%d stock, wrote=%d/144 Swiss matches",
+              cur_year, cur_year + 1, freed, written);
+}
+
+static void sync_results_and_advance(uintptr_t md) {
+    if (g_state.phase == SWISS_PHASE_IDLE) return;
+
+    int changed = 0;
+    /* Sync League Phase results from match records */
+    for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
+        SwissMatch *sm = &g_state.lp_matches[i];
+        if (sm->played || sm->match_slot >= MAX_MATCHES) continue;
+        const uint8_t *m = match_rec(md, sm->match_slot);
+        uint16_t flags = *(const uint16_t *)(m + 0x06);
+        if ((flags >> 14) & 1u) {
+            sm->home_goals = *(const uint8_t *)(m + 0x14);
+            sm->away_goals = *(const uint8_t *)(m + 0x17);
+            sm->played = 1;
+            changed = 1;
+        }
+    }
+
+    /* When LP completes, generate & write Knockout Phase Play-offs (9th-24th) */
+    if (g_state.phase == SWISS_PHASE_LEAGUE_ACTIVE && swiss_lp_complete(&g_state)) {
+        if (swiss_generate_playoffs(&g_state, g_state.seed ^ 0x4b4f504fu)) {
+            uint16_t yr = (uint16_t)(g_state.season_year + 1);
+            for (int i = 0; i < SWISS_PO_MATCHES; ++i) {
+                SwissMatch *sm = &g_state.po_matches[i];
+                uint16_t slot = alloc_free_match(md);
+                if (slot == 0xffffu) break;
+                int leg2 = (sm->round == 9);
+                sm->year = yr;
+                sm->month = (uint8_t)(leg2 ? g_cfg.po_leg2_month : g_cfg.po_leg1_month);
+                sm->day   = (uint8_t)(leg2 ? g_cfg.po_leg2_day   : g_cfg.po_leg1_day);
+                sm->match_slot = slot;
+                write_match_record(md, slot, CID_UCL_GROUP_A, sm->round,
+                                   sm->year, sm->month, sm->day,
+                                   g_state.teams[sm->home_slot].packed_id,
+                                   g_state.teams[sm->away_slot].packed_id);
+            }
+            swiss_log("Generated 8 UCL Swiss Knockout Phase Play-off ties (16 matches)");
+            changed = 1;
+        }
+    }
+
+    /* Sync Play-off results */
+    if (g_state.phase == SWISS_PHASE_PLAYOFFS_ACTIVE) {
+        for (int i = 0; i < SWISS_PO_MATCHES; ++i) {
+            SwissMatch *sm = &g_state.po_matches[i];
+            if (sm->played || sm->match_slot >= MAX_MATCHES) continue;
+            const uint8_t *m = match_rec(md, sm->match_slot);
+            uint16_t flags = *(const uint16_t *)(m + 0x06);
+            if ((flags >> 14) & 1u) {
+                sm->home_goals = *(const uint8_t *)(m + 0x14);
+                sm->away_goals = *(const uint8_t *)(m + 0x17);
+                sm->played = 1;
+                changed = 1;
+            }
+        }
+        if (swiss_build_r16_teams(&g_state)) {
+            uint8_t *comp4 = find_comp(md, CID_UCL_KO);
+            if (comp4 && !IsBadWritePtr(comp4 + 0x148, SWISS_R16_TEAMS * 4)) {
+                for (int i = 0; i < SWISS_R16_TEAMS; ++i) {
+                    *(uint32_t *)(comp4 + 0x148 + i * 4) = g_state.r16_packed_ids[i];
+                }
+                g_state.phase = SWISS_PHASE_R16_SEEDED;
+                swiss_log("Seeded 16 Swiss qualifiers (Top 8 + 8 PO winners) into UCL KO (id=4)");
+            }
+            changed = 1;
+        }
+    }
+
+    if (changed) {
+        swiss_state_save(&g_state, g_cfg.state_path);
+        swiss_export_txt(&g_state, g_cfg.export_txt);
+        swiss_export_csv(&g_state, g_cfg.export_csv);
+    }
+}
+
+/* ---------------- Hook on fcn_036f928d ---------------- */
+
+static void __cdecl hook_advance_comp(int32_t comp_id) {
+    /* Let stock PES 2017 create/advance the competition normally first */
+    if (g_orig_advance) {
+        g_orig_advance(comp_id);
+    }
+    if (!g_cfg.enabled) return;
+
+    uint16_t cid = (uint16_t)(comp_id & 0xffff);
+    if (cid == CID_UCL_PLAYOFF || cid == CID_UCL_GS) {
+        EnterCriticalSection(&g_lock);
+        uintptr_t md = get_ml_mode_data();
+        if (md) {
+            uint16_t yr = *(const uint16_t *)(md + MD_OFF_TODAY_YEAR);
+            if (g_state.phase == SWISS_PHASE_IDLE || g_state.season_year != yr) {
+                swiss_log("Hook triggered for comp_id=%u (year=%u)", cid, yr);
+                apply_swiss_season(md);
+            }
+        }
+        LeaveCriticalSection(&g_lock);
+    }
+}
+
+/* Safe MSVC x86 prologue length detector (fails closed on unknown bytes) */
+static size_t detect_safe_prologue(const uint8_t *p) {
+    /* push ebp; mov ebp, esp; push -1; push imm32  (SEH function: 10 bytes) */
+    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec && p[3] == 0x6a && p[4] == 0xff && p[5] == 0x68)
+        return 10;
+    /* push ebp; mov ebp, esp; sub esp, imm8 (6 bytes) */
+    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec && p[3] == 0x83 && p[4] == 0xec)
+        return 6;
+    /* push ebp; mov ebp, esp; sub esp, imm32 (9 bytes) */
+    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec && p[3] == 0x81 && p[4] == 0xec)
+        return 9;
+    /* push ebp; mov ebp, esp; push esi; push edi (5 bytes) */
+    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec &&
+        (p[3] >= 0x50 && p[3] <= 0x57) && (p[4] >= 0x50 && p[4] <= 0x57))
+        return 5;
+    return 0;
+}
+
+static int install_hook(void) {
+    uint8_t *target = (uint8_t *)(uintptr_t)ADDR_ADVANCE_COMP;
+    if (IsBadReadPtr(target, 16)) {
+        swiss_log("Hook target 0x%08x unreadable — refusing to patch", ADDR_ADVANCE_COMP);
+        return 0;
+    }
+
+    size_t len = detect_safe_prologue(target);
+    if (len < 5) {
+        swiss_log("Unrecognized prologue at 0x%08x: %02x %02x %02x %02x %02x %02x %02x %02x — refusing to patch",
+                  ADDR_ADVANCE_COMP, target[0], target[1], target[2], target[3],
+                  target[4], target[5], target[6], target[7]);
+        return 0;
+    }
+
+    g_trampoline = (uint8_t *)VirtualAlloc(NULL, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_trampoline) return 0;
+
+    memcpy(g_orig_bytes, target, len);
+    memcpy(g_trampoline, target, len);
+    /* jmp back to target + len */
+    g_trampoline[len] = 0xe9;
+    int32_t rel_back = (int32_t)((uintptr_t)(target + len) - (uintptr_t)(g_trampoline + len + 5));
+    memcpy(g_trampoline + len + 1, &rel_back, 4);
+    g_orig_advance = (FnAdvanceComp)(void *)g_trampoline;
+    g_hook_len = len;
+
+    DWORD old_prot = 0;
+    if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        VirtualFree(g_trampoline, 0, MEM_RELEASE);
+        g_trampoline = NULL;
+        return 0;
+    }
+
+    target[0] = 0xe9;
+    int32_t rel_hook = (int32_t)((uintptr_t)hook_advance_comp - (uintptr_t)(target + 5));
+    memcpy(target + 1, &rel_hook, 4);
+    for (size_t i = 5; i < len; ++i) target[i] = 0x90; /* NOP pad */
+
+    VirtualProtect(target, len, old_prot, &old_prot);
+    FlushInstructionCache(GetCurrentProcess(), target, len);
+    g_hook_installed = 1;
+    swiss_log("Installed inline hook at 0x%08x (len=%u)", ADDR_ADVANCE_COMP, (unsigned)len);
+    return 1;
+}
+
+static void remove_hook(void) {
+    if (!g_hook_installed) return;
+    uint8_t *target = (uint8_t *)(uintptr_t)ADDR_ADVANCE_COMP;
+    DWORD old_prot = 0;
+    if (VirtualProtect(target, g_hook_len, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        memcpy(target, g_orig_bytes, g_hook_len);
+        VirtualProtect(target, g_hook_len, old_prot, &old_prot);
+        FlushInstructionCache(GetCurrentProcess(), target, g_hook_len);
+    }
+    if (g_trampoline) {
+        VirtualFree(g_trampoline, 0, MEM_RELEASE);
+        g_trampoline = NULL;
+    }
+    g_hook_installed = 0;
+}
+
+/* ---------------- Low-Frequency Worker (Zero FPS Impact) ---------------- */
+
+static DWORD WINAPI worker_thread(LPVOID unused) {
+    (void)unused;
+    int tick = 0;
+    while (InterlockedCompareExchange(&g_running, 1, 1) == 1) {
+        Sleep(1000); /* 1 Hz menu poll — zero impact on gameplay FPS */
+        tick++;
+
+        int force = (g_cfg.hotkey_export_vk && (GetAsyncKeyState(g_cfg.hotkey_export_vk) & 1));
+        if (force || (tick % 3 == 0)) {
+            EnterCriticalSection(&g_lock);
+            uintptr_t md = get_ml_mode_data();
+            if (md) {
+                sync_results_and_advance(md);
+                if (force && g_state.phase != SWISS_PHASE_IDLE) {
+                    swiss_export_txt(&g_state, g_cfg.export_txt);
+                    swiss_export_csv(&g_state, g_cfg.export_csv);
+                    swiss_log("Hotkey export completed -> %s", g_cfg.export_txt);
+                }
+            }
+            LeaveCriticalSection(&g_lock);
+        }
+    }
+    return 0;
+}
+
+/* ---------------- Public C ABI Exports ---------------- */
+
+__declspec(dllexport) int __cdecl swiss_api_version(void) {
+    return (int)SWISS_STATE_VERSION;
+}
+
+__declspec(dllexport) int __cdecl swiss_api_status(void) {
+    return (int)g_state.phase;
+}
+
+__declspec(dllexport) int __cdecl swiss_api_dump_table(const char *path) {
+    EnterCriticalSection(&g_lock);
+    int ok = swiss_export_txt(&g_state, path ? path : g_cfg.export_txt);
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
+
+__declspec(dllexport) int __cdecl swiss_api_force_refresh(void) {
+    EnterCriticalSection(&g_lock);
+    uintptr_t md = get_ml_mode_data();
+    if (md) sync_results_and_advance(md);
+    LeaveCriticalSection(&g_lock);
+    return (md != 0);
+}
+
+/* ---------------- DllMain ---------------- */
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hModule);
+        InitializeCriticalSection(&g_lock);
+        load_config(hModule);
+        if (g_cfg.enabled) {
+            if (swiss_state_load(&g_state, g_cfg.state_path)) {
+                swiss_log("Loaded persisted Swiss state (season %u/%u, phase=%u)",
+                          g_state.season_year, g_state.season_year + 1, g_state.phase);
+            }
+            install_hook();
+            InterlockedExchange(&g_running, 1);
+            g_worker = CreateThread(NULL, 0, worker_thread, NULL, 0, NULL);
+        }
+    } else if (reason == DLL_PROCESS_DETACH) {
+        InterlockedExchange(&g_running, 0);
+        if (g_worker) {
+            WaitForSingleObject(g_worker, 2000);
+            CloseHandle(g_worker);
+            g_worker = NULL;
+        }
+        remove_hook();
+        DeleteCriticalSection(&g_lock);
+    }
+    return TRUE;
+}
+
+#endif /* _WIN32 */
