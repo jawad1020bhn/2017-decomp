@@ -106,7 +106,7 @@ def build_rt_budget_cave(
       [esp+0x0c] = rt_id, [esp+0x10] = width, [esp+0x14] = height
     Exclusive verified ranges (all 46 callers checked in 03e.c.xz):
       0x80000002: ModelShadow (1 RT)   -> opt-in w>>1, h>>1 (off by default: bound with full-res Scene DS)
-      0x80000004: Turf (1 RT)          -> 4x4
+      0x80000004: PlaneTurf (1 RT)     -> opt-in 4x4 (off by default: Dx9PluginPlaneTurf is active!)
       0x80000005..0x06: Mirror (2 RTs) -> 4x4 (incl. depth stencil)
       0x80000020..0x6f: LightFX (8+ RTs, Init + OnReset) -> 4x4 (off by default)
       0x80000070:       SHARED RT (full-res MRT1 + sampler 3 in fcn_03e270b7 "AudienceBillboard"!) -> MUST STAY FULL-SIZE!
