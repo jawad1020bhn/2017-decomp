@@ -1,4 +1,5 @@
--- PerfSuite.lua v1: Unified LowSpecBoost v2 + EngineOpt v4 + StateCache v1 in ONE Sider module
+-- PerfSuite.lua v1.1: Unified LowSpecBoost v2 + EngineOpt v4 + StateCache v1 in ONE Sider module
+-- v1.1 fix: reduced m.init upvalues from 73 -> <=35 (LuaJIT 2.0/2.1 & Lua 5.1 hard cap is 60!).
 -- Targets PES2017.exe builds:
 --   1.04 (sha256 44b0caaac6703459f1a674ab7defc98d39613008b9254646f2543431fa9d954f)
 --   1.05 (sha256 910993c9603b4b8efa5ec285b29e0d3656795d56021b7e47f220bfc119dd6344)
@@ -94,37 +95,70 @@ local TUNE_CS_SPINCOUNT    = true   -- 4000 -> CS_SPIN_COUNT on 5 non-D3D9 CS in
 local CS_SPIN_COUNT        = 64     -- allowed: 16..4000 (4000 = vanilla)
 
 -- ======================= end of settings =========================
+-- Constants and helpers are packed into tables (`A`, `H`) to stay well under
+-- LuaJIT 2.0/2.1 & Lua 5.1's hard limit of 60 upvalues per function!
 
--- LowSpecBoost constants
-local VALID_SHADOW_RES = {
-    [256]  = "\xbb\x00\x01\x00\x00",  -- mov ebx, 0x100
-    [512]  = "\xbb\x00\x02\x00\x00",  -- mov ebx, 0x200
-    [1024] = "\xbb\x00\x04\x00\x00",  -- mov ebx, 0x400 (vanilla Medium)
-    [2048] = "\xbb\x00\x08\x00\x00",  -- mov ebx, 0x800 (vanilla High)
+local A = {
+    -- LowSpecBoost constants
+    VALID_SHADOW_RES = {
+        [256]  = "\xbb\x00\x01\x00\x00",  -- mov ebx, 0x100
+        [512]  = "\xbb\x00\x02\x00\x00",  -- mov ebx, 0x200
+        [1024] = "\xbb\x00\x04\x00\x00",  -- mov ebx, 0x400 (vanilla Medium)
+        [2048] = "\xbb\x00\x08\x00\x00",  -- mov ebx, 0x800 (vanilla High)
+    },
+
+    -- EngineOpt constants
+    MIPBIAS_CAVE         = 0x03eeafd0,
+    MAXMIP_CAVE          = 0x0419e676,
+    MAXANISO_CAVE        = 0x0419d53e,
+    RT_BUDGET_CAVE       = 0x03fee68d,
+    RT_BUDGET_CAVE_MAX   = 60,
+
+    MIPBIAS_HOOK         = 0x0419a653,
+    MAXMIP_HOOK          = 0x0419a665,
+    MAXANISO_HOOK        = 0x0419a677,
+    RT_FACTORY_HOOK      = 0x03e1944c,
+
+    LUT_MIN_ANISO_CODE   = 0x04199be5,
+    LUT_MIP_LINEAR_CODE  = 0x04199c04,
+    LUT_MIP_ANISO_CODE   = 0x04199c0a,
+    LUT_MIN_ANISO_DATA   = 0x026c9cf8,
+    LUT_MIP_LINEAR_DATA  = 0x026c9cbc,
+    LUT_MIP_ANISO_DATA   = 0x026c9cc0,
+
+    MIRROR_RENDER        = 0x03e32848,
+    LIGHTEFFECT_RENDER   = 0x03e3977f,
+    AVGLUM_RENDER        = 0x03e34e99,
+
+    VALID_MIP_BIAS = {
+        ["0.0"] = 0x00000000,
+        ["0.5"] = 0x3f000000,
+        ["1.0"] = 0x3f800000,
+        ["1.5"] = 0x3fc00000,
+        ["2.0"] = 0x40000000,
+    },
+
+    -- StateCache constants
+    CACHE_PS             = 0x03ae5ea6,
+    DEDUP_CAVE           = 0x045ea44a,
+    INVAL_CAVE           = 0x0387cc8f,
+    INVAL_ENTRY_B_OFF    = 24,
+    CACHE_SLOTS          = 14,
+    CACHE_BYTES          = 14 * 4,
+
+    SAMPLER_ENTRY_HOOK   = 0x0419a59d,
+    FLUSH_CALL_HOOK      = 0x04197163,
+    FLUSH_TARGET         = 0x04195c41,
+    CASE28_HOOK          = 0x04196b0a,
+
+    CS_SPIN_ADDRS = {
+        0x02bc9b06,  -- 02b.c.xz InitializeCriticalSectionAndSpinCount(param_1, 4000)
+        0x03d62356,  -- 03d.c.xz InitializeCriticalSectionAndSpinCount(0x2694b0c, 4000)
+        0x03d628b5,  -- 03d.c.xz
+        0x03d62a0e,  -- 03d.c.xz
+        0x03d64daf,  -- 03d.c.xz
+    },
 }
-
--- EngineOpt constants
-local MIPBIAS_CAVE         = 0x03eeafd0
-local MAXMIP_CAVE          = 0x0419e676
-local MAXANISO_CAVE        = 0x0419d53e
-local RT_BUDGET_CAVE       = 0x03fee68d
-local RT_BUDGET_CAVE_MAX   = 60
-
-local MIPBIAS_HOOK         = 0x0419a653
-local MAXMIP_HOOK          = 0x0419a665
-local MAXANISO_HOOK        = 0x0419a677
-local RT_FACTORY_HOOK      = 0x03e1944c
-
-local LUT_MIN_ANISO_CODE   = 0x04199be5
-local LUT_MIP_LINEAR_CODE  = 0x04199c04
-local LUT_MIP_ANISO_CODE   = 0x04199c0a
-local LUT_MIN_ANISO_DATA   = 0x026c9cf8
-local LUT_MIP_LINEAR_DATA  = 0x026c9cbc
-local LUT_MIP_ANISO_DATA   = 0x026c9cc0
-
-local MIRROR_RENDER        = 0x03e32848
-local LIGHTEFFECT_RENDER   = 0x03e3977f
-local AVGLUM_RENDER        = 0x03e34e99
 
 local SPINLOCK_CMP_ADDRS = {
     0x0419580a, 0x04195865, 0x04195953, 0x04195ac2, 0x0419710d, 0x041974ab,
@@ -136,36 +170,9 @@ local SPINLOCK_CMP_ADDRS = {
     0x041a2e9f, 0x041a2f0f, 0x041a3008, 0x041a30c7, 0x041a3199, 0x041a31f5,
 }
 
-local VALID_MIP_BIAS = {
-    ["0.0"] = 0x00000000,
-    ["0.5"] = 0x3f000000,
-    ["1.0"] = 0x3f800000,
-    ["1.5"] = 0x3fc00000,
-    ["2.0"] = 0x40000000,
-}
+local H = {}
 
--- StateCache constants
-local CACHE_PS             = 0x03ae5ea6
-local DEDUP_CAVE           = 0x045ea44a
-local INVAL_CAVE           = 0x0387cc8f
-local INVAL_ENTRY_B_OFF    = 24
-local CACHE_SLOTS          = 14
-local CACHE_BYTES          = CACHE_SLOTS * 4
-
-local SAMPLER_ENTRY_HOOK   = 0x0419a59d
-local FLUSH_CALL_HOOK      = 0x04197163
-local FLUSH_TARGET         = 0x04195c41
-local CASE28_HOOK          = 0x04196b0a
-
-local CS_SPIN_ADDRS = {
-    0x02bc9b06,  -- 02b.c.xz InitializeCriticalSectionAndSpinCount(param_1, 4000)
-    0x03d62356,  -- 03d.c.xz InitializeCriticalSectionAndSpinCount(0x2694b0c, 4000)
-    0x03d628b5,  -- 03d.c.xz
-    0x03d62a0e,  -- 03d.c.xz
-    0x03d64daf,  -- 03d.c.xz
-}
-
-local function le32(v)
+function H.le32(v)
     v = v % 4294967296
     local b0 = v % 256; v = (v - b0) / 256
     local b1 = v % 256; v = (v - b1) / 256
@@ -174,15 +181,15 @@ local function le32(v)
     return string.char(b0, b1, b2, b3)
 end
 
-local function jmp_rel32(src, dst)
-    return "\xe9" .. le32((dst - (src + 5)) % 4294967296)
+function H.jmp_rel32(src, dst)
+    return "\xe9" .. H.le32((dst - (src + 5)) % 4294967296)
 end
 
-local function call_rel32(src, dst)
-    return "\xe8" .. le32((dst - (src + 5)) % 4294967296)
+function H.call_rel32(src, dst)
+    return "\xe8" .. H.le32((dst - (src + 5)) % 4294967296)
 end
 
-local function hex(s)
+function H.hex(s)
     local out = {}
     for i = 1, #s do
         out[i] = string.format("%02x", string.byte(s, i))
@@ -190,14 +197,14 @@ local function hex(s)
     return table.concat(out)
 end
 
-local function is_valid_shadow_bytes(b)
-    for _, v in pairs(VALID_SHADOW_RES) do
+function H.is_valid_shadow_bytes(b)
+    for _, v in pairs(A.VALID_SHADOW_RES) do
         if b == v then return true end
     end
     return false
 end
 
-local function is_valid_spin_imm(b)
+function H.is_valid_spin_imm(b)
     if #b ~= 4 then return false end
     local v = string.byte(b, 1)
             + string.byte(b, 2) * 256
@@ -206,7 +213,7 @@ local function is_valid_spin_imm(b)
     return v >= 16 and v <= 4000
 end
 
-local function same_cave_shape(cur, template, imm_offsets, imm_len)
+function H.same_cave_shape(cur, template, imm_offsets, imm_len)
     if #cur ~= #template then return false end
     local skip = {}
     local n = imm_len or 4
@@ -221,20 +228,20 @@ local function same_cave_shape(cur, template, imm_offsets, imm_len)
     return true
 end
 
-local function build_mipbias_cave(bias_bits)
+function H.build_mipbias_cave(bias_bits)
     return "\x8b\x4f\x1c"
         .. "\x83\x7f\x18\x00"
         .. "\x74\x11"
         .. "\x85\xc9"
         .. "\x78\x08"
-        .. "\x81\xf9" .. le32(bias_bits)
+        .. "\x81\xf9" .. H.le32(bias_bits)
         .. "\x73\x05"
-        .. "\xb9" .. le32(bias_bits)
+        .. "\xb9" .. H.le32(bias_bits)
         .. "\x8b\x06"
-        .. jmp_rel32(MIPBIAS_CAVE + 28, MIPBIAS_HOOK + 5)
+        .. H.jmp_rel32(A.MIPBIAS_CAVE + 28, A.MIPBIAS_HOOK + 5)
 end
 
-local function build_maxmip_cave(max_mip)
+function H.build_maxmip_cave(max_mip)
     return "\x8b\x4f\x20"
         .. "\x83\x7f\x18\x00"
         .. "\x74\x08"
@@ -242,19 +249,19 @@ local function build_maxmip_cave(max_mip)
         .. "\x73\x03"
         .. "\x6a" .. string.char(max_mip) .. "\x59"
         .. "\x8b\x06"
-        .. jmp_rel32(MAXMIP_CAVE + 19, MAXMIP_HOOK + 5)
+        .. H.jmp_rel32(A.MAXMIP_CAVE + 19, A.MAXMIP_HOOK + 5)
 end
 
-local function build_maxaniso_cave(max_aniso)
+function H.build_maxaniso_cave(max_aniso)
     return "\x8b\x4f\x24"
         .. "\x83\xf9" .. string.char(max_aniso)
         .. "\x76\x03"
         .. "\x6a" .. string.char(max_aniso) .. "\x59"
         .. "\x8b\x06"
-        .. jmp_rel32(MAXANISO_CAVE + 13, MAXANISO_HOOK + 5)
+        .. H.jmp_rel32(A.MAXANISO_CAVE + 13, A.MAXANISO_HOOK + 5)
 end
 
-local function build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_dof)
+function H.build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_dof)
     local ranges = {}
     if s_turf and s_mirror then
         ranges[#ranges + 1] = { 0x80000004, 0x80000006 }
@@ -285,7 +292,7 @@ local function build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_
     local j_done = {}
 
     if half_shadow then
-        emit("\x2d" .. le32(0x80000002))
+        emit("\x2d" .. H.le32(0x80000002))
         cur_base = 0x80000002
         j_not_ms = #b + 1
         emit("\x75\x00")
@@ -305,7 +312,7 @@ local function build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_
         local lo, hi = r[1], r[2]
         local delta = lo - cur_base
         if cur_base == 0 then
-            emit("\x2d" .. le32(delta))
+            emit("\x2d" .. H.le32(delta))
         else
             emit("\x83\xe8" .. string.char(delta))
         end
@@ -340,47 +347,47 @@ local function build_rt_budget_cave(half_shadow, s_turf, s_mirror, s_lightfx, s_
     end
 
     emit("\x55\x89\xe5\x8b\x55\x20")
-    emit(jmp_rel32(RT_BUDGET_CAVE + #b, RT_FACTORY_HOOK + 6))
+    emit(H.jmp_rel32(A.RT_BUDGET_CAVE + #b, A.RT_FACTORY_HOOK + 6))
 
     local out = {}
     for i = 1, #b do out[i] = string.char(b[i]) end
     return table.concat(out)
 end
 
-local function build_dedup_cave()
+function H.build_dedup_cave()
     local b = "\x8b\x44\x24\x08"
-        .. "\x83\xf8" .. string.char(CACHE_SLOTS)
+        .. "\x83\xf8" .. string.char(A.CACHE_SLOTS)
         .. "\x73\x14"
         .. "\x8b\x4c\x24\x0c"
-        .. "\x39\x0c\x85" .. le32(CACHE_PS)
+        .. "\x39\x0c\x85" .. H.le32(A.CACHE_PS)
         .. "\x74\x13"
-        .. "\x89\x0c\x85" .. le32(CACHE_PS)
+        .. "\x89\x0c\x85" .. H.le32(A.CACHE_PS)
         .. "\x55\x89\xe5\x53\x8b\x5d\x0c"
-    b = b .. jmp_rel32(DEDUP_CAVE + #b, SAMPLER_ENTRY_HOOK + 7)
+    b = b .. H.jmp_rel32(A.DEDUP_CAVE + #b, A.SAMPLER_ENTRY_HOOK + 7)
     b = b .. "\xc3"
     return b
 end
 
-local function build_inval_cave()
+function H.build_inval_cave()
     local a = "\x50\x51\x57"
         .. "\xfc"
         .. "\x31\xc0"
-        .. "\x6a" .. string.char(CACHE_SLOTS) .. "\x59"
-        .. "\xbf" .. le32(CACHE_PS)
+        .. "\x6a" .. string.char(A.CACHE_SLOTS) .. "\x59"
+        .. "\xbf" .. H.le32(A.CACHE_PS)
         .. "\xf3\xab"
         .. "\x5f\x59\x58"
-    a = a .. jmp_rel32(INVAL_CAVE + #a, FLUSH_TARGET)
+    a = a .. H.jmp_rel32(A.INVAL_CAVE + #a, A.FLUSH_TARGET)
 
-    local b = "\x83\xf8" .. string.char(CACHE_SLOTS)
+    local b = "\x83\xf8" .. string.char(A.CACHE_SLOTS)
         .. "\x73\x08"
-        .. "\x83\x24\x85" .. le32(CACHE_PS) .. "\x00"
+        .. "\x83\x24\x85" .. H.le32(A.CACHE_PS) .. "\x00"
         .. "\x8b\x8a\x14\x01\x00\x00"
-    b = b .. jmp_rel32(INVAL_CAVE + #a + #b, CASE28_HOOK + 6)
+    b = b .. H.jmp_rel32(A.INVAL_CAVE + #a + #b, A.CASE28_HOOK + 6)
     return a .. b
 end
 
 function m.init(ctx)
-    log("PerfSuite v1: LowSpecBoost v2 + EngineOpt v4 + StateCache v1 (unified module)")
+    log("PerfSuite v1.1: LowSpecBoost v2 + EngineOpt v4 + StateCache v1 (unified module)")
 
     -- Validate all config types
     local bools = {
@@ -399,11 +406,11 @@ function m.init(ctx)
             return
         end
     end
-    if REDUCE_SHADOWS and VALID_SHADOW_RES[SHADOW_RES] == nil then
+    if REDUCE_SHADOWS and A.VALID_SHADOW_RES[SHADOW_RES] == nil then
         log("PerfSuite: INVALID SHADOW_RES (" .. tostring(SHADOW_RES) .. "); allowed: 256, 512, 1024, 2048")
         return
     end
-    if FORCE_MIP_LOD_BIAS and VALID_MIP_BIAS[MIP_LOD_BIAS] == nil then
+    if FORCE_MIP_LOD_BIAS and A.VALID_MIP_BIAS[MIP_LOD_BIAS] == nil then
         log("PerfSuite: INVALID MIP_LOD_BIAS (" .. tostring(MIP_LOD_BIAS) .. "); nothing written")
         return
     end
@@ -446,20 +453,20 @@ function m.init(ctx)
             return true
         end
         log(string.format("PerfSuite: unexpected bytes at %s (0x%08x): got %s; nothing written",
-            name, addr, hex(cur)))
+            name, addr, H.hex(cur)))
         return false
     end
 
     -- ================= [1] LowSpecBoost v2 (inline, 0 cave bytes) =================
-    local sh_new = VALID_SHADOW_RES[SHADOW_RES]
+    local sh_new = A.VALID_SHADOW_RES[SHADOW_RES]
     local lsb_sites = {
         { name = "MOB_MAIN_UPDATE", on = SKIP_CROWD_UPDATE,    addr = 0x02f7f411, orig = "\x55\x89\xe5", new = "\xc2\x08\x00" },
         { name = "MOB_PROP_UPDATE", on = SKIP_SIDELINE_PROPS,  addr = 0x02f7f677, orig = "\x55\x89\xe5", new = "\xc2\x08\x00" },
         { name = "DOF_RENDER",      on = SKIP_DEPTH_OF_FIELD,  addr = 0x03e1e93e, orig = "\x53\x89\xe3", new = "\xc2\x04\x00" },
         { name = "AUDIENCE_RENDER", on = SKIP_AUDIENCE_RENDER, addr = 0x03e1c819, orig = "\x55\x89\xe5", new = "\xc2\x04\x00" },
         { name = "TURF_RENDER",     on = SKIP_3D_TURF,         addr = 0x03e30ab5, orig = "\x53\x89\xe3", new = "\xc2\x04\x00" },
-        { name = "SHADOW_MED_RES",  on = REDUCE_SHADOWS,       addr = 0x03e2da26, orig = "\xbb\x00\x04\x00\x00", new = sh_new, accept = is_valid_shadow_bytes },
-        { name = "SHADOW_HIGH_RES", on = REDUCE_SHADOWS,       addr = 0x03e2da3e, orig = "\xbb\x00\x08\x00\x00", new = sh_new, accept = is_valid_shadow_bytes },
+        { name = "SHADOW_MED_RES",  on = REDUCE_SHADOWS,       addr = 0x03e2da26, orig = "\xbb\x00\x04\x00\x00", new = sh_new, accept = H.is_valid_shadow_bytes },
+        { name = "SHADOW_HIGH_RES", on = REDUCE_SHADOWS,       addr = 0x03e2da3e, orig = "\xbb\x00\x08\x00\x00", new = sh_new, accept = H.is_valid_shadow_bytes },
     }
     for _, s in ipairs(lsb_sites) do
         if s.on then
@@ -469,47 +476,47 @@ function m.init(ctx)
 
     -- ================= [2] EngineOpt v4 (LUT, post-FX, RT budgeter, D3D9 spinlocks) =================
     if FORCE_MIP_LOD_BIAS then
-        local cave = build_mipbias_cave(VALID_MIP_BIAS[MIP_LOD_BIAS])
-        if not check_and_add("MIPBIAS_CAVE", MIPBIAS_CAVE, string.rep("\0", #cave), cave, function(c)
-            return same_cave_shape(c, cave, { 16, 23 })
+        local cave = H.build_mipbias_cave(A.VALID_MIP_BIAS[MIP_LOD_BIAS])
+        if not check_and_add("MIPBIAS_CAVE", A.MIPBIAS_CAVE, string.rep("\0", #cave), cave, function(c)
+            return H.same_cave_shape(c, cave, { 16, 23 })
         end) then return end
-        if not check_and_add("MIPBIAS_HOOK", MIPBIAS_HOOK, "\x8b\x4f\x1c\x8b\x06", jmp_rel32(MIPBIAS_HOOK, MIPBIAS_CAVE)) then return end
+        if not check_and_add("MIPBIAS_HOOK", A.MIPBIAS_HOOK, "\x8b\x4f\x1c\x8b\x06", H.jmp_rel32(A.MIPBIAS_HOOK, A.MIPBIAS_CAVE)) then return end
     end
 
     if MAX_MIP_LEVEL > 0 then
-        local cave = build_maxmip_cave(MAX_MIP_LEVEL)
-        if not check_and_add("MAXMIP_CAVE", MAXMIP_CAVE, string.rep("\xcc", #cave), cave, function(c)
-            return same_cave_shape(c, cave, { 12, 15 }, 1)
+        local cave = H.build_maxmip_cave(MAX_MIP_LEVEL)
+        if not check_and_add("MAXMIP_CAVE", A.MAXMIP_CAVE, string.rep("\xcc", #cave), cave, function(c)
+            return H.same_cave_shape(c, cave, { 12, 15 }, 1)
         end) then return end
-        if not check_and_add("MAXMIP_HOOK", MAXMIP_HOOK, "\x8b\x4f\x20\x8b\x06", jmp_rel32(MAXMIP_HOOK, MAXMIP_CAVE)) then return end
+        if not check_and_add("MAXMIP_HOOK", A.MAXMIP_HOOK, "\x8b\x4f\x20\x8b\x06", H.jmp_rel32(A.MAXMIP_HOOK, A.MAXMIP_CAVE)) then return end
     end
 
     if CLAMP_ANISOTROPY then
-        local cave = build_maxaniso_cave(MAX_ANISOTROPY)
-        if not check_and_add("MAXANISO_CAVE", MAXANISO_CAVE, string.rep("\xcc", #cave), cave, function(c)
-            return same_cave_shape(c, cave, { 6, 9 }, 1)
+        local cave = H.build_maxaniso_cave(MAX_ANISOTROPY)
+        if not check_and_add("MAXANISO_CAVE", A.MAXANISO_CAVE, string.rep("\xcc", #cave), cave, function(c)
+            return H.same_cave_shape(c, cave, { 6, 9 }, 1)
         end) then return end
-        if not check_and_add("MAXANISO_HOOK", MAXANISO_HOOK, "\x8b\x4f\x24\x8b\x06", jmp_rel32(MAXANISO_HOOK, MAXANISO_CAVE)) then return end
+        if not check_and_add("MAXANISO_HOOK", A.MAXANISO_HOOK, "\x8b\x4f\x24\x8b\x06", H.jmp_rel32(A.MAXANISO_HOOK, A.MAXANISO_CAVE)) then return end
     end
 
     if BILINEAR_FILTER then
-        if not check_and_add("LUT_MIN_ANISO_CODE",  LUT_MIN_ANISO_CODE,  "\x89\x0d\xf8\x9c\x6c\x02", "\x89\x15\xf8\x9c\x6c\x02") then return end
-        if not check_and_add("LUT_MIP_LINEAR_CODE", LUT_MIP_LINEAR_CODE, "\x89\x15\xbc\x9c\x6c\x02", "\x89\x05\xbc\x9c\x6c\x02") then return end
-        if not check_and_add("LUT_MIP_ANISO_CODE",  LUT_MIP_ANISO_CODE,  "\x89\x0d\xc0\x9c\x6c\x02", "\x89\x05\xc0\x9c\x6c\x02") then return end
-        local zero4 = le32(0)
-        if not check_and_add("LUT_MIN_ANISO_DATA",  LUT_MIN_ANISO_DATA,  le32(3), le32(2), function(c) return c == zero4 end) then return end
-        if not check_and_add("LUT_MIP_LINEAR_DATA", LUT_MIP_LINEAR_DATA, le32(2), le32(1), function(c) return c == zero4 end) then return end
-        if not check_and_add("LUT_MIP_ANISO_DATA",  LUT_MIP_ANISO_DATA,  le32(3), le32(1), function(c) return c == zero4 end) then return end
+        if not check_and_add("LUT_MIN_ANISO_CODE",  A.LUT_MIN_ANISO_CODE,  "\x89\x0d\xf8\x9c\x6c\x02", "\x89\x15\xf8\x9c\x6c\x02") then return end
+        if not check_and_add("LUT_MIP_LINEAR_CODE", A.LUT_MIP_LINEAR_CODE, "\x89\x15\xbc\x9c\x6c\x02", "\x89\x05\xbc\x9c\x6c\x02") then return end
+        if not check_and_add("LUT_MIP_ANISO_CODE",  A.LUT_MIP_ANISO_CODE,  "\x89\x0d\xc0\x9c\x6c\x02", "\x89\x05\xc0\x9c\x6c\x02") then return end
+        local zero4 = H.le32(0)
+        if not check_and_add("LUT_MIN_ANISO_DATA",  A.LUT_MIN_ANISO_DATA,  H.le32(3), H.le32(2), function(c) return c == zero4 end) then return end
+        if not check_and_add("LUT_MIP_LINEAR_DATA", A.LUT_MIP_LINEAR_DATA, H.le32(2), H.le32(1), function(c) return c == zero4 end) then return end
+        if not check_and_add("LUT_MIP_ANISO_DATA",  A.LUT_MIP_ANISO_DATA,  H.le32(3), H.le32(1), function(c) return c == zero4 end) then return end
     end
 
     if SKIP_MIRROR then
-        if not check_and_add("MIRROR_RENDER", MIRROR_RENDER, "\x53\x89\xe3", "\xc2\x04\x00") then return end
+        if not check_and_add("MIRROR_RENDER", A.MIRROR_RENDER, "\x53\x89\xe3", "\xc2\x04\x00") then return end
     end
     if SKIP_LIGHT_EFFECT then
-        if not check_and_add("LIGHTEFFECT_RENDER", LIGHTEFFECT_RENDER, "\x55\x89\xe5", "\xc2\x04\x00") then return end
+        if not check_and_add("LIGHTEFFECT_RENDER", A.LIGHTEFFECT_RENDER, "\x55\x89\xe5", "\xc2\x04\x00") then return end
     end
     if SKIP_AVG_LUMINANCE then
-        if not check_and_add("AVGLUM_RENDER", AVGLUM_RENDER, "\x53\x89\xe3", "\xc2\x04\x00") then return end
+        if not check_and_add("AVGLUM_RENDER", A.AVGLUM_RENDER, "\x53\x89\xe3", "\xc2\x04\x00") then return end
     end
 
     -- Auto-guards: Mirror/LightFX/DoF RTs only shrink when their matching Render pass is skipped!
@@ -519,29 +526,29 @@ function m.init(ctx)
     local eff_turf    = SHRINK_UNUSED_RT and SHRINK_TURF_RT
     local eff_shadow  = SHRINK_UNUSED_RT and HALF_MODELSHADOW_RT
     if eff_shadow or eff_turf or eff_mirror or eff_lightfx or eff_dof then
-        local rt_cave = build_rt_budget_cave(eff_shadow, eff_turf, eff_mirror, eff_lightfx, eff_dof)
-        if #rt_cave > RT_BUDGET_CAVE_MAX then
-            log(string.format("PerfSuite: RT_BUDGET_CAVE overflow (%d > %d); nothing written", #rt_cave, RT_BUDGET_CAVE_MAX))
+        local rt_cave = H.build_rt_budget_cave(eff_shadow, eff_turf, eff_mirror, eff_lightfx, eff_dof)
+        if #rt_cave > A.RT_BUDGET_CAVE_MAX then
+            log(string.format("PerfSuite: RT_BUDGET_CAVE overflow (%d > %d); nothing written", #rt_cave, A.RT_BUDGET_CAVE_MAX))
             return
         end
-        local rt_padded = rt_cave .. string.rep("\xcc", RT_BUDGET_CAVE_MAX - #rt_cave)
-        local rt_empty  = string.rep("\xcc", RT_BUDGET_CAVE_MAX)
-        if not check_and_add("RT_BUDGET_CAVE", RT_BUDGET_CAVE, rt_empty, rt_padded, function(c)
+        local rt_padded = rt_cave .. string.rep("\xcc", A.RT_BUDGET_CAVE_MAX - #rt_cave)
+        local rt_empty  = string.rep("\xcc", A.RT_BUDGET_CAVE_MAX)
+        if not check_and_add("RT_BUDGET_CAVE", A.RT_BUDGET_CAVE, rt_empty, rt_padded, function(c)
             return string.sub(c, 1, 4) == "\x8b\x44\x24\x0c"
         end) then return end
-        if not check_and_add("RT_FACTORY_HOOK", RT_FACTORY_HOOK, "\x55\x89\xe5\x8b\x55\x20", jmp_rel32(RT_FACTORY_HOOK, RT_BUDGET_CAVE) .. "\x90") then return end
+        if not check_and_add("RT_FACTORY_HOOK", A.RT_FACTORY_HOOK, "\x55\x89\xe5\x8b\x55\x20", H.jmp_rel32(A.RT_FACTORY_HOOK, A.RT_BUDGET_CAVE) .. "\x90") then return end
     end
 
     if TUNE_SPINLOCKS then
-        local spin_orig = le32(4000)
-        local spin_new  = le32(SPINLOCK_LIMIT)
+        local spin_orig = H.le32(4000)
+        local spin_new  = H.le32(SPINLOCK_LIMIT)
         for i, cmp_addr in ipairs(SPINLOCK_CMP_ADDRS) do
             local hdr = memory.read(cmp_addr, 2)
             if not hdr or #hdr ~= 2 or string.byte(hdr, 1) ~= 0x81 or (string.byte(hdr, 2) ~= 0xfe and string.byte(hdr, 2) ~= 0xff) then
                 log(string.format("PerfSuite: unexpected spinlock opcode at 0x%08x; nothing written", cmp_addr))
                 return
             end
-            if not check_and_add("SPINLOCK_" .. i, cmp_addr + 2, spin_orig, spin_new, is_valid_spin_imm) then
+            if not check_and_add("SPINLOCK_" .. i, cmp_addr + 2, spin_orig, spin_new, H.is_valid_spin_imm) then
                 return
             end
         end
@@ -549,47 +556,47 @@ function m.init(ctx)
 
     -- ================= [3] StateCache v1 (zero-visual-loss sampler dedup + CS spins) =================
     if DEDUP_SAMPLER_STATES then
-        local cache_empty = string.rep("\xcc", CACHE_BYTES)
-        local cache_zero  = string.rep("\0", CACHE_BYTES)
-        local cur_cache = memory.read(CACHE_PS, CACHE_BYTES)
-        if not cur_cache or #cur_cache ~= CACHE_BYTES then
-            log(string.format("PerfSuite: read failed at CACHE_PS (0x%08x); nothing written", CACHE_PS))
+        local cache_empty = string.rep("\xcc", A.CACHE_BYTES)
+        local cache_zero  = string.rep("\0", A.CACHE_BYTES)
+        local cur_cache = memory.read(A.CACHE_PS, A.CACHE_BYTES)
+        if not cur_cache or #cur_cache ~= A.CACHE_BYTES then
+            log(string.format("PerfSuite: read failed at CACHE_PS (0x%08x); nothing written", A.CACHE_PS))
             return
         end
-        local cur_hook = memory.read(SAMPLER_ENTRY_HOOK, 7)
-        local dedup_hook = jmp_rel32(SAMPLER_ENTRY_HOOK, DEDUP_CAVE) .. "\x90\x90"
+        local cur_hook = memory.read(A.SAMPLER_ENTRY_HOOK, 7)
+        local dedup_hook = H.jmp_rel32(A.SAMPLER_ENTRY_HOOK, A.DEDUP_CAVE) .. "\x90\x90"
         if cur_hook == dedup_hook then
             already = already + 2  -- CACHE_PS (live runtime state) + SAMPLER_ENTRY_HOOK
         elseif cur_cache == cache_empty then
-            ops[#ops + 1] = { name = "CACHE_PS", addr = CACHE_PS, orig = cur_cache, new = cache_zero }
+            ops[#ops + 1] = { name = "CACHE_PS", addr = A.CACHE_PS, orig = cur_cache, new = cache_zero }
         else
-            log(string.format("PerfSuite: unexpected bytes at CACHE_PS (0x%08x); nothing written", CACHE_PS))
+            log(string.format("PerfSuite: unexpected bytes at CACHE_PS (0x%08x); nothing written", A.CACHE_PS))
             return
         end
 
-        local dedup = build_dedup_cave()
-        if not check_and_add("DEDUP_CAVE", DEDUP_CAVE, string.rep("\xcc", #dedup), dedup) then return end
+        local dedup = H.build_dedup_cave()
+        if not check_and_add("DEDUP_CAVE", A.DEDUP_CAVE, string.rep("\xcc", #dedup), dedup) then return end
 
-        local inval = build_inval_cave()
-        if not check_and_add("INVAL_CAVE", INVAL_CAVE, string.rep("\xcc", #inval), inval) then return end
+        local inval = H.build_inval_cave()
+        if not check_and_add("INVAL_CAVE", A.INVAL_CAVE, string.rep("\xcc", #inval), inval) then return end
 
         if cur_hook ~= dedup_hook then
-            if not check_and_add("SAMPLER_ENTRY_HOOK", SAMPLER_ENTRY_HOOK, "\x55\x89\xe5\x53\x8b\x5d\x0c", dedup_hook) then return end
+            if not check_and_add("SAMPLER_ENTRY_HOOK", A.SAMPLER_ENTRY_HOOK, "\x55\x89\xe5\x53\x8b\x5d\x0c", dedup_hook) then return end
         end
-        if not check_and_add("FLUSH_CALL_HOOK", FLUSH_CALL_HOOK, call_rel32(FLUSH_CALL_HOOK, FLUSH_TARGET), call_rel32(FLUSH_CALL_HOOK, INVAL_CAVE)) then return end
-        if not check_and_add("CASE28_HOOK", CASE28_HOOK, "\x8b\x8a\x14\x01\x00\x00", jmp_rel32(CASE28_HOOK, INVAL_CAVE + INVAL_ENTRY_B_OFF) .. "\x90") then return end
+        if not check_and_add("FLUSH_CALL_HOOK", A.FLUSH_CALL_HOOK, H.call_rel32(A.FLUSH_CALL_HOOK, A.FLUSH_TARGET), H.call_rel32(A.FLUSH_CALL_HOOK, A.INVAL_CAVE)) then return end
+        if not check_and_add("CASE28_HOOK", A.CASE28_HOOK, "\x8b\x8a\x14\x01\x00\x00", H.jmp_rel32(A.CASE28_HOOK, A.INVAL_CAVE + A.INVAL_ENTRY_B_OFF) .. "\x90") then return end
     end
 
     if TUNE_CS_SPINCOUNT then
-        local spin_orig = le32(4000)
-        local spin_new  = le32(CS_SPIN_COUNT)
-        for i, addr in ipairs(CS_SPIN_ADDRS) do
+        local spin_orig = H.le32(4000)
+        local spin_new  = H.le32(CS_SPIN_COUNT)
+        for i, addr in ipairs(A.CS_SPIN_ADDRS) do
             local op = memory.read(addr, 1)
             if not op or string.byte(op, 1) ~= 0x68 then
                 log(string.format("PerfSuite: unexpected push opcode at 0x%08x; nothing written", addr))
                 return
             end
-            if not check_and_add("CS_SPIN_" .. i, addr + 1, spin_orig, spin_new, is_valid_spin_imm) then
+            if not check_and_add("CS_SPIN_" .. i, addr + 1, spin_orig, spin_new, H.is_valid_spin_imm) then
                 return
             end
         end
@@ -628,7 +635,7 @@ function m.init(ctx)
     end
 
     log(string.format(
-        "RESULT: installed PerfSuite v1 (%d op(s), %d already active, %d B total) "
+        "RESULT: installed PerfSuite v1.1 (%d op(s), %d already active, %d B total) "
         .. "[crowd=%s props=%s dof=%s turf3d=%s shadows=%s aud_draw=%s "
         .. "bilinear=%s rt_budget=%s(ms=%s,m=%s,lfx=%s,dof=%s,turf=%s) mirror_skip=%s spin=%s "
         .. "sampler_dedup=%s cs_spin=%s mip_bias=%s max_aniso=%s]",
