@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification suite for LowSpecBoost.lua on PES2017.exe (1.04 & 1.05)."""
+"""Verification suite for LowSpecBoost.lua v2 on PES2017.exe (1.04 & 1.05)."""
 
 import os
 import re
@@ -7,12 +7,29 @@ import struct
 import sys
 
 from lupa import LuaRuntime
-from unicorn import UC_ARCH_X86, UC_MODE_32, Uc
-from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_EIP, UC_X86_REG_ESP
+from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc
+from unicorn.x86_const import (
+    UC_X86_REG_EBX,
+    UC_X86_REG_ECX,
+    UC_X86_REG_EDI,
+    UC_X86_REG_EIP,
+    UC_X86_REG_ESP,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LUA_PATH = os.path.join(HERE, "LowSpecBoost.lua")
-ALL_OTHER_MODULES = sorted(f for f in os.listdir(HERE) if f.endswith(".lua") and f != "LowSpecBoost.lua")
+ALL_OTHER_MODULES = sorted(
+    f for f in os.listdir(HERE) if f.endswith(".lua") and f != "LowSpecBoost.lua"
+)
+
+MOB_MAIN = 0x02F7F411
+MOB_PROP = 0x02F7F677
+DOF_RENDER = 0x03E1E93E
+AUD_RENDER = 0x03E1C819
+TURF_RENDER = 0x03E30AB5
+SH_MED = 0x03E2DA26
+SH_HIGH = 0x03E2DA3E
+SH_INIT = 0x03E2DA0E
 
 
 class PEImage:
@@ -98,78 +115,148 @@ def run_mod(pe, src_path=LUA_PATH, overrides=None, fail_at=None, shared=None):
     return mem, writes, logs
 
 
+def emu_ret_site(pe, addr, patch_bytes, nargs):
+    uc = Uc(UC_ARCH_X86, UC_MODE_32)
+    base = addr & ~0xFFF
+    uc.mem_map(base, 0x2000)
+    raw = bytearray(pe.read(base, 0x2000))
+    for i, b in enumerate(patch_bytes):
+        raw[addr - base + i] = b
+    uc.mem_write(base, bytes(raw))
+    stk = 0x10000000
+    uc.mem_map(stk, 0x2000)
+    ret_addr = stk + 0x1F00
+    uc.mem_write(ret_addr, b"\x90\x90")
+    esp0 = stk + 0x1000
+    uc.mem_write(esp0, struct.pack("<I" + "I" * nargs, ret_addr, *([0x11111111] * nargs)))
+    uc.reg_write(UC_X86_REG_ESP, esp0)
+    uc.reg_write(UC_X86_REG_ECX, 0x12345678)
+    uc.emu_start(addr, ret_addr, count=4)
+    assert uc.reg_read(UC_X86_REG_EIP) == ret_addr
+    assert uc.reg_read(UC_X86_REG_ESP) == esp0 + 4 + 4 * nargs
+
+
+def emu_shadow_res(pe, patched_mem, res_expected):
+    """Execute the patched mov ebx, res instructions inside Shadowmap::Init (med & high paths)."""
+    for site in (SH_MED, SH_HIGH):
+        uc = Uc(UC_ARCH_X86, UC_MODE_32)
+        base = SH_INIT & ~0xFFF
+        uc.mem_map(base, 0x2000)
+        raw = bytearray(pe.read(base, 0x2000))
+        for a, b in patched_mem.items():
+            if base <= a < base + 0x2000:
+                raw[a - base] = b
+        uc.mem_write(base, bytes(raw))
+        stop = site + 5
+        uc.emu_start(site, stop, count=2)
+        assert uc.reg_read(UC_X86_REG_EBX) == res_expected, (
+            hex(site),
+            uc.reg_read(UC_X86_REG_EBX),
+            res_expected,
+        )
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: test_lowspec.py /path/to/PES2017.exe", file=sys.stderr)
         sys.exit(2)
     pe = PEImage(sys.argv[1])
 
-    # 1. Default install & idempotency
+    # 1. Default install (7 sites, 25 B inline) & idempotency + SHADOW_RES refresh
     shared = {}
     mem, writes, logs = run_mod(pe, shared=shared)
-    assert len(writes) == 2 and all(d == b"\xc2\x08\x00" for _, d in writes), (writes, logs)
-    assert any("installed LowSpecBoost v1 (2 site(s)" in l for l in logs), logs
+    assert len(writes) == 7, (len(writes), writes, logs)
+    total_b = sum(len(d) for _, d in writes)
+    assert total_b == 25, total_b
+    assert any("installed LowSpecBoost v2 (7 site(s), 0 already active, 25 B inline" in l for l in logs), logs
+    assert any("shadows=512px" in l for l in logs), logs
     _, writes2, logs2 = run_mod(pe, shared=shared)
-    assert len(writes2) == 0 and any("already active (2 site(s) match)" in l for l in logs2), logs2
+    assert len(writes2) == 0 and any("already active (7 site(s) match)" in l for l in logs2), logs2
 
-    # 2. Toggles & WRITE=false
+    # Changing SHADOW_RES from 512 -> 256 refreshes cleanly (2 writes only)
+    _, w_ref, l_ref = run_mod(
+        pe, shared=shared, overrides=[(r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 256")]
+    )
+    assert len(w_ref) == 2 and all(d == b"\xbb\x00\x01\x00\x00" for _, d in w_ref), (w_ref, l_ref)
+    assert any("5 already active" in l for l in l_ref), l_ref
+
+    # Reject SHADOW_RES = 0 (shadows may only be reduced, never disabled!)
+    _, w0, l0 = run_mod(pe, overrides=[(r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 0")])
+    assert len(w0) == 0 and any("INVALID SHADOW_RES" in l for l in l0), l0
+
+    # Toggles & WRITE=false
     _, w, l = run_mod(pe, overrides=[(r"^local WRITE\s*=\s*true", "local WRITE = false")])
     assert len(w) == 0 and any("WRITE = false" in x for x in l), l
     _, w, l = run_mod(pe, overrides=[(r"^local ENABLED\s*=\s*true", "local ENABLED = false")])
     assert len(w) == 0 and any("disabled" in x for x in l), l
-    _, w, _ = run_mod(pe, overrides=[(r"^local SKIP_SIDELINE_PROPS\s*=\s*true", "local SKIP_SIDELINE_PROPS = false")])
-    assert len(w) == 1 and w[0][0] == 0x02f7f411, w
-    _, w, _ = run_mod(pe, overrides=[(r"^local SKIP_CROWD_UPDATE\s*=\s*true", "local SKIP_CROWD_UPDATE = false")])
-    assert len(w) == 1 and w[0][0] == 0x02f7f677, w
-    print("ok 1 - default install, idempotency, WRITE/ENABLED/per-site toggles")
+    _, w, _ = run_mod(
+        pe,
+        overrides=[
+            (r"^local SKIP_CROWD_UPDATE\s*=\s*true", "local SKIP_CROWD_UPDATE = false"),
+            (r"^local SKIP_SIDELINE_PROPS\s*=\s*true", "local SKIP_SIDELINE_PROPS = false"),
+            (r"^local SKIP_DEPTH_OF_FIELD\s*=\s*true", "local SKIP_DEPTH_OF_FIELD = false"),
+            (r"^local SKIP_3D_TURF\s*=\s*true", "local SKIP_3D_TURF = false"),
+            (r"^local SKIP_AUDIENCE_RENDER\s*=\s*true", "local SKIP_AUDIENCE_RENDER = false"),
+        ],
+    )
+    assert len(w) == 2 and {a for a, _ in w} == {SH_MED, SH_HIGH}, w
+    print("ok 1 - default install (7 sites, 25B inline), idempotency, SHADOW_RES refresh & shadow-only-reduce guard")
 
-    # 3. Foreign-byte abort & atomic rollback
+    # 2. Foreign-byte abort & atomic rollback (restores ALL earlier writes incl. shadows)
     pe_bad = PEImage(sys.argv[1])
     for lo, _, rhi, rptr in pe_bad.secs:
-        if lo <= 0x02f7f411 < rhi:
-            pe_bad.data[rptr + (0x02f7f411 - lo)] ^= 0xFF
+        if lo <= DOF_RENDER < rhi:
+            pe_bad.data[rptr + (DOF_RENDER - lo)] ^= 0xFF
             break
     _, w, l = run_mod(pe_bad)
-    assert len(w) == 0 and any("unexpected bytes at MOB_MAIN_UPDATE" in x for x in l), l
+    assert len(w) == 0 and any("unexpected bytes at DOF_RENDER" in x for x in l), l
 
-    rb_mem, w, l = run_mod(pe, fail_at=0x02f7f677)
-    assert any("rolled back" in x for x in l), l
-    assert bytes(rb_mem[0x02f7f411 + i] for i in range(3)) == b"\x55\x89\xe5"
-    print("ok 2 - foreign-byte abort & atomic rollback")
+    rb_mem, _, l = run_mod(pe, fail_at=SH_HIGH)
+    assert any("rolled back 7 write(s)" in x for x in l), l
+    for addr, orig in (
+        (MOB_MAIN, b"\x55\x89\xe5"),
+        (MOB_PROP, b"\x55\x89\xe5"),
+        (DOF_RENDER, b"\x53\x89\xe3"),
+        (AUD_RENDER, b"\x55\x89\xe5"),
+        (TURF_RENDER, b"\x53\x89\xe3"),
+        (SH_MED, b"\xbb\x00\x04\x00\x00"),
+    ):
+        assert bytes(rb_mem[addr + i] for i in range(len(orig))) == orig, hex(addr)
+    print("ok 2 - foreign-byte abort & atomic rollback (all 7 sites restored)")
 
-    # 4. Unicorn emulation: verify exact __thiscall ret 8 stack cleanup on both sites
-    for addr in (0x02f7f411, 0x02f7f677):
-        uc = Uc(UC_ARCH_X86, UC_MODE_32)
-        base = addr & ~0xFFF
-        uc.mem_map(base, 0x2000)
-        raw = bytearray(pe.read(base, 0x2000))
-        for i, b in enumerate(b"\xc2\x08\x00"):
-            raw[addr - base + i] = b
-        uc.mem_write(base, bytes(raw))
-        stk = 0x10000000
-        uc.mem_map(stk, 0x2000)
-        ret_addr = 0xDEADBEEF
-        esp0 = stk + 0x1000
-        uc.mem_write(esp0, struct.pack("<III", ret_addr, 0x11111111, 0x22222222))
-        uc.reg_write(UC_X86_REG_ESP, esp0)
-        uc.reg_write(UC_X86_REG_ECX, 0x12345678)
-        uc.emu_start(addr, ret_addr, count=2)
-        assert uc.reg_read(UC_X86_REG_EIP) == ret_addr
-        assert uc.reg_read(UC_X86_REG_ESP) == esp0 + 12  # 4 (ret) + 8 (2 args)
-    print("ok 3 - Unicorn emulation: ret 8 stack cleanup verified on both sites")
+    # 3. Unicorn emulation: ret 8 / ret 4 stack cleanup + shadowmap resolution reduction (512 & 256)
+    emu_ret_site(pe, MOB_MAIN, b"\xc2\x08\x00", 2)
+    emu_ret_site(pe, MOB_PROP, b"\xc2\x08\x00", 2)
+    emu_ret_site(pe, DOF_RENDER, b"\xc2\x04\x00", 1)
+    emu_ret_site(pe, AUD_RENDER, b"\xc2\x04\x00", 1)
+    emu_ret_site(pe, TURF_RENDER, b"\xc2\x04\x00", 1)
+    mem512, _, _ = run_mod(pe)
+    emu_shadow_res(pe, mem512, 512)
+    mem256, _, _ = run_mod(pe, overrides=[(r"^local SHADOW_RES\s*=\s*512", "local SHADOW_RES = 256")])
+    emu_shadow_res(pe, mem256, 256)
+    print("ok 3 - Unicorn emulation: ret 8/ret 4 cleanup (5 sites) + shadowmap 512px/256px verified")
 
-    # 5. 18-module coexistence (all sider/*.lua incl. MatchAI v5 + MLSimMatch v10 + LowSpecBoost v1)
+    # 4. Recommended HDD/stutter triad (LowSpecBoost v2 + NoReplayLogo v2 + NoFoulReplay)
+    triad_owners, triad_mem = {}, {}
+    for fn in ("LowSpecBoost.lua", "NoReplayLogo.lua", "NoFoulReplay.lua"):
+        _, w, _ = run_mod(pe, src_path=os.path.join(HERE, fn), shared=triad_mem)
+        for a, d in w:
+            for x in range(a, a + len(d)):
+                assert x not in triad_owners or triad_owners[x] == fn, (hex(x), triad_owners[x], fn)
+                triad_owners[x] = fn
+
+    # 5. Full 19-module coexistence
     owners, shared = {}, {}
     for fn in ALL_OTHER_MODULES + ["LowSpecBoost.lua"]:
         _, w, l = run_mod(pe, src_path=os.path.join(HERE, fn), shared=shared)
         if fn == "LowSpecBoost.lua":
-            assert len(w) == 2, l
+            assert len(w) == 7, l
         for a, d in w:
             for x in range(a, a + len(d)):
                 assert x not in owners or owners[x] == fn, f"OVERLAP at {x:#x}: {owners[x]} vs {fn}"
                 owners[x] = fn
-    print(f"ok 4 - {len(ALL_OTHER_MODULES) + 1}-module coexistence: {len(owners)} bytes, 0 overlaps")
-    print("\nRESULT: all LowSpecBoost v1 tests passed")
+    print(f"ok 4 - low-spec triad ({len(triad_owners)} B) & {len(ALL_OTHER_MODULES) + 1}-module coexistence: {len(owners)} bytes, 0 overlaps")
+    print("\nRESULT: all LowSpecBoost v2 tests passed")
 
 
 if __name__ == "__main__":
