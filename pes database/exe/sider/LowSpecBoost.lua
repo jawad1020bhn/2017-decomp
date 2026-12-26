@@ -26,10 +26,10 @@
 --      Default: SHADOW_RES = 512 (4x lighter than Medium, 16x lighter than High).
 --      Allowed values: 256, 512, 1024, 2048 (never 0, so shadows are never disabled).
 --
---   [Crowd draw — CPU + GPU + RAM]
+--   [Crowd draw — OPT-IN only; OFF by default to keep stadium crowd visible]
 --   6. Dx9PluginAudience::Render     (0x03e1c819, __thiscall, ret 4, 3 B):
---      Skips crowd billboard/imposter drawing AND AudienceLightDirection baking.
---      Works with or without Script_NoCrowd.lua.
+--      Skips crowd billboard/imposter drawing AND AudienceLightDirection baking
+--      (removes the entire crowd!). Only enable if you explicitly want no crowd.
 --
 -- Recommended HDD/stutter-prevention stack in sider.ini (any order):
 --     lua.module = "LowSpecBoost.lua"   -- CPU + GPU + reduced shadows + audience draw
@@ -55,8 +55,8 @@ local SKIP_3D_TURF         = true   -- skip Dx9PluginTurf::Render (keeps flat Pl
 local REDUCE_SHADOWS       = true   -- ONLY reduce shadowmap resolution (keeps shadows ON)
 local SHADOW_RES           = 512    -- allowed: 256, 512, 1024, 2048 (never disables shadows)
 
--- Crowd draw (CPU + GPU + RAM)
-local SKIP_AUDIENCE_RENDER = true   -- skip Dx9PluginAudience::Render (billboards + light bake)
+-- Crowd draw (OPT-IN — false keeps the crowd visible, true removes it completely)
+local SKIP_AUDIENCE_RENDER = false  -- skip Dx9PluginAudience::Render (billboards + light bake)
 
 -- ======================= end of settings =========================
 
