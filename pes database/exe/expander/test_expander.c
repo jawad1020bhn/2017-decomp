@@ -196,12 +196,79 @@ static void test_standings_and_persistence(void) {
     free(loaded);
 }
 
+static void test_uefa_new_format(void) {
+    ExpState *st = (ExpState *)calloc(1, sizeof(ExpState));
+    ExpState *loaded = (ExpState *)calloc(1, sizeof(ExpState));
+    assert(st && loaded);
+
+    exp_apply_preset(&st->cfg, 4); /* Official UEFA New Format 36T */
+    assert(st->cfg.comp_id == 3 && st->cfg.format == EXP_FMT_UEFA_SWISS);
+    exp_init_default_teams(st, EXP_UEFA_TEAMS);
+    assert(exp_generate_uefa_new_format(st, NULL) == 0);
+    assert(st->num_rounds == 8 && st->num_fixtures == 144);
+
+    /* Verify exact 9 Tue + 9 Wed split per matchday (every native MATCH_DAY <= 16) */
+    for (int r = 0; r < 8; r++) {
+        int d_cnt = 0;
+        int seen_days[4] = { -1, -1, -1, -1 };
+        int day_matches[4] = { 0, 0, 0, 0 };
+        for (uint32_t i = 0; i < st->num_fixtures; i++) {
+            if (st->fixtures[i].round_idx != r) continue;
+            int found = -1;
+            for (int k = 0; k < d_cnt; k++) if (seen_days[k] == st->fixtures[i].day_idx) found = k;
+            if (found < 0) { seen_days[d_cnt] = st->fixtures[i].day_idx; found = d_cnt++; }
+            day_matches[found]++;
+        }
+        assert(d_cnt == 2 && day_matches[0] == 9 && day_matches[1] == 9);
+    }
+
+    /* Check zones: 1..8 R16, 9..24 Play-off, 25..36 Eliminated */
+    assert(exp_get_uefa_zone(0) == EXP_ZONE_DIRECT_R16);
+    assert(exp_get_uefa_zone(7) == EXP_ZONE_DIRECT_R16);
+    assert(exp_get_uefa_zone(8) == EXP_ZONE_PLAYOFF);
+    assert(exp_get_uefa_zone(23) == EXP_ZONE_PLAYOFF);
+    assert(exp_get_uefa_zone(24) == EXP_ZONE_ELIMINATED);
+    assert(exp_get_uefa_zone(35) == EXP_ZONE_ELIMINATED);
+
+    /* Play all 144 League Phase fixtures */
+    for (uint32_t i = 0; i < st->num_fixtures; i++) {
+        assert(exp_set_result(st, i, (uint8_t)((i * 5 + 1) % 4), (uint8_t)((i * 3) % 3)) == 0);
+    }
+
+    /* Generate February Knockout Play-offs (9v24..16v17) */
+    assert(exp_generate_uefa_playoffs(st, NULL) == 0);
+    assert(st->playoffs_generated == 1);
+    for (int k = 0; k < EXP_UEFA_PO_TIES; k++) {
+        assert(st->playoffs[k].seed_hi == 9 + k);
+        assert(st->playoffs[k].seed_lo == 24 - k);
+        assert(st->playoffs[k].team_hi == st->standings[8 + k].team_idx);
+        assert(st->playoffs[k].team_lo == st->standings[23 - k].team_idx);
+        assert(exp_set_playoff_result(st, k, 1, 1, 2) == 0);
+        assert(exp_set_playoff_result(st, k, 2, 2, 0) == 0);
+        assert(st->playoffs[k].decided == 1);
+        assert(st->playoffs[k].winner_idx == st->playoffs[k].team_hi);
+    }
+
+    /* Round-trip EXP1 v3 including playoff bracket */
+    const char *tmp_path = "/tmp/test_uefa_v3.bin";
+    assert(exp_save_file(st, tmp_path) == 0);
+    assert(exp_load_file(loaded, tmp_path) == 0);
+    assert(loaded->version == EXP_VERSION && loaded->playoffs_generated == 1);
+    assert(loaded->playoffs[0].winner_idx == st->playoffs[0].winner_idx);
+    remove(tmp_path);
+
+    printf("  [OK] UEFA New Format 36T (144 fix, 8x[9 Tue + 9 Wed], 8 PO ties, EXP1 v3) OK\n");
+    free(st);
+    free(loaded);
+}
+
 int main(void) {
     printf("=== Expander Core Unit Tests ===\n");
     test_round_robin_matrix();
     test_swiss_matrix();
     test_calendar_overflow_and_blackout();
     test_standings_and_persistence();
+    test_uefa_new_format();
     printf("ALL EXPANDER TESTS PASSED!\n");
     return 0;
 }

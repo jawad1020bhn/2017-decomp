@@ -157,7 +157,7 @@ const char *exp_preset_name(int preset_id) {
         case 1: return "24T Double RR (46 MD)";
         case 2: return "30T Single RR (29 MD)";
         case 3: return "32T Swiss League (8 MD)";
-        case 4: return "36T Swiss League (8 MD)";
+        case 4: return "UEFA New Format 36T (8 MD + PO)";
         case 5: return "40T Double RR (78 MD)";
         default: return "Custom";
     }
@@ -188,10 +188,12 @@ void exp_apply_preset(ExpConfig *cfg, int preset_id) {
             cfg->promo_slots = 8; cfg->euro_slots = 16; cfg->releg_slots = 0;
             break;
         case 4:
-            strncpy(cfg->comp_name, "UCL Swiss Phase 36T", sizeof(cfg->comp_name) - 1);
-            cfg->format = EXP_FMT_SWISS; cfg->num_teams = 36; cfg->num_rounds = 8;
-            cfg->start_day = 75; cfg->end_day = 215;
-            cfg->promo_slots = 8; cfg->euro_slots = 16; cfg->releg_slots = 0;
+            strncpy(cfg->comp_name, "UEFA Champions League 36T", sizeof(cfg->comp_name) - 1);
+            cfg->comp_id = 3;
+            cfg->format = EXP_FMT_UEFA_SWISS; cfg->num_teams = EXP_UEFA_TEAMS;
+            cfg->num_rounds = EXP_UEFA_ROUNDS; cfg->season_kind = EXP_SEASON_JANUARY;
+            cfg->start_day = 257; cfg->end_day = 27; /* Sep 15 .. Jan 28 */
+            cfg->promo_slots = 8; cfg->euro_slots = 16; cfg->releg_slots = 12;
             break;
         case 5:
             strncpy(cfg->comp_name, "Mega League 40T (78 MD)", sizeof(cfg->comp_name) - 1);
@@ -602,8 +604,170 @@ void exp_compute_standings(ExpState *st) {
     qsort(st->standings, (size_t)n, sizeof(ExpStanding), cmp_standing);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Official UEFA Champions League New Format (36T, 8 MD Tue+Wed, Play-offs)  */
+/* ------------------------------------------------------------------------- */
+
+int exp_get_uefa_zone(int rank_0based) {
+    if (rank_0based < 8)  return EXP_ZONE_DIRECT_R16;
+    if (rank_0based < 24) return EXP_ZONE_PLAYOFF;
+    return EXP_ZONE_ELIMINATED;
+}
+
+static int uefa_md_to_day(uint8_t month, uint8_t day) {
+    static const int mstart[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    if (month < 1 || month > 12) return 0;
+    return mstart[month - 1] + (int)(day - 1);
+}
+
+static int uefa_pick_day(uint16_t load[EXP_MAX_DAYS], int pref_day, int max_days, uint16_t *shifted) {
+    static const int offs[9] = { 0, 1, -1, 2, -2, 3, -3, 4, -4 };
+    for (int i = 0; i < 9; i++) {
+        int d = pref_day + offs[i];
+        if (d < 0 || d >= max_days) continue;
+        if (load[d] < EXP_NATIVE_DAY_LIMIT) {
+            if (offs[i] != 0 && shifted) (*shifted)++;
+            return d;
+        }
+    }
+    return (pref_day >= 0 && pref_day < max_days) ? pref_day : 0;
+}
+
+int exp_generate_uefa_new_format(ExpState *st, const uint16_t *native_day_load) {
+    if (!st) return -1;
+
+    /* Real UEFA Champions League dates: MD1-MD6 match stock PES 2017 slots; MD7-MD8 in late Jan */
+    static const uint8_t uefa_months[EXP_UEFA_ROUNDS] = {  9,  9, 10, 11, 11, 12,  1,  1 };
+    static const uint8_t uefa_days[EXP_UEFA_ROUNDS]   = { 15, 29, 20,  3, 24,  8, 21, 28 };
+
+    st->cfg.format     = EXP_FMT_UEFA_SWISS;
+    st->cfg.num_teams  = EXP_UEFA_TEAMS;
+    st->cfg.num_rounds = EXP_UEFA_ROUNDS;
+    st->cfg.promo_slots = 8;
+    st->cfg.euro_slots  = 16;
+    st->cfg.releg_slots = 12;
+    if (st->cfg.comp_id == 0) st->cfg.comp_id = 3;
+    if (st->teams[0].name[0] == '\0') exp_init_default_teams(st, EXP_UEFA_TEAMS);
+
+    st->magic   = EXP_MAGIC;
+    st->version = EXP_VERSION;
+    st->num_fixtures = 0;
+    st->num_rounds   = 0;
+    st->overflow_shifted = 0;
+    st->intl_breaks_skipped = 0;
+    st->playoffs_generated = 0;
+    st->playoffs_synced    = 0;
+    memset(st->playoffs, 0, sizeof(st->playoffs));
+
+    int rc = generate_swiss(st);
+    if (rc != 0) return rc;
+
+    const int max_days = 365;
+    uint16_t load[EXP_MAX_DAYS];
+    memset(load, 0, sizeof(load));
+    if (native_day_load) memcpy(load, native_day_load, (size_t)max_days * sizeof(uint16_t));
+
+    /* Assign real UEFA dates with Tue (9 matches) + Wed (9 matches) split per matchday
+     * so every single native PES 2017 MATCH_DAY holds 9 <= 16 matches! */
+    const uint16_t fall_year = st->cfg.start_year ? st->cfg.start_year : 2024;
+    const uint16_t spr_year  = (uint16_t)(fall_year + 1);
+    int r_pos[EXP_UEFA_ROUNDS];
+    memset(r_pos, 0, sizeof(r_pos));
+
+    for (uint32_t i = 0; i < st->num_fixtures; i++) {
+        ExpFixture *f = &st->fixtures[i];
+        int r = f->round_idx;
+        if (r < 0 || r >= EXP_UEFA_ROUNDS) continue;
+        int slot_in_round = r_pos[r]++;
+        uint8_t m = uefa_months[r];
+        uint8_t d0 = uefa_days[r];
+        int wed = (slot_in_round >= 9) ? 1 : 0; /* 9 matches Tue + 9 matches Wed */
+        uint8_t d = (uint8_t)(d0 + wed);
+        uint16_t yr = (m >= 8) ? fall_year : spr_year;
+        int day_idx = uefa_md_to_day(m, d);
+        int chosen = uefa_pick_day(load, day_idx, max_days, &st->overflow_shifted);
+        load[chosen]++;
+        f->day_idx = (int16_t)chosen;
+        f->year = yr;
+        exp_day_to_date(chosen, yr, EXP_SEASON_JANUARY, 0, &yr, &f->month, &f->day);
+        f->year = (f->month >= 8) ? fall_year : spr_year;
+        if (slot_in_round == 0) st->round_days[r] = (uint16_t)chosen;
+    }
+
+    st->capacity.busy_days = 0;
+    st->capacity.busiest_day_idx = 0;
+    st->capacity.busiest_day_count = 0;
+    for (int d = 0; d < max_days; d++) {
+        st->capacity.day_load[d] = load[d];
+        if (load[d] > 0) st->capacity.busy_days++;
+        if (load[d] > st->capacity.busiest_day_count) {
+            st->capacity.busiest_day_count = load[d];
+            st->capacity.busiest_day_idx = (uint16_t)d;
+        }
+    }
+
+    st->max_ha_streak = (uint8_t)exp_max_home_away_streak(st);
+    exp_compute_standings(st);
+    return 0;
+}
+
+int exp_generate_uefa_playoffs(ExpState *st, const uint16_t *native_day_load) {
+    if (!st || st->cfg.num_teams < 24) return -1;
+    exp_compute_standings(st);
+
+    uint16_t load[EXP_MAX_DAYS];
+    memset(load, 0, sizeof(load));
+    if (native_day_load) memcpy(load, native_day_load, 365u * sizeof(uint16_t));
+
+    int leg1_day = uefa_pick_day(load, uefa_md_to_day(2, 12), 365, NULL);
+    int leg2_day = uefa_pick_day(load, uefa_md_to_day(2, 19), 365, NULL);
+
+    /* Official UEFA Knockout Phase Play-off bracket: 9th vs 24th .. 16th vs 17th
+     * Higher seed (9..16) hosts the decisive 2nd leg. */
+    memset(st->playoffs, 0, sizeof(st->playoffs));
+    for (int k = 0; k < EXP_UEFA_PO_TIES; k++) {
+        ExpPlayoffTie *t = &st->playoffs[k];
+        t->seed_hi   = (uint8_t)(9 + k);
+        t->seed_lo   = (uint8_t)(24 - k);
+        t->team_hi   = st->standings[8 + k].team_idx;
+        t->team_lo   = st->standings[23 - k].team_idx;
+        t->leg1_day  = (int16_t)leg1_day;
+        t->leg2_day  = (int16_t)leg2_day;
+        t->leg1_slot = 0xFFFFu;
+        t->leg2_slot = 0xFFFFu;
+        t->winner_idx = 0xFFu;
+        t->decided   = 0;
+    }
+    st->playoffs_generated = 1;
+    st->playoffs_synced    = 0;
+    return 0;
+}
+
+int exp_set_playoff_result(ExpState *st, int tie_idx, int leg, uint8_t hg, uint8_t ag) {
+    if (!st || !st->playoffs_generated || tie_idx < 0 || tie_idx >= EXP_UEFA_PO_TIES) return -1;
+    ExpPlayoffTie *t = &st->playoffs[tie_idx];
+    if (leg == 1) {
+        t->leg1_hg = hg; t->leg1_ag = ag; t->leg1_played = 1;
+    } else if (leg == 2) {
+        t->leg2_hg = hg; t->leg2_ag = ag; t->leg2_played = 1;
+    } else {
+        return -2;
+    }
+    if (t->leg1_played && t->leg2_played) {
+        int agg_hi = (int)t->leg1_ag + (int)t->leg2_hg;
+        int agg_lo = (int)t->leg1_hg + (int)t->leg2_ag;
+        /* Higher seed wins tiebreaker if level on aggregate after ET/pens placeholder */
+        t->winner_idx = (agg_hi >= agg_lo) ? t->team_hi : t->team_lo;
+        t->decided = 1;
+    }
+    return 0;
+}
+
 int exp_generate_schedule(ExpState *st, const uint16_t *native_day_load) {
     if (!st) return -1;
+    if (st->cfg.format == EXP_FMT_UEFA_SWISS) {
+        return exp_generate_uefa_new_format(st, native_day_load);
+    }
     if (st->cfg.num_teams < 2 || st->cfg.num_teams > EXP_MAX_TEAMS) return -2;
 
     if (st->teams[0].name[0] == '\0') {

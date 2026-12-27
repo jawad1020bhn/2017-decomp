@@ -59,7 +59,16 @@ CAL_MAX_MATCHES = 200
 OFF_STANDINGS = 0x75BEB0       # mode_data + 0xc2cbb8 (verified on Comp #17 ARS/LIV/TOT/MCI/CRY/CHE)
 STANDINGS_STRIDE = 0x84C
 STANDINGS_ENTRIES_OFF = 0x34
+STANDINGS_COUNT_OFF = 0x844    # Verified in fcn_0323a885 & ML00000013 (Comp 17=20, Group A=4)
+STANDINGS_UNK_OFF = 0x848
 STANDINGS_MAX_TEAMS = 32
+
+OFF_RANKING = 0x92262C         # Verified on ML00000013 (rcnt=499: PSG, RMA, BAR, ARS, FCB...)
+RANK_STRIDE = 0x10
+RANK_MAX = 499
+CID_UCL_GS = 3
+CID_UCL_GROUPS = tuple(range(600, 608))
+UEFA_DATES = ((9, 15), (9, 29), (10, 20), (11, 3), (11, 24), (12, 8), (1, 21), (1, 28))
 
 _MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _INTL_JULY = ((50, 51), (82, 83), (117, 118), (257, 258), (328, 329), (356, 357))
@@ -403,11 +412,13 @@ def retire_competition(data: bytearray, comp_id: int) -> tuple[int, list[int]]:
             clear_match_day(data, m)
             freed_mds.append(m)
 
-    # Clear comp +0x60 match_day list
+    # Clear comp +0x60 match_day list and reset n_mds bits 19..24
     coff = find_comp_offset(data, comp_id)
     if coff is not None:
         for k in range(58):
-            struct.pack_into("<I", data, coff + 0x60 + k * 4, 0)
+            struct.pack_into("<I", data, coff + 0x60 + k * 4, 0xFFFFFFFF)
+        f214 = struct.unpack_from("<I", data, coff + 0x214)[0]
+        struct.pack_into("<I", data, coff + 0x214, f214 & ~(0x3F << 19))
     return len(retired_slots), freed_mds
 
 
@@ -491,6 +502,85 @@ def cmd_generate(args: argparse.Namespace) -> None:
                     "name": club_name_by_idx(data, idx),
                 })
 
+    if args.format == "uefa_new":
+        if not data:
+            raise SystemExit("--format uefa_new requires --save <ML save> to collect real 32+4 European clubs.")
+        coff = find_comp_offset(data, CID_UCL_GS)
+        if coff is None:
+            raise SystemExit("UCL comp #3 not found in save.")
+        teams = []
+        used_idx: set[int] = set()
+        f21c = struct.unpack_from("<I", data, coff + 0x21C)[0]
+        n_real = min((f21c >> 16) & 0x7F, 32)
+        for k in range(n_real):
+            pid = struct.unpack_from("<I", data, coff + 0x148 + k * 4)[0]
+            idx = pid & 0x3FFF
+            if pid in (0, 0xFFFFFFFF) or idx in used_idx:
+                continue
+            used_idx.add(idx)
+            teams.append({"id": idx, "packed_id": pid, "name": club_name_by_idx(data, idx), "pot": k // 9})
+        rcnt = min(struct.unpack_from("<I", data, OFF_RANKING + 0x28A0)[0], RANK_MAX)
+        for k in range(rcnt):
+            if len(teams) >= 36:
+                break
+            pid = struct.unpack_from("<I", data, OFF_RANKING + k * RANK_STRIDE)[0]
+            idx = pid & 0x3FFF
+            if pid in (0, 0xFFFFFFFF) or idx in used_idx:
+                continue
+            used_idx.add(idx)
+            teams.append({"id": idx, "packed_id": pid, "name": club_name_by_idx(data, idx), "pot": 3, "expanded": True})
+        if len(teams) != 36:
+            raise SystemExit(f"Expected 36 European clubs, got {len(teams)}.")
+
+        n_rounds, raw = generate_swiss(36, 8, args.seed)
+        mstart = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+        load = list(day_load) if day_load else [0] * CAL_DAYS
+        r_pos = [0] * n_rounds
+        fixtures = []
+        shifted = 0
+        for r, h, a in raw:
+            slot_in_r = r_pos[r]
+            r_pos[r] += 1
+            m, d0 = UEFA_DATES[r]
+            d = d0 + (1 if slot_in_r >= 9 else 0)  # 9 Tue + 9 Wed per matchday (<= 16/MD!)
+            pref = mstart[m - 1] + (d - 1)
+            chosen = pref
+            for off in (0, 1, -1, 2, -2, 3, -3):
+                cand = pref + off
+                if 0 <= cand < CAL_DAYS and load[cand] < CAL_MAX_MATCHES:
+                    chosen = cand
+                    if off != 0:
+                        shifted += 1
+                    break
+            load[chosen] += 1
+            fy, fm, fd = day_to_date(chosen, year if m >= 8 else year + 1, july_season=False)
+            fixtures.append({
+                "round": r,
+                "home_idx": h,
+                "away_idx": a,
+                "day_idx": chosen,
+                "date": f"{fy:04d}-{fm:02d}-{fd:02d}",
+            })
+
+        payload = {
+            "format": "uefa_new",
+            "comp_id": CID_UCL_GS,
+            "num_teams": 36,
+            "legs": 1,
+            "num_rounds": 8,
+            "num_fixtures": len(fixtures),
+            "seed": args.seed,
+            "overflow_shifted": shifted,
+            "intl_breaks_skipped": 0,
+            "teams": teams,
+            "fixtures": fixtures,
+        }
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        extra = [t["name"] for t in teams if t.get("expanded")]
+        print(f"[OK] Generated UEFA NEW FORMAT schedule for comp #3: 36T (+4: {extra}), "
+              f"8 MD (16 Tue/Wed slots x 9), {len(fixtures)} fixtures (shifted={shifted}) -> {args.out}")
+        return
+
     if args.format == "swiss":
         n_rounds, raw = generate_swiss(args.teams, args.rounds, args.seed)
     else:
@@ -528,10 +618,16 @@ def cmd_patch_save(args: argparse.Namespace) -> None:
     teams = sched["teams"]
     n_rounds = sched["num_rounds"]
 
+    is_uefa = (sched.get("format") == "uefa_new" and cid == CID_UCL_GS)
     retired = 0
     reused_mds: list[int] = []
     if args.replace_comp:
         retired, reused_mds = retire_competition(data, cid)
+        if is_uefa:
+            for gcid in CID_UCL_GROUPS:
+                gr, gmds = retire_competition(data, gcid)
+                retired += gr
+                reused_mds.extend(gmds)
 
     cap = read_capacity(data)
     free_slots = cap["free_slots"]
@@ -540,22 +636,29 @@ def cmd_patch_save(args: argparse.Namespace) -> None:
     if coff is None:
         raise SystemExit(f"Target comp_id #{cid} not found in save.")
 
-    # Group fixtures by round (up to 58 native match_days, up to 16 entries per match_day)
-    by_round: dict[int, list[dict]] = {}
-    for fx in fixtures:
-        by_round.setdefault(fx["round"], []).append(fx)
+    # Split fixtures by (round, day_idx) for UEFA Tue/Wed (9+9 <= 16/MD) or round for <=32T leagues
+    buckets: list[tuple[int, list[dict]]] = []
+    for r in range(min(n_rounds, 58)):
+        r_fx = [fx for fx in fixtures if fx["round"] == r]
+        if not r_fx:
+            continue
+        if is_uefa:
+            days_seen: list[int] = []
+            for fx in r_fx:
+                if fx["day_idx"] not in days_seen:
+                    days_seen.append(fx["day_idx"])
+            for d_val in days_seen:
+                buckets.append((r, [fx for fx in r_fx if fx["day_idx"] == d_val]))
+        else:
+            buckets.append((r, r_fx))
 
-    native_rounds = min(n_rounds, 58)
     injected = 0
     used_mds = 0
     slot_cursor = 0
     overflow = 0
 
-    for r in range(native_rounds):
-        r_fx = by_round.get(r, [])
-        if not r_fx:
-            continue
-        if used_mds >= len(md_pool):
+    for r, r_fx in buckets:
+        if used_mds >= min(len(md_pool), 58):
             overflow += len(r_fx)
             continue
         md_idx = md_pool[used_mds]
@@ -627,6 +730,8 @@ def cmd_patch_save(args: argparse.Namespace) -> None:
                 tid = tm.get("packed_id", tm["id"])
                 w1 = (rk + 1) & 0x3F  # fresh 0 pts/W/D/L table matching unplayed schedule
                 struct.pack_into("<III", data, e_base + rk * 12, tid, w1, 0)
+            n_native = min(len(teams), STANDINGS_MAX_TEAMS)
+            struct.pack_into("<II", data, soff + STANDINGS_COUNT_OFF, n_native, n_native)
             standings_updated = True
             break
 
@@ -689,7 +794,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
                     1 for rk in range(STANDINGS_MAX_TEAMS)
                     if struct.unpack_from("<I", data, soff + STANDINGS_ENTRIES_OFF + rk * 12)[0] != 0
                 )
-                st_info = f", standings={populated} clubs"
+                cnt844 = struct.unpack_from("<I", data, soff + STANDINGS_COUNT_OFF)[0]
+                st_info = f", standings={populated} clubs (+0x844={cnt844})"
                 break
     print(f"[OK] 5-table verified {args.save}: {cap['used_matches']}/{NUM_MATCHES} matches, "
           f"{cap['busy_days']}/{CAL_DAYS} busy days, busiest={cap['busiest_count']}/{CAL_MAX_MATCHES}, 0 errors"
@@ -707,8 +813,8 @@ def main() -> None:
     p_ac.add_argument("save")
     p_ac.add_argument("comp_id", type=int)
 
-    p_gen = sub.add_parser("generate", help="Generate realistic RR or Swiss schedule")
-    p_gen.add_argument("--format", choices=("rr", "swiss"), default="rr")
+    p_gen = sub.add_parser("generate", help="Generate realistic RR, Swiss, or UEFA New Format schedule")
+    p_gen.add_argument("--format", choices=("rr", "swiss", "uefa_new"), default="uefa_new")
     p_gen.add_argument("--teams", type=int, default=20)
     p_gen.add_argument("--legs", type=int, default=2)
     p_gen.add_argument("--rounds", type=int, default=8)

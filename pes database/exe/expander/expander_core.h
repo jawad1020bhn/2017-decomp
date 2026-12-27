@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 #define EXP_MAGIC               0x45585031u /* "EXP1" */
-#define EXP_VERSION             2u
+#define EXP_VERSION             3u
 
 #define EXP_MAX_TEAMS           64
 #define EXP_MAX_ROUNDS          126
@@ -34,6 +34,16 @@ extern "C" {
 
 #define EXP_FMT_ROUND_ROBIN     1
 #define EXP_FMT_SWISS           2
+#define EXP_FMT_UEFA_SWISS      3 /* Official 36T UEFA CL: 8 MD (Tue+Wed 9+9) + Feb Play-offs (9v24..16v17) */
+
+#define EXP_UEFA_TEAMS          36
+#define EXP_UEFA_ROUNDS         8
+#define EXP_UEFA_FIXTURES       144
+#define EXP_UEFA_PO_TIES        8
+
+#define EXP_ZONE_DIRECT_R16     0 /* Ranks 1..8   */
+#define EXP_ZONE_PLAYOFF        1 /* Ranks 9..24  */
+#define EXP_ZONE_ELIMINATED     2 /* Ranks 25..36 */
 
 #define EXP_SEASON_JULY         0
 #define EXP_SEASON_JANUARY      1
@@ -122,6 +132,25 @@ typedef struct {
 } ExpCapacity;
 
 typedef struct {
+    uint8_t  seed_hi;         /* 9..16 (1-based rank, hosts Leg 2) */
+    uint8_t  seed_lo;         /* 17..24 (1-based rank, hosts Leg 1) */
+    uint8_t  team_hi;         /* 0..35 index into st->teams */
+    uint8_t  team_lo;         /* 0..35 index into st->teams */
+    uint8_t  leg1_hg;         /* Leg 1: team_lo vs team_hi */
+    uint8_t  leg1_ag;
+    uint8_t  leg2_hg;         /* Leg 2: team_hi vs team_lo */
+    uint8_t  leg2_ag;
+    uint8_t  leg1_played;
+    uint8_t  leg2_played;
+    int16_t  leg1_day;
+    int16_t  leg2_day;
+    uint16_t leg1_slot;       /* PES 2017 native match slot or 0xFFFF */
+    uint16_t leg2_slot;
+    uint8_t  winner_idx;      /* team_idx of winner when decided */
+    uint8_t  decided;
+} ExpPlayoffTie;
+
+typedef struct {
     uint32_t     magic;
     uint32_t     version;
     ExpConfig    cfg;
@@ -135,6 +164,9 @@ typedef struct {
     uint16_t     overflow_shifted;
     uint16_t     intl_breaks_skipped;
     ExpCapacity  capacity;
+    uint8_t      playoffs_generated;
+    uint8_t      playoffs_synced;
+    ExpPlayoffTie playoffs[EXP_UEFA_PO_TIES];
 } ExpState;
 
 /* Defaults & presets */
@@ -158,6 +190,12 @@ void exp_init_default_teams(ExpState *st, int num_teams);
 /* Flexible realistic fixture generation + calendar distribution */
 /* Returns 0 on success, negative error code on invalid config or failure. */
 int  exp_generate_schedule(ExpState *st, const uint16_t *native_day_load);
+
+/* Official UEFA Champions League New Format (36T, 8 MD Tue+Wed 9+9, Feb Play-offs) */
+int  exp_generate_uefa_new_format(ExpState *st, const uint16_t *native_day_load);
+int  exp_generate_uefa_playoffs(ExpState *st, const uint16_t *native_day_load);
+int  exp_set_playoff_result(ExpState *st, int tie_idx, int leg, uint8_t hg, uint8_t ag);
+int  exp_get_uefa_zone(int rank_0based); /* EXP_ZONE_* */
 
 /* Set score & recompute live standings */
 int  exp_set_result(ExpState *st, uint32_t fixture_idx, uint8_t hg, uint8_t ag);

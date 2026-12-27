@@ -30,6 +30,9 @@ jobs:
           python3 "$TOOL" patch-save /tmp/ML_EXP_C17 /tmp/ML_EXP_CI --schedule /tmp/exp_c79_sw.json --replace-comp
           python3 "$TOOL" verify /tmp/ML_EXP_CI --comp-id 79
           python3 "$TOOL" verify /tmp/ML_EXP_CI --comp-id 17
+          python3 "$TOOL" generate --format uefa_new --comp-id 3 --save "$SAVE" --out /tmp/exp_ucl36.json
+          python3 "$TOOL" patch-save /tmp/ML_EXP_CI /tmp/ML_EXP_UEFA36 --schedule /tmp/exp_ucl36.json --replace-comp
+          python3 "$TOOL" verify /tmp/ML_EXP_UEFA36 --comp-id 3
 
   build-win32-dll:
     needs: test-linux
