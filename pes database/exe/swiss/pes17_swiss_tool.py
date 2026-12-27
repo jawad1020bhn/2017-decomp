@@ -40,6 +40,55 @@ MATCH_STRIDE = 0x24C
 NUM_MATCHES = 9000
 
 OFF_DAY_YEAR = 0x75BEA8
+OFF_CALENDAR = 0x72C824   # 365 x 0x214 (mode_data + 0xbfd52c, verified 6/6 on ML00000013)
+CAL_DAYS = 365
+CAL_STRIDE = 0x214
+CAL_MAX_MATCHES = 200
+_MONTH_START = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+_MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def date_to_day(month: int, day: int) -> int:
+    day = max(1, min(_MONTH_DAYS[month - 1], day))
+    return _MONTH_START[month - 1] + (day - 1)
+
+
+def cal_remove_slots(buf: bytearray, removed: set[int]) -> int:
+    total_rm = 0
+    for d in range(CAL_DAYS):
+        co = OFF_CALENDAR + d * CAL_STRIDE
+        cnt = struct.unpack_from("<H", buf, co + 0x190)[0]
+        if cnt > CAL_MAX_MATCHES:
+            continue
+        slots = list(struct.unpack_from(f"<{cnt}h", buf, co))
+        kept = [s for s in slots if s not in removed]
+        if len(kept) != len(slots):
+            total_rm += len(slots) - len(kept)
+            padded = kept + [-1] * (CAL_MAX_MATCHES - len(kept))
+            struct.pack_into(f"<{CAL_MAX_MATCHES}h", buf, co, *padded)
+            struct.pack_into("<H", buf, co + 0x190, len(kept))
+    return total_rm
+
+
+def cal_add_slot(buf: bytearray, pref_day: int, slot: int) -> bool:
+    for off in (0, 1, -1, 2, -2, 3, -3):
+        d = pref_day + off
+        if not (0 <= d < CAL_DAYS):
+            continue
+        co = OFF_CALENDAR + d * CAL_STRIDE
+        cnt = struct.unpack_from("<H", buf, co + 0x190)[0]
+        if cnt > CAL_MAX_MATCHES:
+            continue
+        slots = list(struct.unpack_from(f"<{cnt}h", buf, co))
+        if slot in slots:
+            return True
+        if cnt < CAL_MAX_MATCHES:
+            struct.pack_into("<h", buf, co + cnt * 2, slot)
+            struct.pack_into("<H", buf, co + 0x190, cnt + 1)
+            return True
+    return False
+
+
 OFF_RANKING = 0x92262C
 RANK_STRIDE = 0x10
 NUM_RANKS = 499
@@ -549,31 +598,44 @@ def cmd_patch_save(args: argparse.Namespace) -> None:
     clubs = collect_ucl_36(buf)
     fixtures = generate_swiss_draw(clubs, seed=args.seed)
 
-    # Free stock UCL GS (600..607) matches
-    freed = 0
+    # Free stock UCL GS (600..607) matches AND strip them from the 365-day calendar
+    freed_slots: list[int] = []
     for i in range(NUM_MATCHES):
         o = OFF_MATCHES + i * MATCH_STRIDE
         num = struct.unpack_from("<H", buf, o)[0]
         cid = struct.unpack_from("<H", buf, o + 4)[0]
         if num != 0xFFFF and CID_UCL_GROUP_A <= cid <= CID_UCL_GROUP_H:
             free_match_bytes(buf, i)
-            freed += 1
+            freed_slots.append(i)
+    cal_rm = cal_remove_slots(buf, set(freed_slots))
 
-    # Write 144 Swiss League Phase matches under cid=600 (real UCL branding!)
-    free_slots = [i for i in range(NUM_MATCHES) if struct.unpack_from("<H", buf, OFF_MATCHES + i * MATCH_STRIDE)[0] == 0xFFFF]
-    assert len(free_slots) >= 144
+    # Write 144 Swiss League Phase matches under cid=600 (reuse freed slots first)
+    # AND link every single slot into the 365-day calendar!
+    extra_free = [
+        i for i in range(NUM_MATCHES)
+        if i not in freed_slots and struct.unpack_from("<H", buf, OFF_MATCHES + i * MATCH_STRIDE)[0] == 0xFFFF
+    ]
+    alloc_pool = freed_slots + extra_free
+    assert len(alloc_pool) >= 144
+    cal_add = 0
     for idx, m in enumerate(fixtures):
         mo, dy = DEFAULT_MD_DATES[m["round"]]
         yr = year if mo >= 7 else year + 1
+        slot = alloc_pool[idx]
         write_match_bytes(
-            buf, free_slots[idx], CID_UCL_GROUP_A, m["round"], yr, mo, dy,
+            buf, slot, CID_UCL_GROUP_A, m["round"], yr, mo, dy,
             clubs[m["home"]]["packed_id"], clubs[m["away"]]["packed_id"],
         )
+        if cal_add_slot(buf, date_to_day(mo, dy), slot):
+            cal_add += 1
 
     # Repack with recomputed 5 SHA-512 container hashes using savefile.py
     patched_bytes = savefile.write(dict(s, data=bytes(buf)))
     Path(args.out_save).write_bytes(patched_bytes)
-    print(f"[PASS] Patched copy written: {args.out_save} (freed {freed} stock UCL matches, wrote 144 Swiss matches)")
+    print(
+        f"[PASS] Patched copy written: {args.out_save} "
+        f"(freed {len(freed_slots)} stock UCL, cal_rm={cal_rm}, wrote 144 Swiss, cal_add={cal_add}/144)"
+    )
 
 
 def cmd_verify(args: argparse.Namespace) -> None:
@@ -588,6 +650,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
         print(f"Container notes: {notes}")
     data = s["data"]
     swiss_matches = []
+    swiss_slots: set[int] = set()
     by_md: dict[int, int] = {}
     teams_seen: set[int] = set()
     for i in range(NUM_MATCHES):
@@ -602,13 +665,30 @@ def cmd_verify(args: argparse.Namespace) -> None:
             h = struct.unpack_from("<I", data, o + 0x0C)[0]
             a = struct.unpack_from("<I", data, o + 0x10)[0]
             swiss_matches.append((rnd, h, a))
+            swiss_slots.add(i)
             by_md[rnd] = by_md.get(rnd, 0) + 1
             teams_seen.add(h); teams_seen.add(a)
-    print(f"Verified {args.save}: {len(swiss_matches)} cid=600 matches, {len(teams_seen)} unique teams, rounds={dict(sorted(by_md.items()))}")
+    cal_linked: set[int] = set()
+    cal_days_used: dict[int, int] = {}
+    for d in range(CAL_DAYS):
+        co = OFF_CALENDAR + d * CAL_STRIDE
+        cnt = struct.unpack_from("<H", data, co + 0x190)[0]
+        if cnt > CAL_MAX_MATCHES:
+            continue
+        for s_id in struct.unpack_from(f"<{cnt}h", data, co):
+            if s_id in swiss_slots:
+                cal_linked.add(s_id)
+                cal_days_used[d] = cal_days_used.get(d, 0) + 1
+    print(
+        f"Verified {args.save}: {len(swiss_matches)} cid=600 matches, {len(teams_seen)} unique teams, "
+        f"rounds={dict(sorted(by_md.items()))}, cal_linked={len(cal_linked)}/144, "
+        f"cal_days={dict(sorted(cal_days_used.items()))}"
+    )
     assert len(swiss_matches) == 144, f"Expected 144 Swiss matches, got {len(swiss_matches)}"
     assert len(teams_seen) == 36, f"Expected 36 teams, got {len(teams_seen)}"
     assert all(by_md.get(r, 0) == 18 for r in range(8)), "Each MD 1..8 must have 18 matches"
-    print("[PASS] Save container hashes & all 144 Swiss format invariants verified!")
+    assert len(cal_linked) == 144, f"Expected 144 Swiss matches linked in calendar, got {len(cal_linked)}"
+    print("[PASS] Save container hashes, 144 Swiss matches, AND 144/144 calendar links verified!")
 
 
 def main() -> None:

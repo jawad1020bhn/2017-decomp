@@ -8,10 +8,11 @@
  * Zero external DLLs (pure d3d9 + gdi32, no d3dx9_43.dll, no ReShade).
  * Zero match-time FPS cost when hidden (single branch in Present).
  *
- * Cycle modes via overlay_toggle_vk (default: Tab) or F9:
+ * Cycle modes via overlay_toggle_vk (default: Tab):
  *   0 = Hidden
  *   1 = League Phase 36-team Table
- *   2 = Knockout Phase Play-offs & R16 Qualifiers
+ *   2 = Swiss Schedule & Results (MD1-MD8; Left/Right arrows switch MD)
+ *   3 = Knockout Phase Play-offs & R16 Qualifiers
  */
 
 #ifndef PES17_SWISS_OVERLAY_H
@@ -23,7 +24,9 @@
 
 #define SWISS_OVERLAY_HIDDEN   0
 #define SWISS_OVERLAY_TABLE    1
-#define SWISS_OVERLAY_PLAYOFFS 2
+#define SWISS_OVERLAY_SCHEDULE 2
+#define SWISS_OVERLAY_PLAYOFFS 3
+#define SWISS_OVERLAY_MODES    4
 
 typedef void (*SwissOverlayLogFn)(const char *fmt, ...);
 
@@ -37,6 +40,7 @@ void swiss_overlay_shutdown(void);
 void swiss_overlay_set_mode(int mode);
 int  swiss_overlay_get_mode(void);
 void swiss_overlay_cycle_mode(void);
+void swiss_overlay_step_md(int delta);
 
 /* Mark the cached texture dirty so the next Present re-rasterizes it. */
 void swiss_overlay_update_state(const SwissState *st);

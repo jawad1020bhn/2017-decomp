@@ -49,10 +49,15 @@
 #define MD_OFF_TEAM_COUNT     0x005fece0u /* u32 */
 #define MD_OFF_COMP_COUNT     0x005fece8u /* u32 */
 #define MD_OFF_MATCHES        0x006f154cu /* 9000 x 0x24c */
+#define MD_OFF_CALENDAR       0x00bfd52cu /* 365 x 0x214 (MASTER_LEAGUE.md §4.1) */
 #define MD_OFF_TODAY_DAY      0x00c2cbb0u /* u16 0..364 */
 #define MD_OFF_TODAY_YEAR     0x00c2cbb2u /* u16 */
 #define MD_OFF_RANKING        0x00cc84ccu /* 499 x 0x10 */
 #define MD_OFF_RANK_COUNT     0x00ccad6cu /* 0xcc84cc + 0x28a0 */
+
+#define CAL_DAYS              365u
+#define CAL_STRIDE            0x214u
+#define CAL_MAX_MATCHES       200u
 
 #define TEAM_STRIDE           0x520u
 #define MAX_TEAMS             654u
@@ -254,6 +259,164 @@ static void free_match_record(uintptr_t md, uint16_t slot) {
     *(uint16_t *)(m + 0x04) = 0xffffu;
 }
 
+/* ---------------- Calendar Sync (mode_data + 0xbfd52c, 365 x 0x214) ----------------
+ * Exact month table from PES 2017 0x0216bb60 (verified 6/6 on ML00000013):
+ *   Sep 15 = 257, Sep 29 = 271, Oct 20 = 292, Nov 3 = 306, Nov 24 = 327, Dec 8 = 341.
+ */
+static int date_to_day(int month, int day) {
+    static const int m_start[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    static const int m_days[12]  = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (month < 1 || month > 12) return -1;
+    if (day < 1) day = 1;
+    if (day > m_days[month - 1]) day = m_days[month - 1];
+    return m_start[month - 1] + (day - 1);
+}
+
+static uint8_t *cal_day_rec(uintptr_t md, int day_idx) {
+    if (day_idx < 0 || day_idx >= (int)CAL_DAYS) return NULL;
+    return (uint8_t *)(md + MD_OFF_CALENDAR + (size_t)day_idx * CAL_STRIDE);
+}
+
+static int cal_remove_slot_set(uintptr_t md, const uint8_t *is_removed) {
+    int removed = 0;
+    for (int d = 0; d < (int)CAL_DAYS; ++d) {
+        uint8_t *c = cal_day_rec(md, d);
+        if (!c || IsBadWritePtr(c, 0x192)) continue;
+        int16_t *slots = (int16_t *)c;
+        uint16_t cnt = *(const uint16_t *)(c + 0x190);
+        if (cnt > CAL_MAX_MATCHES) cnt = CAL_MAX_MATCHES;
+        uint16_t dst = 0;
+        for (uint16_t j = 0; j < cnt; ++j) {
+            int16_t s = slots[j];
+            if (s >= 0 && s < (int)MAX_MATCHES && is_removed[s]) {
+                removed++;
+                continue;
+            }
+            slots[dst++] = s;
+        }
+        if (dst != cnt) {
+            for (uint16_t j = dst; j < CAL_MAX_MATCHES; ++j) slots[j] = -1;
+            *(uint16_t *)(c + 0x190) = dst;
+        }
+    }
+    return removed;
+}
+
+static int cal_has_slot(uintptr_t md, uint16_t slot) {
+    for (int d = 0; d < (int)CAL_DAYS; ++d) {
+        const uint8_t *c = cal_day_rec(md, d);
+        if (!c || IsBadReadPtr(c, 0x192)) continue;
+        const int16_t *slots = (const int16_t *)c;
+        uint16_t cnt = *(const uint16_t *)(c + 0x190);
+        if (cnt > CAL_MAX_MATCHES) cnt = CAL_MAX_MATCHES;
+        for (uint16_t j = 0; j < cnt; ++j) {
+            if (slots[j] == (int16_t)slot) return 1;
+        }
+    }
+    return 0;
+}
+
+static int cal_add_slot(uintptr_t md, int pref_day, uint16_t slot) {
+    if (pref_day < 0 || pref_day >= (int)CAL_DAYS) return 0;
+    /* Try preferred day first, then +/-1..3 days if a day hits the 200-match cap */
+    static const int offsets[] = { 0, 1, -1, 2, -2, 3, -3 };
+    for (size_t k = 0; k < sizeof(offsets) / sizeof(offsets[0]); ++k) {
+        int d = pref_day + offsets[k];
+        if (d < 0 || d >= (int)CAL_DAYS) continue;
+        uint8_t *c = cal_day_rec(md, d);
+        if (!c || IsBadWritePtr(c, 0x192)) continue;
+        int16_t *slots = (int16_t *)c;
+        uint16_t cnt = *(const uint16_t *)(c + 0x190);
+        if (cnt > CAL_MAX_MATCHES) continue;
+        for (uint16_t j = 0; j < cnt; ++j) {
+            if (slots[j] == (int16_t)slot) return 1;
+        }
+        if (cnt < CAL_MAX_MATCHES) {
+            slots[cnt] = (int16_t)slot;
+            *(uint16_t *)(c + 0x190) = (uint16_t)(cnt + 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ensure_swiss_calendar_linked(uintptr_t md) {
+    int added = 0;
+    for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
+        const SwissMatch *sm = &g_state.lp_matches[i];
+        if (sm->match_slot >= MAX_MATCHES) continue;
+        if (!cal_has_slot(md, sm->match_slot)) {
+            int d = date_to_day(sm->month, sm->day);
+            if (cal_add_slot(md, d, sm->match_slot)) added++;
+        }
+    }
+    if (g_state.phase >= SWISS_PHASE_PLAYOFFS_ACTIVE) {
+        for (int i = 0; i < SWISS_PO_MATCHES; ++i) {
+            const SwissMatch *sm = &g_state.po_matches[i];
+            if (sm->match_slot >= MAX_MATCHES) continue;
+            if (!cal_has_slot(md, sm->match_slot)) {
+                int d = date_to_day(sm->month, sm->day);
+                if (cal_add_slot(md, d, sm->match_slot)) added++;
+            }
+        }
+    }
+    return added;
+}
+
+static int count_stock_ucl_gs(uintptr_t md, int *out_played) {
+    int total = 0, played = 0;
+    for (uint32_t i = 0; i < MAX_MATCHES; ++i) {
+        const uint8_t *m = match_rec(md, (uint16_t)i);
+        if (!m || IsBadReadPtr(m, 0x20)) continue;
+        uint16_t num = *(const uint16_t *)m;
+        uint16_t cid = *(const uint16_t *)(m + 0x04);
+        if (num != 0xffffu && cid >= CID_UCL_GROUP_A && cid <= CID_UCL_GROUP_H) {
+            total++;
+            uint16_t flags = *(const uint16_t *)(m + 0x06);
+            if ((flags >> 14) & 1u) played++;
+        }
+    }
+    if (out_played) *out_played = played;
+    return total;
+}
+
+static int verify_state_matches_in_md(uintptr_t md) {
+    if (g_state.phase == SWISS_PHASE_IDLE) return 0;
+    int valid = 0;
+    for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
+        const SwissMatch *sm = &g_state.lp_matches[i];
+        if (sm->match_slot >= MAX_MATCHES) continue;
+        const uint8_t *m = match_rec(md, sm->match_slot);
+        if (!m || IsBadReadPtr(m, 0x20)) continue;
+        uint16_t num = *(const uint16_t *)m;
+        uint16_t cid = *(const uint16_t *)(m + 0x04);
+        uint32_t hid = *(const uint32_t *)(m + 0x0c);
+        uint32_t aid = *(const uint32_t *)(m + 0x10);
+        if (num != 0xffffu && cid == CID_UCL_GROUP_A &&
+            hid == g_state.teams[sm->home_slot].packed_id &&
+            aid == g_state.teams[sm->away_slot].packed_id) {
+            valid++;
+        }
+    }
+    return (valid >= SWISS_LP_MATCHES / 2);
+}
+
+static uint16_t rebind_match_slot(uintptr_t md, uint16_t comp_id, uint16_t round,
+                                  uint32_t home_id, uint32_t away_id) {
+    for (uint32_t i = 0; i < MAX_MATCHES; ++i) {
+        const uint8_t *m = match_rec(md, (uint16_t)i);
+        if (!m || IsBadReadPtr(m, 0x20)) continue;
+        if (*(const uint16_t *)m == 0xffffu) continue;
+        if (*(const uint16_t *)(m + 0x04) != comp_id) continue;
+        if ((*(const uint16_t *)(m + 0x06) & 0x0fffu) != round) continue;
+        if (*(const uint32_t *)(m + 0x0c) == home_id &&
+            *(const uint32_t *)(m + 0x10) == away_id) {
+            return (uint16_t)i;
+        }
+    }
+    return 0xffffu;
+}
+
 /* ---------------- Collect 36 UCL Clubs ---------------- */
 
 static void read_club_name(uintptr_t md, uint16_t idx, char out[32]) {
@@ -346,9 +509,17 @@ static int collect_ucl_36(uintptr_t md, SwissTeam out[SWISS_NUM_TEAMS]) {
 
 static void apply_swiss_season(uintptr_t md) {
     uint16_t cur_year = *(const uint16_t *)(md + MD_OFF_TODAY_YEAR);
+    int stock_played = 0;
+    int stock_total = count_stock_ucl_gs(md, &stock_played);
+    if (stock_played > 0) {
+        swiss_log("Stock UCL already has %d/%d played matches — skipping overwrite", stock_played, stock_total);
+        return;
+    }
+
     int free_slots = count_free_matches(md);
-    if (free_slots < 80) {
-        swiss_log("Not enough free match slots (%d < 80); aborting Swiss build", free_slots);
+    if (free_slots + stock_total < SWISS_LP_MATCHES) {
+        swiss_log("Not enough match slots (free=%d + stock=%d < 144); aborting Swiss build",
+                  free_slots, stock_total);
         return;
     }
 
@@ -370,22 +541,30 @@ static void apply_swiss_season(uintptr_t md) {
         return;
     }
 
-    /* Release stock UCL Group Stage (600..607) match records so we reuse them cleanly */
+    /* Release stock UCL Group Stage (600..607) match records AND strip them from the 365-day calendar */
+    static uint8_t freed_bitmap[MAX_MATCHES];
+    memset(freed_bitmap, 0, sizeof(freed_bitmap));
+    uint16_t freed_list[512];
     int freed = 0;
     for (uint32_t i = 0; i < MAX_MATCHES; ++i) {
         uint8_t *m = match_rec(md, (uint16_t)i);
+        if (!m || IsBadReadPtr(m, 0x20)) continue;
         uint16_t num = *(const uint16_t *)m;
         uint16_t cid = *(const uint16_t *)(m + 0x04);
         if (num != 0xffffu && cid >= CID_UCL_GROUP_A && cid <= CID_UCL_GROUP_H) {
             free_match_record(md, (uint16_t)i);
+            freed_bitmap[i] = 1;
+            if (freed < 512) freed_list[freed] = (uint16_t)i;
             freed++;
         }
     }
+    int cal_removed = cal_remove_slot_set(md, freed_bitmap);
 
-    /* Write all 144 Swiss League Phase fixtures as genuine UCL matches (cid=600) */
-    int written = 0;
+    /* Write all 144 Swiss League Phase fixtures (reuse freed stock slots first)
+     * AND insert every single slot into PES 2017's live 365-day calendar (+0xbfd52c)! */
+    int written = 0, cal_added = 0, reuse_idx = 0;
     for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
-        uint16_t slot = alloc_free_match(md);
+        uint16_t slot = (reuse_idx < freed) ? freed_list[reuse_idx++] : alloc_free_match(md);
         if (slot == 0xffffu) {
             swiss_log("Ran out of match slots at fixture %d!", i);
             break;
@@ -402,6 +581,8 @@ static void apply_swiss_season(uintptr_t md) {
         write_match_record(md, slot, CID_UCL_GROUP_A, sm->round, yr, (uint8_t)mo, (uint8_t)dy,
                            g_state.teams[sm->home_slot].packed_id,
                            g_state.teams[sm->away_slot].packed_id);
+        int day_idx = date_to_day(mo, dy);
+        if (cal_add_slot(md, day_idx, slot)) cal_added++;
         written++;
     }
 
@@ -409,22 +590,33 @@ static void apply_swiss_season(uintptr_t md) {
     swiss_export_txt(&g_state, g_cfg.export_txt);
     swiss_export_csv(&g_state, g_cfg.export_csv);
     swiss_overlay_update_state(&g_state);
-    if (g_cfg.overlay_enabled) {
-        swiss_overlay_set_mode(SWISS_OVERLAY_TABLE);
-    }
-    swiss_log("Built UCL Swiss League Phase %u/%u: freed=%d stock, wrote=%d/144 Swiss matches",
-              cur_year, cur_year + 1, freed, written);
+    /* Keep overlay HIDDEN by default so menus stay clean; user toggles with TAB */
+    swiss_log("Built UCL Swiss %u/%u: freed=%d stock (cal_rm=%d), wrote=%d/144 Swiss (cal_add=%d/144). Press TAB for Table/Schedule!",
+              cur_year, cur_year + 1, freed, cal_removed, written, cal_added);
 }
 
 static void sync_results_and_advance(uintptr_t md) {
     if (g_state.phase == SWISS_PHASE_IDLE) return;
 
     int changed = 0;
-    /* Sync League Phase results from match records */
+    /* Sync League Phase results from match records (with slot re-bind fallback) */
     for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
         SwissMatch *sm = &g_state.lp_matches[i];
-        if (sm->played || sm->match_slot >= MAX_MATCHES) continue;
+        if (sm->played) continue;
+        if (sm->match_slot >= MAX_MATCHES ||
+            *(const uint16_t *)(match_rec(md, sm->match_slot) + 0x04) != CID_UCL_GROUP_A) {
+            uint16_t found = rebind_match_slot(md, CID_UCL_GROUP_A, sm->round,
+                                               g_state.teams[sm->home_slot].packed_id,
+                                               g_state.teams[sm->away_slot].packed_id);
+            if (found != 0xffffu) {
+                sm->match_slot = found;
+                changed = 1;
+            } else {
+                continue;
+            }
+        }
         const uint8_t *m = match_rec(md, sm->match_slot);
+        if (!m || IsBadReadPtr(m, 0x20)) continue;
         uint16_t flags = *(const uint16_t *)(m + 0x06);
         if ((flags >> 14) & 1u) {
             sm->home_goals = *(const uint8_t *)(m + 0x14);
@@ -434,10 +626,11 @@ static void sync_results_and_advance(uintptr_t md) {
         }
     }
 
-    /* When LP completes, generate & write Knockout Phase Play-offs (9th-24th) */
+    /* When LP completes, generate & write Knockout Phase Play-offs (9th-24th) AND insert into calendar */
     if (g_state.phase == SWISS_PHASE_LEAGUE_ACTIVE && swiss_lp_complete(&g_state)) {
         if (swiss_generate_playoffs(&g_state, g_state.seed ^ 0x4b4f504fu)) {
             uint16_t yr = (uint16_t)(g_state.season_year + 1);
+            int po_cal = 0;
             for (int i = 0; i < SWISS_PO_MATCHES; ++i) {
                 SwissMatch *sm = &g_state.po_matches[i];
                 uint16_t slot = alloc_free_match(md);
@@ -451,8 +644,9 @@ static void sync_results_and_advance(uintptr_t md) {
                                    sm->year, sm->month, sm->day,
                                    g_state.teams[sm->home_slot].packed_id,
                                    g_state.teams[sm->away_slot].packed_id);
+                if (cal_add_slot(md, date_to_day(sm->month, sm->day), slot)) po_cal++;
             }
-            swiss_log("Generated 8 UCL Swiss Knockout Phase Play-off ties (16 matches)");
+            swiss_log("Generated 8 UCL Swiss Knockout Phase Play-off ties (16 matches, cal_add=%d/16)", po_cal);
             changed = 1;
         }
     }
@@ -463,6 +657,7 @@ static void sync_results_and_advance(uintptr_t md) {
             SwissMatch *sm = &g_state.po_matches[i];
             if (sm->played || sm->match_slot >= MAX_MATCHES) continue;
             const uint8_t *m = match_rec(md, sm->match_slot);
+            if (!m || IsBadReadPtr(m, 0x20)) continue;
             uint16_t flags = *(const uint16_t *)(m + 0x06);
             if ((flags >> 14) & 1u) {
                 sm->home_goals = *(const uint8_t *)(m + 0x14);
@@ -738,39 +933,100 @@ static DWORD WINAPI worker_thread(LPVOID unused) {
     }
 
     int tick = 0;
+    int last_state_check_yr = -1;
     while (InterlockedCompareExchange(&g_running, 1, 1) == 1) {
-        Sleep(150); /* Light menu hotkey poll — zero impact on gameplay FPS */
+        Sleep(120); /* Light menu hotkey poll — zero impact on gameplay FPS */
         tick++;
 
-        if (g_cfg.overlay_enabled && g_cfg.overlay_toggle_vk &&
-            (GetAsyncKeyState(g_cfg.overlay_toggle_vk) & 1)) {
-            swiss_overlay_cycle_mode();
+        if (g_cfg.overlay_enabled) {
+            if (g_cfg.overlay_toggle_vk && (GetAsyncKeyState(g_cfg.overlay_toggle_vk) & 1)) {
+                swiss_overlay_cycle_mode();
+            }
+            int ov_mode = swiss_overlay_get_mode();
+            if (ov_mode != SWISS_OVERLAY_HIDDEN && (GetAsyncKeyState(VK_ESCAPE) & 1)) {
+                swiss_overlay_set_mode(SWISS_OVERLAY_HIDDEN);
+            }
+            if (ov_mode == SWISS_OVERLAY_SCHEDULE) {
+                if (GetAsyncKeyState(VK_LEFT) & 1)  swiss_overlay_step_md(-1);
+                if (GetAsyncKeyState(VK_RIGHT) & 1) swiss_overlay_step_md(+1);
+            }
         }
 
         int force = (g_cfg.hotkey_export_vk && (GetAsyncKeyState(g_cfg.hotkey_export_vk) & 1));
-        if (force || (tick % 20 == 0)) {
+        if (force || (tick % 12 == 0)) {
             EnterCriticalSection(&g_lock);
             uintptr_t md = get_ml_mode_data();
             if (md) {
+                uint16_t cur_year = *(const uint16_t *)(md + MD_OFF_TODAY_YEAR);
+
+                /* 1. Try restoring saved Swiss state if we haven't checked this season yet */
+                if (g_cfg.enabled && g_state.phase == SWISS_PHASE_IDLE && last_state_check_yr != (int)cur_year) {
+                    last_state_check_yr = (int)cur_year;
+                    SwissState tmp;
+                    if (swiss_state_load(&tmp, g_cfg.state_path) &&
+                        tmp.season_year == cur_year &&
+                        tmp.phase != SWISS_PHASE_IDLE) {
+                        g_state = tmp;
+                        if (verify_state_matches_in_md(md)) {
+                            int fixed = ensure_swiss_calendar_linked(md);
+                            swiss_overlay_update_state(&g_state);
+                            swiss_log("Restored Swiss state %u/%u (phase=%u, cal_repaired=%d)",
+                                      cur_year, cur_year + 1, g_state.phase, fixed);
+                        } else {
+                            /* Save belongs to a different career — clear it cleanly */
+                            memset(&g_state, 0, sizeof(g_state));
+                        }
+                    }
+                }
+
+                /* 2. Auto-convert unplayed stock UCL (600..607) into 36-team Swiss + calendar links!
+                 *    Runs both for a fresh New ML AND for an existing save loaded before MD1,
+                 *    and handles season rollover automatically. */
+                if (g_cfg.enabled && (g_state.phase == SWISS_PHASE_IDLE || g_state.season_year != cur_year)) {
+                    int stock_played = 0;
+                    int stock_total = count_stock_ucl_gs(md, &stock_played);
+                    if (stock_total >= 48 && stock_played == 0) {
+                        swiss_log("Auto-detected unplayed stock UCL (%d matches, year=%u) — converting to 36-team Swiss!",
+                                  stock_total, cur_year);
+                        apply_swiss_season(md);
+                    }
+                }
+
+                /* 3. Ensure active Swiss matches are always linked in PES 2017's live calendar */
+                if (g_state.phase != SWISS_PHASE_IDLE && (tick % 120 == 0)) {
+                    int fixed = ensure_swiss_calendar_linked(md);
+                    if (fixed > 0) {
+                        swiss_log("Calendar repair: re-linked %d Swiss matches into calendar", fixed);
+                    }
+                }
+
+                /* 4. Live score & standings sync + automatic Play-offs / R16 seeding */
                 sync_results_and_advance(md);
+
                 if (force) {
                     if (g_state.phase != SWISS_PHASE_IDLE) {
                         swiss_export_txt(&g_state, g_cfg.export_txt);
                         swiss_export_csv(&g_state, g_cfg.export_csv);
-                        swiss_log("Hotkey export completed (phase=%u) -> %s",
-                                  g_state.phase, g_cfg.export_txt);
+                        int played = 0;
+                        for (int i = 0; i < SWISS_LP_MATCHES; ++i) played += g_state.lp_matches[i].played ? 1 : 0;
+                        swiss_log("F9 status: Swiss %u/%u active (phase=%u, played=%d/144, hook_calls=%ld) -> %s",
+                                  g_state.season_year, g_state.season_year + 1, g_state.phase,
+                                  played, (long)InterlockedCompareExchange(&g_hook_calls, 0, 0),
+                                  g_cfg.export_txt);
                     } else {
                         uint16_t day = *(const uint16_t *)(md + MD_OFF_TODAY_DAY);
-                        uint16_t yr  = *(const uint16_t *)(md + MD_OFF_TODAY_YEAR);
                         uint8_t *c3  = find_comp(md, CID_UCL_GS);
                         uint32_t nt  = c3 ? ((*(const uint32_t *)(c3 + 0x21c) >> 16) & 0x7fu) : 0u;
-                        swiss_log("F9 status: ML active, year=%u day=%u, free_matches=%d, UCL_comp3_teams=%u, phase=IDLE (waiting for UCL draw/advance hook)",
-                                  yr, day, count_free_matches(md), nt);
+                        int sp = 0, st = count_stock_ucl_gs(md, &sp);
+                        swiss_log("F9 status: ML active, year=%u day=%u, free=%d, stock_ucl=%d (played=%d), comp3_teams=%u, hook_calls=%ld",
+                                  cur_year, day, count_free_matches(md), st, sp, nt,
+                                  (long)InterlockedCompareExchange(&g_hook_calls, 0, 0));
                     }
                 }
             } else if (force) {
-                swiss_log("F9 status: not inside Master League (hook=%d, phase=%u)",
-                          g_hook_installed, g_state.phase);
+                swiss_log("F9 status: not inside Master League (hook=%d, hook_calls=%ld, phase=%u)",
+                          g_hook_installed, (long)InterlockedCompareExchange(&g_hook_calls, 0, 0),
+                          g_state.phase);
             }
             LeaveCriticalSection(&g_lock);
         }

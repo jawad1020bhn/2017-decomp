@@ -47,6 +47,7 @@ static CRITICAL_SECTION  g_ov_lock;
 static int               g_ov_cs_init = 0;
 
 static volatile LONG     g_ov_mode = SWISS_OVERLAY_HIDDEN;
+static volatile LONG     g_ov_md   = 0; /* 0..7 for schedule view */
 static volatile LONG     g_ov_dirty = 1;
 static SwissState        g_ov_state;
 static int               g_ov_have_state = 0;
@@ -238,7 +239,7 @@ static void render_table_view(TextCtx *tc, const SwissState *st) {
              "UEFA CHAMPIONS LEAGUE  —  LEAGUE PHASE %u/%u",
              st->season_year, st->season_year + 1);
     snprintf(sub, sizeof(sub),
-             "36 Clubs  |  %d / 144 Matches Played  |  * = Top-ranked expansion club  |  TAB: Play-offs / Close",
+             "36 Clubs  |  %d / 144 Played  |  * = Expansion  |  [TAB] Schedule / Play-offs / Hide  |  [ESC] Hide",
              played_total);
     draw_text(tc, tc->font_title, 20, 8, 920, 30, DT_LEFT, 0xffffffu, title);
     draw_text(tc, tc->font_sub,   20, 36, 920, 22, DT_LEFT, 0x93c5fdu, sub);
@@ -367,6 +368,97 @@ static void render_playoffs_view(TextCtx *tc, const SwissState *st) {
     }
 }
 
+static void render_schedule_view(TextCtx *tc, const SwissState *st) {
+    fill_rect(0, 0, TEX_W, TEX_H, 0xf2070e24u);
+    fill_rect(0, 0, TEX_W, 64, 0xff0e1b44u);
+    fill_rect(0, 62, TEX_W, 2, 0xff22c55eu);
+    draw_border(0, 0, TEX_W, TEX_H, 2, 0xff2563ebu);
+
+    if (!g_ov_have_state || st->phase == SWISS_PHASE_IDLE) {
+        draw_text(tc, tc->font_title, 20, 8, 920, 30, DT_LEFT, 0xffffffu,
+                  "UEFA CHAMPIONS LEAGUE  —  SWISS SCHEDULE (MD1 - MD8)");
+        draw_text(tc, tc->font_sub, 20, 36, 920, 22, DT_LEFT, 0x93c5fdu,
+                  "Waiting for Master League UCL data  |  TAB: Next / Close  |  ESC: Hide");
+        draw_text(tc, tc->font_title, 40, 250, 880, 40, DT_CENTER, 0x93c5fdu,
+                  "No Swiss fixtures generated yet.");
+        return;
+    }
+
+    int md = (int)InterlockedCompareExchange(&g_ov_md, 0, 0);
+    if (md < 0) md = 0;
+    if (md >= SWISS_MATCHDAYS) md = SWISS_MATCHDAYS - 1;
+
+    int played_md = 0, played_all = 0;
+    uint8_t mo = 0, dy = 0;
+    uint16_t yr = st->season_year;
+    int list[18];
+    int nlist = 0;
+    for (int i = 0; i < SWISS_LP_MATCHES; ++i) {
+        const SwissMatch *m = &st->lp_matches[i];
+        if (m->played) played_all++;
+        if (m->round == md) {
+            if (m->played) played_md++;
+            if (nlist == 0) { yr = m->year; mo = m->month; dy = m->day; }
+            if (nlist < 18) list[nlist++] = i;
+        }
+    }
+
+    char title[128], sub[140];
+    snprintf(title, sizeof(title),
+             "UCL SWISS SCHEDULE  —  MATCHDAY %d OF 8  (%02u/%02u/%u)",
+             md + 1, dy, mo, yr);
+    snprintf(sub, sizeof(sub),
+             "MD%d: %d/%d played  |  Season: %d/144 played  |  [<- / ->] Matchday  |  [TAB] Play-offs  |  [ESC] Hide",
+             md + 1, played_md, nlist, played_all);
+    draw_text(tc, tc->font_title, 20, 8, 920, 30, DT_LEFT, 0xffffffu, title);
+    draw_text(tc, tc->font_sub,   20, 36, 920, 22, DT_LEFT, 0x86efacu, sub);
+
+    /* 2 columns x 9 matches = all 18 matches of the selected matchday */
+    const int col_x[2] = { 16, 488 };
+    const int col_w = 456;
+    const int y0 = 84;
+    const int row_h = 48;
+
+    for (int k = 0; k < nlist; ++k) {
+        int side = k / 9;
+        int row  = k % 9;
+        int bx = col_x[side];
+        int ry = y0 + row * row_h;
+        const SwissMatch *m = &st->lp_matches[list[k]];
+        const char *hn = st->teams[m->home_slot].name;
+        const char *an = st->teams[m->away_slot].name;
+
+        fill_rect(bx, ry, col_w, row_h - 6, (row % 2 == 0) ? 0xeb0d1838u : 0xeb111f48u);
+        fill_rect(bx, ry, 5, row_h - 6, m->played ? 0xff22c55eu : 0xff3b82f6u);
+
+        char score[16];
+        if (m->played) {
+            snprintf(score, sizeof(score), "%u - %u", m->home_goals, m->away_goals);
+        } else {
+            snprintf(score, sizeof(score), "%02u/%02u", m->day, m->month);
+        }
+
+        char line[96];
+        snprintf(line, sizeof(line), "%-14.14s  [%5s]  %14.14s",
+                 hn[0] ? hn : "Home", score, an[0] ? an : "Away");
+        draw_text(tc, tc->font_bold, bx + 14, ry, col_w - 24, row_h - 6, DT_CENTER,
+                  m->played ? 0x86efacu : 0xeef2ffu, line);
+    }
+
+    /* MD selector strip at bottom */
+    fill_rect(0, TEX_H - 42, TEX_W, 42, 0xff0c1636u);
+    fill_rect(0, TEX_H - 42, TEX_W, 1, 0xff1e3a8au);
+    for (int d = 0; d < SWISS_MATCHDAYS; ++d) {
+        int px = 28 + d * 114;
+        int active = (d == md);
+        fill_rect(px, TEX_H - 33, 102, 24, active ? 0xff2563ebu : 0xff16275au);
+        char lbl[16];
+        snprintf(lbl, sizeof(lbl), "MD %d", d + 1);
+        draw_text(tc, tc->font_hdr, px, TEX_H - 33, 102, 24, DT_CENTER,
+                  active ? 0xffffffu : 0x93c5fdu, lbl);
+    }
+}
+
 static void rebuild_canvas(int mode) {
     TextCtx tc;
     if (!textctx_init(&tc)) return;
@@ -377,6 +469,8 @@ static void rebuild_canvas(int mode) {
 
     if (mode == SWISS_OVERLAY_PLAYOFFS) {
         render_playoffs_view(&tc, &snap);
+    } else if (mode == SWISS_OVERLAY_SCHEDULE) {
+        render_schedule_view(&tc, &snap);
     } else {
         render_table_view(&tc, &snap);
     }
@@ -662,8 +756,16 @@ int swiss_overlay_get_mode(void) {
 
 void swiss_overlay_cycle_mode(void) {
     int cur = swiss_overlay_get_mode();
-    int next = (cur + 1) % 3;
+    int next = (cur + 1) % SWISS_OVERLAY_MODES;
     swiss_overlay_set_mode(next);
+}
+
+void swiss_overlay_step_md(int delta) {
+    int cur = (int)InterlockedCompareExchange(&g_ov_md, 0, 0);
+    int next = (cur + delta) % SWISS_MATCHDAYS;
+    if (next < 0) next += SWISS_MATCHDAYS;
+    InterlockedExchange(&g_ov_md, next);
+    InterlockedExchange(&g_ov_dirty, 1);
 }
 
 void swiss_overlay_update_state(const SwissState *st) {
