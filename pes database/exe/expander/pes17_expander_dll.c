@@ -87,14 +87,14 @@
 #define VT_IDX_DRAW_ROW           37
 #define ADDR_FN_SET_LIST_COUNT    0x033be48du /* __thiscall (self, list_idx, count, sel, scroll) */
 #define ADDR_FN_GET_WIDGET        0x033b7cf2u /* __thiscall (self, idx) */
-#define ADDR_FN_BIND_TEAM_VEC     0x033de71fu /* __cdecl    (std_vec_u32*, widget_ctx*, flag) */
+#define ADDR_FN_BIND_TEAM_VEC     0x033de71fu /* __thiscall (ctx=*(self+0x58)+0x348, std_vec_u32*, widget_ctx*, flag) */
 
 typedef void *(__fastcall *StandingsDtorFn)(void *self, void *edx_unused, int flags);
 typedef void  (__fastcall *StandingsOnEnterFn)(void *self, void *edx_unused);
 typedef void  (__fastcall *StandingsDrawRowFn)(void *self, void *edx_unused, void *row_widget, int row_idx);
 typedef void  (__fastcall *SetListCountFn)(void *self, void *edx_unused, int list_idx, int count, int sel, int scroll);
 typedef uintptr_t (__fastcall *GetWidgetFn)(void *self, void *edx_unused, uint32_t idx);
-typedef void  (__cdecl    *BindTeamVecFn)(const void *vec_hdr, void *widget_ctx, int flag);
+typedef void  (__fastcall *BindTeamVecFn)(void *ctx, void *edx_unused, const void *vec_hdr, void *widget_ctx, int flag);
 
 typedef struct {
     void     *menu_self;
@@ -123,6 +123,8 @@ static CRITICAL_SECTION    g_lock;
 static int                 g_lock_ready = 0;
 static volatile LONG       g_running    = 0;
 static volatile LONG       g_synced     = 0;
+static uintptr_t           g_last_md    = 0;
+static char                g_last_wait[160];
 static HANDLE              g_thread     = NULL;
 static FILE               *g_log_fp     = NULL;
 static char                g_base_dir[MAX_PATH];
@@ -131,6 +133,7 @@ static char                g_base_dir[MAX_PATH];
 static uint32_t            g_ucl_vec[EXP_UEFA_TEAMS];
 static SavedVecCtx         g_saved_vec;
 static int                 g_vt_hooked  = 0;
+static int                 g_logged_r32 = 0;
 static StandingsDtorFn     g_orig_dtor     = NULL;
 static StandingsOnEnterFn  g_orig_on_enter = NULL;
 static StandingsDrawRowFn  g_orig_draw_row = NULL;
@@ -146,6 +149,19 @@ static void exp_log(const char *fmt, ...) {
     va_end(ap);
     fputc('\n', g_log_fp);
     fflush(g_log_fp);
+}
+
+static void exp_log_once(const char *fmt, ...) {
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (strcmp(buf, g_last_wait) != 0) {
+        strncpy(g_last_wait, buf, sizeof(g_last_wait) - 1);
+        g_last_wait[sizeof(g_last_wait) - 1] = '\0';
+        exp_log("%s", buf);
+    }
 }
 
 static int eq_ci(const char *a, const char *b) {
@@ -275,14 +291,17 @@ static void read_club_name(uintptr_t md, uint32_t idx, char out[EXP_NAME_LEN]) {
 /* Collect 36 real European clubs: 32 stock UCL clubs (cid=3) + top 4 ranked non-UCL clubs */
 static int collect_uefa_36(uintptr_t md, ExpState *st) {
     uintptr_t cp = find_comp_ptr(md, CID_UCL_GS);
-    if (!cp) return 0;
+    if (!cp) {
+        exp_log_once("waiting: UCL comp #3 not loaded yet");
+        return 0;
+    }
 
     uint32_t f21c = 0;
     safe_read_u32(cp + 0x21Cu, &f21c);
     uint32_t n_real = (f21c >> 16) & 0x7Fu;
     if (n_real > 32u) n_real = 32u;
     if (n_real < 24u) {
-        exp_log("UEFA comp #3 has only %u teams; expected ~32", n_real);
+        exp_log_once("waiting: UCL comp #3 has %u/32 clubs (ML initializing)", n_real);
         return 0;
     }
 
@@ -301,6 +320,7 @@ static int collect_uefa_36(uintptr_t md, ExpState *st) {
         read_club_name(md, idx, st->teams[count].name);
         count++;
     }
+    int from_c3 = count;
 
     uint32_t rcnt = 0;
     safe_read_u32(md + MD_OFF_RANK_COUNT, &rcnt);
@@ -318,7 +338,13 @@ static int collect_uefa_36(uintptr_t md, ExpState *st) {
         count++;
     }
 
-    return (count == EXP_UEFA_TEAMS);
+    if (count != EXP_UEFA_TEAMS) {
+        exp_log_once("waiting: UCL clubs=%d/36 (comp3=%d/%u, rank_cnt=%u)",
+                     count, from_c3, n_real, rcnt);
+        return 0;
+    }
+    g_last_wait[0] = '\0';
+    return 1;
 }
 
 static void load_real_teams_from_ml(uintptr_t md, ExpState *st) {
@@ -370,7 +396,7 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
 
     uintptr_t cp = find_comp_ptr(md, cid);
     if (!cp || !safe_write_ok(cp, MD_COMP_STRIDE)) {
-        exp_log("sync skipped: comp #%u not found or read-only", cid);
+        exp_log_once("waiting: comp #%u not found or read-only", cid);
         return -1;
     }
 
@@ -380,7 +406,6 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
 
     if (is_uefa) {
         if (!collect_uefa_36(md, st)) {
-            exp_log("UEFA 36-club collection failed");
             return -2;
         }
     } else {
@@ -667,8 +692,69 @@ static int sync_uefa_playoffs_native(uintptr_t md, ExpState *st) {
     return 0;
 }
 
+/* Retire stock UCL groups (600..607) if Konami generates them AFTER our initial sync */
+static void retire_late_stock_ucl_groups(uintptr_t md) {
+    uint8_t rm[MD_MATCH_MAX];
+    memset(rm, 0, sizeof(rm));
+    uint32_t retired = 0;
+    for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
+        uintptr_t mp = md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE;
+        uint16_t slot = 0xFFFFu, mcid = 0, flg = 0;
+        if (!safe_read_u16(mp, &slot) || slot == 0xFFFFu) continue;
+        safe_read_u16(mp + 4u, &mcid);
+        safe_read_u16(mp + 6u, &flg);
+        if (mcid >= CID_UCL_GROUP_A && mcid <= CID_UCL_GROUP_H && !(flg & (1u << 14))) {
+            rm[i] = 1;
+            if (safe_write_ok(mp, 0x20u)) {
+                *(uint16_t *)(mp + 0x00u) = 0xFFFFu;
+                *(uint16_t *)(mp + 0x04u) = 0;
+                *(uint16_t *)(mp + 0x06u) = 0;
+                retired++;
+            }
+        }
+    }
+    if (!retired) return;
+    for (uint32_t d = 0; d < MD_CAL_DAYS; ++d) {
+        uintptr_t dp = md + MD_OFF_CALENDAR + d * MD_CAL_STRIDE;
+        uint16_t cnt = 0;
+        if (!safe_read_u16(dp + 0x190u, &cnt) || cnt == 0 || cnt > MD_CAL_MAX_MATCHES) continue;
+        int16_t *slots = (int16_t *)dp;
+        uint16_t keep = 0;
+        for (uint16_t k = 0; k < cnt; ++k) {
+            int16_t s = slots[k];
+            if (s >= 0 && s < (int16_t)MD_MATCH_MAX && rm[s]) continue;
+            slots[keep++] = s;
+        }
+        if (keep != cnt && safe_write_ok(dp, MD_CAL_STRIDE)) {
+            for (uint16_t k = keep; k < cnt; ++k) slots[k] = -1;
+            *(uint16_t *)(dp + 0x190u) = keep;
+        }
+    }
+    for (uint32_t m = 0; m < MD_MATCH_DAY_MAX; ++m) {
+        uintptr_t mdp = md + MD_OFF_MATCH_DAYS + m * MD_MATCH_DAY_STRIDE;
+        uint16_t mcid = 0;
+        if (safe_read_u16(mdp, &mcid) && mcid >= CID_UCL_GROUP_A && mcid <= CID_UCL_GROUP_H &&
+            safe_write_ok(mdp, MD_MATCH_DAY_STRIDE)) {
+            clear_md_slot(mdp);
+        }
+    }
+    for (uint32_t i = 0; i < MD_COMP_MAX; ++i) {
+        uintptr_t gcp = md + MD_OFF_COMPS + i * MD_COMP_STRIDE;
+        uint16_t gcid = 0;
+        if (safe_read_u16(gcp, &gcid) && gcid >= CID_UCL_GROUP_A && gcid <= CID_UCL_GROUP_H &&
+            safe_write_ok(gcp, MD_COMP_STRIDE)) {
+            for (uint32_t k = 0; k < 58u; ++k) *(uint32_t *)(gcp + 0x60u + k * 4u) = 0xFFFFFFFFu;
+            *(uint32_t *)(gcp + 0x214u) &= ~(0x3Fu << 19);
+        }
+    }
+    exp_log("retired %u late-spawned stock UCL group (600..607) fixtures", retired);
+}
+
 /* Pull played scores from PES 2017's live MATCHES table into ExpState & refresh STANDINGS */
 static void poll_live_results(uintptr_t md, ExpState *st) {
+    if (st->cfg.format == EXP_FMT_UEFA_SWISS) {
+        retire_late_stock_ucl_groups(md);
+    }
     int changed = 0;
     uint32_t played_cnt = 0;
     for (uint32_t i = 0; i < st->num_fixtures; ++i) {
@@ -763,8 +849,13 @@ static void __fastcall hook_standings_on_enter(void *self, void *edx_unused) {
             GetWidgetFn    fn_getw  = (GetWidgetFn)(uintptr_t)ADDR_FN_GET_WIDGET;
             BindTeamVecFn  fn_bind  = (BindTeamVecFn)(uintptr_t)ADDR_FN_BIND_TEAM_VEC;
             fn_count(self, NULL, 0, EXP_UEFA_TEAMS, 0, 0);
+            uint32_t obj58 = 0;
             uintptr_t w0 = fn_getw(self, NULL, 0);
-            if (w0) fn_bind(v, (void *)(w0 + 100u), 0);
+            if (w0 && safe_read_u32((uintptr_t)self + 0x58u, &obj58) && obj58 != 0) {
+                void *ctx = (void *)((uintptr_t)obj58 + 0x348u);
+                fn_bind(ctx, NULL, v, (void *)(w0 + 100u), 0);
+            }
+            exp_log("native Standings UI opened: comp=#3 bound 36 clubs (1-8 R16, 9-24 PO, 25-36 Out)");
         }
         LeaveCriticalSection(&g_lock);
     }
@@ -780,6 +871,10 @@ static void __fastcall hook_standings_draw_row(void *self, void *edx_unused, voi
         uintptr_t md = get_ml_mode_data();
         uintptr_t sp = md ? find_standings_ptr(md, CID_UCL_GS) : 0;
         if (sp && safe_write_ok(sp + MD_STANDINGS_ENTRIES_OFF + 31u * 12u, 12u)) {
+            if (!g_logged_r32) {
+                g_logged_r32 = 1;
+                exp_log("native DrawRow rendering ranks 33..36 (first row=%d)", row_idx);
+            }
             EnterCriticalSection(&g_lock);
             /* Temporarily map slot [31] -> row_idx (32..35) so Konami draws exact font/stats/highlight */
             uint32_t *ep = (uint32_t *)(sp + MD_STANDINGS_ENTRIES_OFF + 31u * 12u);
@@ -872,6 +967,13 @@ static DWORD WINAPI worker_thread(LPVOID param) {
 
     while (g_running) {
         uintptr_t md = get_ml_mode_data();
+        if (md && md != g_last_md) {
+            g_last_md = md;
+            g_synced = 0;
+            g_last_wait[0] = '\0';
+            g_logged_r32 = 0;
+            exp_log("ML mode_data detected at 0x%08lx — waiting for comp ready", (unsigned long)md);
+        }
         if (md && g_ini.auto_sync && !g_synced) {
             EnterCriticalSection(&g_lock);
             int rc = sync_native_5_tables(md, &g_state);
