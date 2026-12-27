@@ -494,14 +494,16 @@ static void sync_results_and_advance(uintptr_t md) {
 
 /* ---------------- Hook on fcn_036f928d ---------------- */
 
-static void __cdecl hook_advance_comp(int32_t comp_id) {
+/*
+ * Post-hook invoked safely after original fcn_036f928d finishes.
+ */
+static volatile LONG g_hook_calls = 0;
+
+void __cdecl on_advance_comp_post(int32_t comp_id, uint32_t esp_delta) {
+    LONG n = InterlockedIncrement(&g_hook_calls);
     uint16_t cid = (uint16_t)(comp_id & 0xffff);
-    if (cid == CID_UCL_PLAYOFF || cid == CID_UCL_GS || cid == CID_UCL_KO) {
-        swiss_log("hook_advance_comp ENTER cid=%u", cid);
-    }
-    /* Let stock PES 2017 create/advance the competition normally first */
-    if (g_orig_advance) {
-        g_orig_advance(comp_id);
+    if (n <= 8 || cid == CID_UCL_PLAYOFF || cid == CID_UCL_GS || cid == CID_UCL_KO) {
+        swiss_log("fcn_036f928d #%ld cid=%u (0x%x) esp_delta=%u", (long)n, cid, cid, esp_delta);
     }
     if (!g_cfg.enabled) return;
 
@@ -518,6 +520,70 @@ static void __cdecl hook_advance_comp(int32_t comp_id) {
         LeaveCriticalSection(&g_lock);
     }
 }
+
+/*
+ * Calling-convention-agnostic trampoline wrapper for fcn_036f928d.
+ *
+ * Real crash telemetry on PES2017.exe showed eip=0x00000043 (comp_id=67!)
+ * right after returning from hook_advance_comp with -O2/-fomit-frame-pointer:
+ * if fcn_036f928d cleans its stack argument (__stdcall, ret 4) while the hook
+ * assumed __cdecl (ret), ESP shifts by +4 and `ret` pops comp_id into EIP!
+ *
+ * This file-scope x86 stub preserves ALL registers/flags (including incoming
+ * ECX/EAX and outgoing EAX), measures the exact ESP delta across g_orig_advance
+ * (0=cdecl, 4=stdcall), calls on_advance_comp_post safely in C, and returns
+ * with `ret` or `ret $4` to match the real function 100% either way.
+ */
+extern void hook_advance_comp(void);
+void __cdecl on_advance_comp_post(int32_t comp_id, uint32_t esp_delta);
+FnAdvanceComp g_orig_advance_sym = NULL; /* mirrored from g_orig_advance */
+
+__asm__(
+    ".text\n\t"
+    ".globl _hook_advance_comp\n\t"
+    "_hook_advance_comp:\n\t"
+    "  pushl %ebp\n\t"
+    "  movl %esp, %ebp\n\t"
+    "  subl $16, %esp\n\t"          /* [ebp-4]=comp_id, [ebp-8]=delta, [ebp-12]=orig_esp */
+    "  pushfl\n\t"
+    "  pushal\n\t"                  /* saves EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI; EAX at [esp+28] */
+    "  movl 8(%ebp), %eax\n\t"
+    "  movl %eax, -4(%ebp)\n\t"     /* comp_id */
+    "  movl %esp, -12(%ebp)\n\t"    /* orig_esp */
+    "  movl 28(%esp), %eax\n\t"     /* restore incoming EAX before calling original */
+    "  pushl -4(%ebp)\n\t"          /* push comp_id */
+    "  cmpl $0, _g_orig_advance_sym\n\t"
+    "  je 2f\n\t"
+    "  call *_g_orig_advance_sym\n\t"
+    "  movl %esp, %edx\n\t"
+    "  subl -12(%ebp), %edx\n\t"
+    "  addl $4, %edx\n\t"           /* edx = 0 (cdecl) or 4 (stdcall) */
+    "  movl %edx, -8(%ebp)\n\t"
+    "  movl -12(%ebp), %esp\n\t"    /* restore exact ESP */
+    "  movl %eax, 28(%esp)\n\t"     /* preserve original return EAX */
+    "  jmp 3f\n\t"
+    "2:\n\t"
+    "  movl -12(%ebp), %esp\n\t"
+    "  movl $0, -8(%ebp)\n\t"
+    "3:\n\t"
+    "  pushl -8(%ebp)\n\t"          /* arg2: esp_delta */
+    "  pushl -4(%ebp)\n\t"          /* arg1: comp_id */
+    "  call _on_advance_comp_post\n\t"
+    "  addl $8, %esp\n\t"
+    "  cmpl $4, -8(%ebp)\n\t"
+    "  je 1f\n\t"
+    "  popal\n\t"
+    "  popfl\n\t"
+    "  movl %ebp, %esp\n\t"
+    "  popl %ebp\n\t"
+    "  ret\n\t"
+    "1:\n\t"
+    "  popal\n\t"
+    "  popfl\n\t"
+    "  movl %ebp, %esp\n\t"
+    "  popl %ebp\n\t"
+    "  ret $4\n\t"
+);
 
 /* Forensic crash logger: writes exact faulting EIP, module+offset, and addr to pes17_swiss.log */
 static PVOID g_veh = NULL;
@@ -547,10 +613,20 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
         if (sl) memmove(modname, sl + 1, strlen(sl));
         off = eip - (uintptr_t)mod;
     }
-    swiss_log("CRASH code=0x%08lx eip=0x%08x (%s+0x%x) access=0x%08x eax=0x%08x ecx=0x%08x esp=0x%08x",
+    swiss_log("CRASH code=0x%08lx eip=0x%08x (%s+0x%x) access=0x%08x hook_calls=%ld",
               (unsigned long)code, (unsigned)eip, modname, (unsigned)off, (unsigned)addr,
-              (unsigned)ep->ContextRecord->Eax, (unsigned)ep->ContextRecord->Ecx,
-              (unsigned)ep->ContextRecord->Esp);
+              (long)InterlockedCompareExchange(&g_hook_calls, 0, 0));
+    swiss_log("REGS eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x",
+              (unsigned)ep->ContextRecord->Eax, (unsigned)ep->ContextRecord->Ebx,
+              (unsigned)ep->ContextRecord->Ecx, (unsigned)ep->ContextRecord->Edx,
+              (unsigned)ep->ContextRecord->Esi, (unsigned)ep->ContextRecord->Edi,
+              (unsigned)ep->ContextRecord->Ebp, (unsigned)ep->ContextRecord->Esp);
+    uintptr_t sp = (uintptr_t)ep->ContextRecord->Esp;
+    if (!IsBadReadPtr((const void *)sp, 24)) {
+        const uint32_t *s = (const uint32_t *)sp;
+        swiss_log("STACK [esp+0..20]: %08x %08x %08x %08x %08x %08x",
+                  s[0], s[1], s[2], s[3], s[4], s[5]);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -599,10 +675,14 @@ static int install_hook(void) {
     int32_t rel_back = (int32_t)((uintptr_t)(target + len) - (uintptr_t)(g_trampoline + len + 5));
     memcpy(g_trampoline + len + 1, &rel_back, 4);
     g_orig_advance = (FnAdvanceComp)(void *)g_trampoline;
+    g_orig_advance_sym = g_orig_advance;
+    MemoryBarrier();
     g_hook_len = len;
 
     DWORD old_prot = 0;
     if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        g_orig_advance_sym = NULL;
+        g_orig_advance = NULL;
         VirtualFree(g_trampoline, 0, MEM_RELEASE);
         g_trampoline = NULL;
         return 0;
@@ -616,7 +696,8 @@ static int install_hook(void) {
     VirtualProtect(target, len, old_prot, &old_prot);
     FlushInstructionCache(GetCurrentProcess(), target, len);
     g_hook_installed = 1;
-    swiss_log("Installed inline hook at 0x%08x (len=%u)", ADDR_ADVANCE_COMP, (unsigned)len);
+    swiss_log("Installed inline hook at 0x%08x (len=%u, tramp=%p)",
+              ADDR_ADVANCE_COMP, (unsigned)len, (void *)g_trampoline);
     return 1;
 }
 
@@ -629,6 +710,9 @@ static void remove_hook(void) {
         VirtualProtect(target, g_hook_len, old_prot, &old_prot);
         FlushInstructionCache(GetCurrentProcess(), target, g_hook_len);
     }
+    g_orig_advance_sym = NULL;
+    g_orig_advance = NULL;
+    MemoryBarrier();
     if (g_trampoline) {
         VirtualFree(g_trampoline, 0, MEM_RELEASE);
         g_trampoline = NULL;
