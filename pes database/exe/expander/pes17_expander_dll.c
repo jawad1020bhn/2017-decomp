@@ -299,15 +299,22 @@ static void clear_md_slot(uintptr_t mdp) {
     }
 }
 
-/* Strip duplicate CALENDAR slots, dangling slots, and duplicate (cid=3, home, away) fixtures! */
+/* Strip duplicate CALENDAR slots (BOTH same-day AND cross-day for cid=3!),
+ * dangling slots, and duplicate (cid=3, home, away) fixtures! */
 static void deduplicate_ucl_and_calendar(uintptr_t md) {
-    uint32_t seen_pairs = 0, rm_pair_slots = 0, rm_cal_dups = 0, rm_dangling = 0;
+    static const int mstart[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    uint32_t seen_pairs = 0, rm_pair_slots = 0, rm_cal_dups = 0, rm_cross_day = 0, rm_dangling = 0;
     uint32_t pair_h[256], pair_a[256];
     uint16_t pair_slot[256];
     uint8_t  rm_mask[MD_MATCH_MAX];
+    uint8_t  ucl_seen[MD_MATCH_MAX];
+    int16_t  ucl_canon_day[MD_MATCH_MAX];
     memset(rm_mask, 0, sizeof(rm_mask));
+    memset(ucl_seen, 0, sizeof(ucl_seen));
+    for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) ucl_canon_day[i] = -1;
 
-    /* 1) Deduplicate unplayed cid=3 matches sharing the exact same (home_id, away_id) pair */
+    /* 1) Deduplicate unplayed cid=3 matches sharing the exact same (home_id, away_id) pair,
+     *    and record each surviving cid=3 match's authoritative calendar day! */
     for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
         uintptr_t mp = md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE;
         uint16_t slot = 0xFFFFu, mcid = 0, flg = 0;
@@ -319,7 +326,7 @@ static void deduplicate_ucl_and_calendar(uintptr_t md) {
         uint32_t a = *(const uint32_t *)(mp + 0x10u);
         int dup = 0;
         for (uint32_t p = 0; p < seen_pairs; ++p) {
-            if (pair_h[p] == h && pair_a[p] == a) { dup = 1; break; }
+            if ((pair_h[p] == h && pair_a[p] == a) || (pair_h[p] == a && pair_a[p] == h)) { dup = 1; break; }
         }
         if (dup && !(flg & (1u << 14))) {
             rm_mask[i] = 1;
@@ -329,15 +336,23 @@ static void deduplicate_ucl_and_calendar(uintptr_t md) {
                 *(uint16_t *)(mp + 0x06u) = 0;
                 rm_pair_slots++;
             }
-        } else if (!dup && seen_pairs < 256u) {
-            pair_h[seen_pairs] = h;
-            pair_a[seen_pairs] = a;
-            pair_slot[seen_pairs] = slot;
-            seen_pairs++;
+        } else {
+            uint8_t mm = *(const uint8_t *)(mp + 0x0Au);
+            uint8_t dd = *(const uint8_t *)(mp + 0x0Bu);
+            if (mm >= 1u && mm <= 12u && dd >= 1u && dd <= 31u) {
+                int cd = mstart[mm - 1] + (int)(dd - 1);
+                if (cd >= 0 && cd < (int)MD_CAL_DAYS) ucl_canon_day[i] = (int16_t)cd;
+            }
+            if (!dup && seen_pairs < 256u) {
+                pair_h[seen_pairs] = h;
+                pair_a[seen_pairs] = a;
+                pair_slot[seen_pairs] = slot;
+                seen_pairs++;
+            }
         }
     }
 
-    /* 2) Remove duplicate, dangling, or retired slots from every CALENDAR[0..364] array */
+    /* 2) Remove duplicate (same-day AND cross-day for cid=3), dangling, or retired slots */
     for (uint32_t d = 0; d < MD_CAL_DAYS; ++d) {
         uintptr_t dp = md + MD_OFF_CALENDAR + d * MD_CAL_STRIDE;
         uint16_t cnt = 0;
@@ -347,10 +362,24 @@ static void deduplicate_ucl_and_calendar(uintptr_t md) {
         for (uint16_t k = 0; k < cnt; ++k) {
             int16_t s = slots[k];
             if (s < 0 || s >= (int16_t)MD_MATCH_MAX || rm_mask[s]) { rm_dangling++; continue; }
-            uint16_t mslot = 0xFFFFu;
-            if (!safe_read_u16(md + MD_OFF_MATCHES + (uint32_t)s * MD_MATCH_STRIDE, &mslot) || mslot == 0xFFFFu) {
+            uintptr_t mp = md + MD_OFF_MATCHES + (uint32_t)s * MD_MATCH_STRIDE;
+            uint16_t mslot = 0xFFFFu, mcid = 0;
+            if (!safe_read_u16(mp, &mslot) || mslot == 0xFFFFu) {
                 rm_dangling++;
                 continue;
+            }
+            safe_read_u16(mp + 4u, &mcid);
+            /* For cid=3, drop any stray entry on a non-canonical day or second occurrence across days */
+            if (mcid == CID_UCL_GS) {
+                if (ucl_canon_day[s] >= 0 && (int)d != (int)ucl_canon_day[s]) {
+                    rm_cross_day++;
+                    continue;
+                }
+                if (ucl_seen[s]) {
+                    rm_cal_dups++;
+                    continue;
+                }
+                ucl_seen[s] = 1;
             }
             int dup_s = 0;
             for (uint16_t j = 0; j < keep; ++j) {
@@ -365,9 +394,9 @@ static void deduplicate_ucl_and_calendar(uintptr_t md) {
         }
     }
 
-    if (rm_pair_slots || rm_cal_dups || rm_dangling) {
-        exp_log("dedup cleanup: rm_ucl_dup_pairs=%u rm_cal_dup_slots=%u rm_dangling=%u",
-                rm_pair_slots, rm_cal_dups, rm_dangling);
+    if (rm_pair_slots || rm_cal_dups || rm_cross_day || rm_dangling) {
+        exp_log("dedup cleanup: rm_ucl_dup_pairs=%u rm_cal_dup_slots=%u rm_cross_day=%u rm_dangling=%u",
+                rm_pair_slots, rm_cal_dups, rm_cross_day, rm_dangling);
     }
     (void)pair_slot;
 }
@@ -1255,7 +1284,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         g_log_fp = fopen(log_path, "a");
         g_veh_handle = AddVectoredExceptionHandler(1, exp_veh_handler);
         load_ini(ini_path);
-        exp_log("pes17_expander native engine v3.0 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
+        exp_log("pes17_expander native engine v3.1 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
                 g_ini.enabled, g_ini.comp_id, g_ini.format, g_ini.teams);
         if (!g_ini.enabled) return TRUE;
         g_running = 1;
