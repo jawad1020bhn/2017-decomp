@@ -1,6 +1,8 @@
 # Edit-file tools
 
 Scripts used to update `EDIT00000000 (pes 2017 updated)`. They work on the decrypted `data.dat`.
+The next round (tasks 37+, freeze 3 February 2027 recommended) is planned in
+[`../UPDATE_PLAN.md`](../UPDATE_PLAN.md).
 
 Sources expected under `$PES_WORK` (default `/home/user/pes-work/`):
 
@@ -173,3 +175,150 @@ Files:
   is the user's original file (`git show "9968a9c:pes database/EDIT00000000 (pes 2017 updated)"`). Since this task
   the save is unpacked and packed with `../exe/tools/savefile.py` (`unpack`, `pack`), which also writes fresh hashes;
   `pesXdecrypter` is no longer needed.
+- `task37.py` — club managers as of 26 December 2026 (table `NAMED`, the mechanism of task 24 plus the edited
+  flag task 36 had to add afterwards): Manchester United (Pochettino), Crystal Palace (Frank), Rennes
+  (Regragui), Strasbourg (Matos), Le Havre (Ismaël), Elche (Contreras, interim), Málaga (Francis Bravo,
+  interim), Union Berlin (Thorup) and Ipswich (Aluko, interim; no permanent successor announced).
+  `python3 task37.py <in data.dat> <out data.dat>` on the output of `task36.py`; ends with a self-check.
+- `task38.py` — national-team managers as of 26 December 2026 (table `NAMED`): the post-World-Cup appointments
+  of FIFA's review of 24 December 2026 that the file still lacked (Netherlands, Belgium, Scotland, Czechia,
+  Croatia, Türkiye, Algeria, Cabo Verde, Côte d'Ivoire, Senegal, South Africa, Tunisia, Egypt, Ghana, Jordan,
+  Korea Republic, Uruguay, Mexico, Haiti), plus Roberto Martínez for the USA (U.S. Soccer, 21 Dec 2026).
+  Squads are not touched. `python3 task38.py <in data.dat> <out data.dat>`; ends with a self-check.
+- `task39.py` — the confirmed moves known on 26 December 2026, no rating changes: Richarlison from Tottenham
+  to Trabzonspor (announced 24 Dec, joins 1 Jan 2027; the weakest Trabzonspor reserve is released and he gets
+  the lowest free number from 12, no number being announced), and the Vancouver Whitecaps exits of their
+  21 Dec 2026 roster update (Laborda out of contract, Veselinović/Adekugbe/Djordjevic options declined;
+  Bovalina and Pierre were already free agents in the file). N'Guessan to Liverpool on loan at Brest is no
+  change. `python3 task39.py <in data.dat> <out data.dat>`; ends with a self-check. The file was then packed
+  with `../exe/tools/savefile.py pack` (same size, fresh hashes, `check` passes). The January-window round
+  of `../UPDATE_PLAN.md` (freeze 3 February 2027) is still to do.
+- `task40.py` — preset-1 formations of four clubs that changed manager after task37, from their confirmed
+  December 2026 line-ups (task18 style: all three forms of preset 1, presets 2–3, line-ups and settings
+  untouched, a starter raised to A for his new role when needed): Manchester United 4-2-3-1 under Pochettino
+  (Tielemans CMF→DMF), Union Berlin 3-5-2 under Thorup (coordinates of OGC Nice's identical preset in the
+  file; Trimmel CB and Jeong CMF raised), Rennes 4-3-3 under Regragui (Szymański AMF→CMF), Strasbourg 4-2-3-1
+  under Matos (El Mourabet CMF→AMF, raised). Crystal Palace already have Frank's 3-4-2-1; Le Havre already
+  have a back three and the reports conflict; Elche/Málaga/Ipswich are interim or unpublished.
+  `python3 task40.py <in data.dat> <out data.dat>` on the output of `task39.py`; ends with a self-check.
+  Packed afterwards as task39 (sha256 `ca8cec4e…59ebf`, `check` passes, roundtrip identical).
+- `task41.py` — formations and advanced tactics for the 135 clubs whose three presets shared one formation
+  (never set up), from their Wyscout 2026-27 team data (needs `$PES_WORK/src/wyscout` as task32; 12 clubs
+  without an adequate Wyscout team are skipped and listed). Formation (preset 1): minutes-weighted position
+  mix snapped to the nearest formation already in the file, same eleven starters re-slotted by position
+  rating, raised to A where needed (109 clubs changed; the shape is unchanged for 14). Advanced tactics
+  (all presets): the seven instruction flags (attacking style, build-up, attacking zone, positioning,
+  defensive style, containment area, pressure — byte order and meanings as in the4chancup/4ccEditor's
+  `pes17.cpp`/`editor.h`) and the five sliders (`support_range`, `numbers_in_attack`, `defensive_line`,
+  `compactness`, `numbers_in_defense`), each calibrated on the 344 already-set-up clubs: possession ~
+  passes per match, short-pass build-up ~ low long-pass share, all-out defence ~ defensive duels minus box
+  touches, etc., thresholded at the set-up clubs' prevalence; sliders by matching percentile (support has
+  no measurable correlate there, |r| ≤ 0.15, and takes short-pass volume). Presets 2–3 keep their
+  formations; squads, takers, captain and join untouched. `python3 task41.py <in data.dat> <out data.dat>`
+  on the output of `task40.py`; ends with a self-check. Packed afterwards as task39
+  (sha256 `fd6828b8…7339e44`, `check` passes, roundtrip identical).
+- `task43.py` — re-rates every matched player from FC 27 / Football Life 27 (task42 stays reserved for the
+  January window). Needs `$PES_WORK/src/` with `mouhbnms_football-player-scouting` (EA FC 27 ratings),
+  `flko` (choepd's FL27 cpk + name lists; the v1.2 name lists are used over the s26271 cpk, the full
+  s26272 cpk being a release asset) and `pesforge` providing `pesdb` for `fldb.py`. FL-matched players get
+  the FL stat line (`fldb.to17(fixed=True)`) retargeted to the EA overall (SoFIFA's 3 Dec 2026 overall
+  overrides for 45 players); FL-only players take the calibrated estimate, moved at most 5 (task14);
+  EA matches >7 from current are distrusted unless FL or the club corroborates (namesake guard).
+  Potentials: PES 2017 has no potential field, so verified SoFIFA potentials (Dec 2026 tables, ~50
+  players) become a bounded bonus on the target overall (+1 per 3 gap, max +4, age ≤23; 46 players).
+  Position ratings, play styles, skills and everything non-ability are preserved.
+  `PES_WORK=… python3 task43.py <in data.dat> <out data.dat>` on the output of `task41.py`; self-checked.
+  Packed afterwards as task39 (sha256 `dced89fd…bc16`, `check` passes, roundtrip identical).
+- `task44.py` — playing styles for everyone whose style is None or has no effect where he plays
+  (1,755 club/free-agent players; the tasks 23/33 leftovers, regrown by the roster work), using task23's
+  `style()`/`extras()` rules unchanged on December 2026 Wyscout figures (task33's scaling: its printed
+  factors, kp 1.33 / xA 1.30 / xG 1.15 / shots 1.13 / crosses 1.19 / goals 1.07, reused because the
+  Understat source repo is gone, plus the refitted defensive-actions mapping), EA FC 27 cards, and FL27's
+  own uploaded style where it converts to one that switches on (76 players; 410 on match figures, 1 goalkeeper from FL27).
+  487 styles given (182 of them centre-backs to Build Up on passing evidence), 97 skills and 20 COM styles
+  added, nothing removed; 1,181 still carry a dead style (937 centre-backs the rules leave alone — PES
+  2017 has no stopper style at CB) and 87 remain None (25 of them goalkeepers with no FL27 match).
+  Only `play_style`, skill and COM bits change. `PES_WORK=… python3 task44.py <in data.dat> <out data.dat>`
+  on the output of `task43.py`; self-checked. Packed afterwards as task39
+  (sha256 `6aec81aa…86ef`, `check` passes, roundtrip identical).
+- `task45.py` — styles, skills and COM styles for everybody (tasks 23/33/44 only ever touched players
+  with no working style): all 18,330 club/free-agent players are evaluated with task23's rules on
+  December Wyscout figures / EA FC 27 cards, top-5 league clubs (93, by Wyscout competition) first in
+  the report. The evidence style replaces the current one even when it already switches on (4,443 style
+  changes: 3,175 on match figures, 376 on the file's own abilities for players with neither figures nor
+  a card, 867 centre-backs defaulted to Build Up and 25 goalkeepers to Defensive Goalkeeper so that
+  nobody is left with a dead or empty style; Extra Frontman is still given to nobody). Skills and COM
+  styles from `extras()` are added for every player with evidence, never removed, capped at 10/5:
+  545 Pinpoint Crossing, 451 Track Back, 16 Heading, 550 Early Cross (COM); the other skills were
+  already present from task22's FL27 conversion or the rules do not support them. Known quirk: deep
+  creators whose Wyscout shot assists understate their key passes (Modrić, Pedri, Vitinha) fall below
+  the Classic No. 10 threshold and become Box-to-Box. Only `play_style`, skill and COM bits change.
+  `PES_WORK=… python3 task45.py <in data.dat> <out data.dat>` on the output of `task44.py`; self-checked
+  (every evaluated player ends with a style that switches on where he plays). Packed afterwards as
+  task39 (sha256 `b8961920…c086`, `check` passes, roundtrip identical).
+- `task46.py` — skills and COM styles from the real games' databases: FL27 sync of every matched card's
+  skills (718 added), EA FC 27 PlayStyles mapped to PES skills for the 10,255 EA-matched players
+  (7,469 added; the mapping keeps a style only where FL27 gives the skill to its holders at ≥2.5x the
+  base rate on the 9,800 players both games know — Intercept/Slide Tackle/Anticipate/Bruiser/Jockey ->
+  Man Marking 985 in all, Dead Ball -> Knuckle Shot + Pinpoint Crossing, Inventive -> Marseille Turn,
+  Gamechanger -> Super-sub, every goalkeeper PlayStyle -> both goalkeeper skills), EA skill moves
+  (5-star -> Scissors Feint + Cut Behind & Turn; 311) and FotMob 2026-27 dribbles at elite volume/success
+  calibrated on FL27 holders (94). 8,592 skills/COM styles added to 4,265 players, additive only, capped
+  at 10/5; all 35 skill types received additions. The EA matching here is fixed: tasks 44/45 matched no EA
+  card at all (they filtered on gender values the table does not use and read `birth_date` for
+  `birthdate`), so their style decisions used the file's own abilities where an EA card was meant to be
+  read — styles are not revisited here. `PES_WORK=… python3 task46.py <in data.dat> <out data.dat>` on
+  the output of `task45.py`; self-checked. Packed afterwards as task39
+  (sha256 `34fb8112…667de8`, `check` passes, roundtrip identical).
+- `task47.py` — the last deterministic skill leftovers: Captaincy for every gameplan captain who lacks
+  it (429 players changed together with the next rule) and Heading for players with 3+ Wyscout headed
+  goals (78 given, 1 skipped at the cap). Audited and deliberately not done: blanket goalkeeper skills
+  (FL27 gives Low Punt to 33% and GK Long Throw to 25% of its keepers, so there is no convention to
+  copy), and a Wyscout dribble rule (everyone past the thresholds already holds Cut Behind & Turn).
+  The remaining ~4,500 skill-less players are the ones both real games also leave without skills — FL27
+  cards with no skills, no EA PlayStyles, no elite dribble/heading figures — and 106 players are at the
+  10-skill cap. `PES_WORK=… python3 task47.py <in data.dat> <out data.dat>` on the output of
+  `task46.py`; self-checked. Packed afterwards as task39
+  (sha256 `9e3e6ccb…407439b`, `check` passes, roundtrip identical).
+- `task48.py` — styles and skills from real-world open data only (Wyscout 2026-27 aggregates, FBref 2026-27;
+  no EA/FL database is read). Styles: task23's rules with the substats replaced by percentile ranks of the
+  player's real per-90 figures within his position group (accurate short/long passes, interceptions, duels,
+  shot assists + xA, accurate crosses, sliding tackles), so tasks 44/45's file-ability stand-ins are gone;
+  744 styles updated (largest: Creative Playmaker -> Prolific Winger 239 on real interception/crossing
+  figures, Extra Frontman -> Build Up 50). Skills: 4,205 added from real thresholds/off position-group
+  percentiles (successful dribbles -> Cut Behind & Turn/Scissors Feint/Marseille Turn/Scotch Move/Flip Flap,
+  accurate long passes -> Low Lofted Pass 688, accurate through/smart passes -> Weighted Pass, fouls suffered
+  -> Malicia, shots blocked -> Acrobatic Clear, duels -> Fighting Spirit, free kicks/shots -> Long Range
+  Drive, headed/aerial -> Heading, long-pass share -> Low Punt Trajectory for goalkeepers); the FBref
+  Super-sub rule found no new takers. Knuckle Shot, Acrobatic Finishing, First-time Shot, Outside Curler,
+  Rabona, Sombrero, Heel Trick, Long Throw and GK Long Throw have no open-data stat and are not assigned
+  here. Additive only (task46's game-derived additions are not removed). `PES_WORK=… python3 task48.py
+  <in data.dat> <out data.dat>` on the output of `task47.py`; self-checked. Packed afterwards as task39
+  (sha256 `b20e042f…183fc`, `check` passes, roundtrip identical).
+- `task49.py` — potentials from real open data (PES 2017 has no potential/growth field to write, rechecked
+  in lib.py, the exe notes and 4ccEditor, so potential stays a bounded overall bonus via `rate.retarget`,
+  capped at +4 as task43). Task43's SoFIFA bonus is stripped first (recomputed from its POT/POT_ID tables,
+  gated on its matching; 45 players, one net-zero). The real bonus needs 450+ Wyscout minutes in 2026-27 and
+  age at most peak-2 (peak ages by position from the published curves: Macro-Football top-5 GAM - wingers
+  26.1, CBs 27.5, strikers 28.5, overall 27.4; Swedish hierarchical study - forwards 25.1 to GKs 26.6;
+  rounded to GK 28, CB 27, FB 26, DMF/CMF 27, wide/AMF/SS 26, CF 28): trajectory (2026-27 minus 2025-26
+  per-90 output index, ranked in his group: top 5% +2, top 15% +1) and age-peer percentile (97th +2, 90th
+  +1). 623 players bonused (+1 x352, +2 x157, +3 x64, +4 x50; Yamal 91->94, Doué 89->91, Güler, Vandevoordt,
+  Rutter +4). The trade-off is visible: prospects without 450 minutes this season lose their task43 bonus
+  and get nothing (Estêvão 83->80, Camarda 70->66, Endrick, Quenda, Pietuszewski, Jeltsch, Seys) - no
+  minutes, no evidence, no bonus. Only ability fields change. `PES_WORK=… python3 task49.py
+  <in data.dat> <out data.dat>` on the output of `task48.py`; self-checked. Packed afterwards as task39
+  (sha256 `91e323ea…c591`, `check` passes, roundtrip identical).
+- `task50.py` — advanced tactics for every club from Wyscout 2026-27 team data (task41's derivation,
+  extended from its 135 target clubs to all 496): flags thresholded at the prevalence of the same 344
+  calibration clubs task41 used (set-up clubs with 10+ matches; identified again by presets not all
+  identical, which excludes task41's own clubs), sliders percentile-matched into those clubs' own
+  distributions, applied to all three presets. The two weak flags there (positioning ~ progressive runs,
+  pressure ~ interceptions + defensive actions; 55-56% agreement against 65-84% for the other five) are
+  applied only at the trait extremes. Coverage is the club's Wyscout team rows (4+ matches) or its linked
+  players' rows aggregated (2+ matches-equivalent): 491 of 496 clubs; Esteghlal, Atlético Nacional,
+  Junior, Tractor and Nakhon Ratchasima have neither and keep their tactics. Only the flag (7) and slider
+  (5) bytes of each club preset change - formations, line-ups, takers, captain and national teams are
+  byte-identical, verified by the self-check. `PES_WORK=… python3 task50.py <in data.dat> <out data.dat>`
+  on the output of `task49.py`; self-checked. Packed afterwards as task39
+  (sha256 `b3c91ea5…6c52e`, `check` passes, roundtrip identical).
