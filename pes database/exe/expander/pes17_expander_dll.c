@@ -3,30 +3,15 @@
  * (Unified League Expander + Official 36-Team UEFA Champions League New Format)
  *
  * ZERO D3D9 overlay. ZERO GDI32. ZERO hotkeys. ZERO modder UI.
+ * Links ONLY kernel32 + user32!
  *
- * Every Master League screen (Competition Info -> Standings, Fixtures & Results,
- * Monthly Schedule, Next Match, Skip Match, Simulation) renders using PES 2017's
- * OWN 100% ORIGINAL KONAMI UI (real club emblems, fonts, cursor, animations,
- * and sounds) directly from all 5 verified native mode_data tables:
- *
- *   1. COMPS      +0x552e80  (300 x 0x224)  — matchday list, n_teams, n_mds, legs
- *   2. MATCH_DAYS +0x632e6c  (1500 x 0x208) — up to 16 fixtures/round (Tue+Wed 9+9 for UCL!)
- *   3. MATCHES    +0x6f154c  (9000 x 0x24c) — bit 13=0x2000 active, bit 14=played
- *   4. CALENDAR   +0xbfd52c  (365 x 0x214)  — <= 200 matches/day
- *   5. STANDINGS  +0xc2cbb8  (300 x 0x84c)  — up to 32 native slots + +0x844/+0x848 count
- *
- * For 36-team UEFA Champions League (comp_id=3):
- *   - Auto-expands 32 stock UCL clubs -> 36 using top 4 ranked European clubs (+0xcc84cc).
- *   - Retires stock UCL group stage (600..607) and injects ALL 144 League Phase fixtures
- *     into 16 native MATCH_DAY slots (9 Tue + 9 Wed per matchday, <= 16/slot).
- *   - Installs a clean 3-slot vtable hook on menu::MenuModeCmnStandingsMenu (0x01fe62b4)
- *     (dtor[3], OnEnter[27], DrawRow[37]) so Konami's OWN scrollable Standings screen
- *     natively renders ALL 36 rows (1-8 Green R16, 9-24 Blue Play-offs, 25-36 Eliminated)
- *     with real club crests, names, arrows, fonts, and scrolling — ZERO D3D9 overlay!
- *   - Automatically schedules the 8 two-legged February Knockout Play-offs (9v24..16v17)
- *     natively into COMPS/MATCH_DAYS/MATCHES/CALENDAR once MD8 completes.
- *
- * Links ONLY kernel32 + user32 — zero d3d9.dll / gdi32.dll dependency!
+ * Key safety invariants:
+ *   - Verifies exact v1.04 MenuModeCmnStandingsMenu vtable pointers before hooking.
+ *   - Removes duplicate/dangling CALENDAR slots & duplicate (cid=3, home, away) pairs.
+ *   - Adopts existing >=100 cid=3 matches across save/reload instead of re-injecting.
+ *   - Auto-retires stock UCL group stage (600..607) both on sync and if spawned late.
+ *   - Warns if pes17_swiss.asi/.dll is loaded alongside (conflicts on comp #3).
+ *   - Installs a lightweight VEH crash logger (pes17_expander_crash.log) with breadcrumbs.
  */
 
 #ifdef _WIN32
@@ -80,39 +65,28 @@
 #define CID_UCL_GROUP_A           600u
 #define CID_UCL_GROUP_H           607u
 
-/* Native Konami MenuModeCmnStandingsMenu vtable & helpers (verified from classes.tsv + 032/033.c.xz) */
+/* Verified menu::MenuModeCmnStandingsMenu vtable (classes.tsv.xz + 032.c.xz) */
 #define ADDR_VTABLE_STANDINGS     0x01fe62b4u
 #define VT_IDX_DTOR               3
 #define VT_IDX_ON_ENTER           27
 #define VT_IDX_DRAW_ROW           37
-#define ADDR_FN_SET_LIST_COUNT    0x033be48du /* __thiscall (self, list_idx, count, sel, scroll) */
-#define ADDR_FN_GET_WIDGET        0x033b7cf2u /* __thiscall (self, idx) */
-#define ADDR_FN_BIND_TEAM_VEC     0x033de71fu /* __thiscall (ctx=*(self+0x58)+0x348, std_vec_u32*, widget_ctx*, flag) */
+#define EXPECT_DTOR_ADDR          0x0323a7d0u
+#define EXPECT_ON_ENTER_ADDR      0x0323a885u
+#define EXPECT_DRAW_ROW_ADDR      0x0323a5bcu
 
 typedef void *(__fastcall *StandingsDtorFn)(void *self, void *edx_unused, int flags);
 typedef void  (__fastcall *StandingsOnEnterFn)(void *self, void *edx_unused);
 typedef void  (__fastcall *StandingsDrawRowFn)(void *self, void *edx_unused, void *row_widget, int row_idx);
-typedef void  (__fastcall *SetListCountFn)(void *self, void *edx_unused, int list_idx, int count, int sel, int scroll);
-typedef uintptr_t (__fastcall *GetWidgetFn)(void *self, void *edx_unused, uint32_t idx);
-typedef void  (__fastcall *BindTeamVecFn)(void *ctx, void *edx_unused, const void *vec_hdr, void *widget_ctx, int flag);
-
-typedef struct {
-    void     *menu_self;
-    uint32_t  orig_begin;
-    uint32_t  orig_end;
-    uint32_t  orig_cap;
-    int       active;
-} SavedVecCtx;
 
 typedef struct {
     int      enabled;
     int      comp_id;
     int      format;        /* EXP_FMT_ROUND_ROBIN, EXP_FMT_SWISS, EXP_FMT_UEFA_SWISS */
-    int      teams;         /* 2..32 native league; 36 fixed for uefa_new */
-    int      legs;          /* 1..4 for round-robin */
-    int      rounds;        /* for swiss */
+    int      teams;
+    int      legs;
+    int      rounds;
     int      auto_sync;
-    int      uefa_playoffs; /* 1 = auto-schedule Feb 2-leg 9v24..16v17 play-offs */
+    int      uefa_playoffs;
     uint32_t seed;
     char     state_path[MAX_PATH];
 } ExpIni;
@@ -125,15 +99,14 @@ static volatile LONG       g_running    = 0;
 static volatile LONG       g_synced     = 0;
 static uintptr_t           g_last_md    = 0;
 static char                g_last_wait[160];
+static volatile const char *g_last_step = "init";
 static HANDLE              g_thread     = NULL;
 static FILE               *g_log_fp     = NULL;
 static char                g_base_dir[MAX_PATH];
+static PVOID               g_veh_handle = NULL;
+static int                 g_crash_logged = 0;
 
-/* Static 36-club vector buffer for native Standings UI (never freed by msvcp100.dll!) */
-static uint32_t            g_ucl_vec[EXP_UEFA_TEAMS];
-static SavedVecCtx         g_saved_vec;
 static int                 g_vt_hooked  = 0;
-static int                 g_logged_r32 = 0;
 static StandingsDtorFn     g_orig_dtor     = NULL;
 static StandingsOnEnterFn  g_orig_on_enter = NULL;
 static StandingsDrawRowFn  g_orig_draw_row = NULL;
@@ -162,6 +135,33 @@ static void exp_log_once(const char *fmt, ...) {
         g_last_wait[sizeof(g_last_wait) - 1] = '\0';
         exp_log("%s", buf);
     }
+}
+
+static LONG CALLBACK exp_veh_handler(EXCEPTION_POINTERS *ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_INT_DIVIDE_BY_ZERO) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (g_crash_logged) return EXCEPTION_CONTINUE_SEARCH;
+    g_crash_logged = 1;
+
+    char cpath[MAX_PATH];
+    snprintf(cpath, sizeof(cpath), "%s\\pes17_expander_crash.log", g_base_dir);
+    FILE *fp = fopen(cpath, "a");
+    if (fp) {
+        CONTEXT *c = ep->ContextRecord;
+        DWORD fault = (ep->ExceptionRecord->NumberParameters >= 2) ? (DWORD)ep->ExceptionRecord->ExceptionInformation[1] : 0;
+        fprintf(fp, "=== CRASH code=0x%08lx eip=0x%08lx fault=0x%08lx step=%s ===\n",
+                (unsigned long)code, (unsigned long)c->Eip, (unsigned long)fault,
+                g_last_step ? g_last_step : "?");
+        fprintf(fp, "eax=%08lx ebx=%08lx ecx=%08lx edx=%08lx esi=%08lx edi=%08lx esp=%08lx ebp=%08lx\n",
+                (unsigned long)c->Eax, (unsigned long)c->Ebx, (unsigned long)c->Ecx, (unsigned long)c->Edx,
+                (unsigned long)c->Esi, (unsigned long)c->Edi, (unsigned long)c->Esp, (unsigned long)c->Ebp);
+        fclose(fp);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static int eq_ci(const char *a, const char *b) {
@@ -218,57 +218,6 @@ static uintptr_t find_standings_ptr(uintptr_t md, uint16_t comp_id) {
     return 0;
 }
 
-static void pack_standing_entry(const ExpState *st, uint32_t rank_0, uint32_t *out_tid, uint32_t *out_w1, uint32_t *out_w2) {
-    const ExpStanding *s = &st->standings[rank_0];
-    uint32_t tid = (s->team_idx < EXP_MAX_TEAMS) ? st->teams[s->team_idx].team_id : 0u;
-    uint32_t rk  = (rank_0 + 1u) & 0x3Fu;
-    uint32_t pts = ((uint32_t)s->pts)   & 0xFFu;
-    uint32_t w   = ((uint32_t)s->won)   & 0x3Fu;
-    uint32_t l   = ((uint32_t)s->lost)  & 0x3Fu;
-    uint32_t d   = ((uint32_t)s->drawn) & 0x3Fu;
-    uint32_t gf  = ((uint32_t)s->gf)    & 0xFFFu;
-    uint32_t ga  = ((uint32_t)s->ga)    & 0xFFFu;
-    /* Exact bit layout verified from fcn_0323a336 & ML00000013 Comp #17 */
-    *out_tid = tid;
-    *out_w1  = rk | (pts << 6) | (w << 14) | (l << 20) | (d << 26);
-    *out_w2  = gf | (ga << 12);
-}
-
-static void write_native_standings(uintptr_t md, const ExpState *st) {
-    uintptr_t sp = find_standings_ptr(md, st->cfg.comp_id);
-    if (!sp || !safe_write_ok(sp, MD_STANDINGS_STRIDE)) return;
-
-    uint32_t n = st->cfg.num_teams;
-    if (n > MD_STANDINGS_MAX_TEAMS) n = MD_STANDINGS_MAX_TEAMS;
-
-    /* Preserve previous entries for up/down arrow diff before overwriting */
-    memcpy((void *)(sp + MD_STANDINGS_PREV_OFF),
-           (const void *)(sp + MD_STANDINGS_ENTRIES_OFF),
-           MD_STANDINGS_MAX_TEAMS * 12u);
-    memset((void *)(sp + MD_STANDINGS_ENTRIES_OFF), 0, MD_STANDINGS_MAX_TEAMS * 12u);
-
-    for (uint32_t r = 0; r < n; ++r) {
-        uint32_t tid = 0, w1 = 0, w2 = 0;
-        pack_standing_entry(st, r, &tid, &w1, &w2);
-        uintptr_t ep = sp + MD_STANDINGS_ENTRIES_OFF + r * 12u;
-        *(uint32_t *)(ep + 0u) = tid;
-        *(uint32_t *)(ep + 4u) = w1;
-        *(uint32_t *)(ep + 8u) = w2;
-    }
-
-    /* Update exact Konami club counts verified in fcn_0323a885 / ML00000013 */
-    *(uint32_t *)(sp + MD_STANDINGS_COUNT_OFF) = n;
-    *(uint32_t *)(sp + MD_STANDINGS_UNK_OFF)   = n;
-
-    /* Refresh static 36-club vector used by native Standings UI hook */
-    if (st->cfg.format == EXP_FMT_UEFA_SWISS) {
-        for (uint32_t r = 0; r < EXP_UEFA_TEAMS; ++r) {
-            uint8_t tidx = st->standings[r].team_idx;
-            g_ucl_vec[r] = (tidx < EXP_UEFA_TEAMS) ? st->teams[tidx].team_id : 0u;
-        }
-    }
-}
-
 static void read_club_name(uintptr_t md, uint32_t idx, char out[EXP_NAME_LEN]) {
     snprintf(out, EXP_NAME_LEN, "CLB%03u", idx);
     if (idx >= MD_TEAM_MAX) return;
@@ -288,78 +237,44 @@ static void read_club_name(uintptr_t md, uint32_t idx, char out[EXP_NAME_LEN]) {
     }
 }
 
-/* Collect 36 real European clubs: 32 stock UCL clubs (cid=3) + top 4 ranked non-UCL clubs */
-static int collect_uefa_36(uintptr_t md, ExpState *st) {
-    uintptr_t cp = find_comp_ptr(md, CID_UCL_GS);
-    if (!cp) {
-        exp_log_once("waiting: UCL comp #3 not loaded yet");
-        return 0;
-    }
-
-    uint32_t f21c = 0;
-    safe_read_u32(cp + 0x21Cu, &f21c);
-    uint32_t n_real = (f21c >> 16) & 0x7Fu;
-    if (n_real > 32u) n_real = 32u;
-    if (n_real < 24u) {
-        exp_log_once("waiting: UCL comp #3 has %u/32 clubs (ML initializing)", n_real);
-        return 0;
-    }
-
-    uint8_t used[16384];
-    memset(used, 0, sizeof(used));
-    int count = 0;
-
-    for (uint32_t i = 0; i < n_real && count < EXP_UEFA_TEAMS; ++i) {
-        uint32_t pid = 0;
-        if (!safe_read_u32(cp + 0x148u + i * 4u, &pid) || pid == 0 || pid == 0xFFFFFFFFu) continue;
-        uint32_t idx = pid & 0x3FFFu;
-        if (idx >= 16384u || used[idx]) continue;
-        used[idx] = 1;
-        st->teams[count].team_id = pid;
-        st->teams[count].pot = (uint8_t)(count / 9);
-        read_club_name(md, idx, st->teams[count].name);
-        count++;
-    }
-    int from_c3 = count;
-
-    uint32_t rcnt = 0;
-    safe_read_u32(md + MD_OFF_RANK_COUNT, &rcnt);
-    if (rcnt > MD_RANK_MAX) rcnt = MD_RANK_MAX;
-    for (uint32_t i = 0; i < rcnt && count < EXP_UEFA_TEAMS; ++i) {
-        uintptr_t rp = md + MD_OFF_RANKING + i * MD_RANK_STRIDE;
-        uint32_t pid = 0;
-        if (!safe_read_u32(rp, &pid) || pid == 0 || pid == 0xFFFFFFFFu) continue;
-        uint32_t idx = pid & 0x3FFFu;
-        if (idx >= 16384u || used[idx]) continue;
-        used[idx] = 1;
-        st->teams[count].team_id = pid;
-        st->teams[count].pot = 3;
-        read_club_name(md, idx, st->teams[count].name);
-        count++;
-    }
-
-    if (count != EXP_UEFA_TEAMS) {
-        exp_log_once("waiting: UCL clubs=%d/36 (comp3=%d/%u, rank_cnt=%u)",
-                     count, from_c3, n_real, rcnt);
-        return 0;
-    }
-    g_last_wait[0] = '\0';
-    return 1;
+static void pack_standing_entry(const ExpState *st, uint32_t rank_0, uint32_t *out_tid, uint32_t *out_w1, uint32_t *out_w2) {
+    const ExpStanding *s = &st->standings[rank_0];
+    uint32_t tid = (s->team_idx < EXP_MAX_TEAMS) ? st->teams[s->team_idx].team_id : 0u;
+    uint32_t rk  = (rank_0 + 1u) & 0x3Fu;
+    uint32_t pts = ((uint32_t)s->pts)   & 0xFFu;
+    uint32_t w   = ((uint32_t)s->won)   & 0x3Fu;
+    uint32_t l   = ((uint32_t)s->lost)  & 0x3Fu;
+    uint32_t d   = ((uint32_t)s->drawn) & 0x3Fu;
+    uint32_t gf  = ((uint32_t)s->gf)    & 0xFFFu;
+    uint32_t ga  = ((uint32_t)s->ga)    & 0xFFFu;
+    *out_tid = tid;
+    *out_w1  = rk | (pts << 6) | (w << 14) | (l << 20) | (d << 26);
+    *out_w2  = gf | (ga << 12);
 }
 
-static void load_real_teams_from_ml(uintptr_t md, ExpState *st) {
-    uintptr_t cp = find_comp_ptr(md, st->cfg.comp_id);
-    if (!cp) return;
-    uint32_t f21c = 0;
-    safe_read_u32(cp + 0x21Cu, &f21c);
-    int n_real = (int)((f21c >> 16) & 0x7Fu);
-    for (int i = 0; i < st->cfg.num_teams && i < EXP_MAX_TEAMS; ++i) {
-        uint32_t tid = 0;
-        if (i < n_real && safe_read_u32(cp + 0x148u + (uint32_t)i * 4u, &tid) && tid != 0) {
-            st->teams[i].team_id = tid;
-            read_club_name(md, tid & 0x3FFFu, st->teams[i].name);
-        }
+static void write_native_standings(uintptr_t md, const ExpState *st) {
+    uintptr_t sp = find_standings_ptr(md, st->cfg.comp_id);
+    if (!sp || !safe_write_ok(sp, MD_STANDINGS_STRIDE)) return;
+
+    uint32_t n = st->cfg.num_teams;
+    if (n > MD_STANDINGS_MAX_TEAMS) n = MD_STANDINGS_MAX_TEAMS;
+
+    memcpy((void *)(sp + MD_STANDINGS_PREV_OFF),
+           (const void *)(sp + MD_STANDINGS_ENTRIES_OFF),
+           MD_STANDINGS_MAX_TEAMS * 12u);
+    memset((void *)(sp + MD_STANDINGS_ENTRIES_OFF), 0, MD_STANDINGS_MAX_TEAMS * 12u);
+
+    for (uint32_t r = 0; r < n; ++r) {
+        uint32_t tid = 0, w1 = 0, w2 = 0;
+        pack_standing_entry(st, r, &tid, &w1, &w2);
+        uintptr_t ep = sp + MD_STANDINGS_ENTRIES_OFF + r * 12u;
+        *(uint32_t *)(ep + 0u) = tid;
+        *(uint32_t *)(ep + 4u) = w1;
+        *(uint32_t *)(ep + 8u) = w2;
     }
+
+    *(uint32_t *)(sp + MD_STANDINGS_COUNT_OFF) = n;
+    *(uint32_t *)(sp + MD_STANDINGS_UNK_OFF)   = n;
 }
 
 static void clear_md_slot(uintptr_t mdp) {
@@ -372,68 +287,45 @@ static void clear_md_slot(uintptr_t mdp) {
     }
 }
 
-static int is_target_or_stock_ucl(uint16_t mcid, uint16_t cid, int is_uefa) {
-    if (mcid == cid) return 1;
-    if (is_uefa && cid == CID_UCL_GS && mcid >= CID_UCL_GROUP_A && mcid <= CID_UCL_GROUP_H) return 1;
-    return 0;
-}
+/* Strip duplicate CALENDAR slots, dangling slots, and duplicate (cid=3, home, away) fixtures! */
+static void deduplicate_ucl_and_calendar(uintptr_t md) {
+    uint32_t seen_pairs = 0, rm_pair_slots = 0, rm_cal_dups = 0, rm_dangling = 0;
+    uint32_t pair_h[256], pair_a[256];
+    uint16_t pair_slot[256];
+    uint8_t  rm_mask[MD_MATCH_MAX];
+    memset(rm_mask, 0, sizeof(rm_mask));
 
-static void read_calendar_day_load(uintptr_t md, uint16_t out_load[EXP_MAX_DAYS]) {
-    memset(out_load, 0, EXP_MAX_DAYS * sizeof(uint16_t));
-    for (uint32_t d = 0; d < MD_CAL_DAYS; ++d) {
-        uint16_t cnt = 0;
-        if (safe_read_u16(md + MD_OFF_CALENDAR + d * MD_CAL_STRIDE + 0x190u, &cnt) && cnt <= MD_CAL_MAX_MATCHES) {
-            out_load[d] = cnt;
-        }
-    }
-}
-
-/* True 5-table native sync (handles both regular 2..32T leagues & 36T UEFA New Format!) */
-static int sync_native_5_tables(uintptr_t md, ExpState *st) {
-    const int is_uefa = (st->cfg.format == EXP_FMT_UEFA_SWISS);
-    const uint16_t cid = is_uefa ? CID_UCL_GS : st->cfg.comp_id;
-    st->cfg.comp_id = cid;
-
-    uintptr_t cp = find_comp_ptr(md, cid);
-    if (!cp || !safe_write_ok(cp, MD_COMP_STRIDE)) {
-        exp_log_once("waiting: comp #%u not found or read-only", cid);
-        return -1;
-    }
-
-    uint16_t year = 2024;
-    safe_read_u16(md + MD_OFF_TODAY_YEAR, &year);
-    st->cfg.start_year = (year > 2000) ? year : 2024;
-
-    if (is_uefa) {
-        if (!collect_uefa_36(md, st)) {
-            return -2;
-        }
-    } else {
-        load_real_teams_from_ml(md, st);
-    }
-
-    /* 1) Retire old unplayed fixtures belonging to comp_id (or stock UCL groups 600..607) */
-    uint8_t retired_mask[MD_MATCH_MAX];
-    memset(retired_mask, 0, sizeof(retired_mask));
-    uint32_t retired = 0;
+    /* 1) Deduplicate unplayed cid=3 matches sharing the exact same (home_id, away_id) pair */
     for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
         uintptr_t mp = md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE;
         uint16_t slot = 0xFFFFu, mcid = 0, flg = 0;
         if (!safe_read_u16(mp, &slot) || slot == 0xFFFFu) continue;
         safe_read_u16(mp + 4u, &mcid);
         safe_read_u16(mp + 6u, &flg);
-        if (is_target_or_stock_ucl(mcid, cid, is_uefa) && !(flg & (1u << 14))) {
-            retired_mask[i] = 1;
+        if (mcid != CID_UCL_GS) continue;
+        uint32_t h = *(const uint32_t *)(mp + 0x0Cu);
+        uint32_t a = *(const uint32_t *)(mp + 0x10u);
+        int dup = 0;
+        for (uint32_t p = 0; p < seen_pairs; ++p) {
+            if (pair_h[p] == h && pair_a[p] == a) { dup = 1; break; }
+        }
+        if (dup && !(flg & (1u << 14))) {
+            rm_mask[i] = 1;
             if (safe_write_ok(mp, 0x20u)) {
                 *(uint16_t *)(mp + 0x00u) = 0xFFFFu;
                 *(uint16_t *)(mp + 0x04u) = 0;
                 *(uint16_t *)(mp + 0x06u) = 0;
-                retired++;
+                rm_pair_slots++;
             }
+        } else if (!dup && seen_pairs < 256u) {
+            pair_h[seen_pairs] = h;
+            pair_a[seen_pairs] = a;
+            pair_slot[seen_pairs] = slot;
+            seen_pairs++;
         }
     }
 
-    /* 2) Compact CALENDAR arrays */
+    /* 2) Remove duplicate, dangling, or retired slots from every CALENDAR[0..364] array */
     for (uint32_t d = 0; d < MD_CAL_DAYS; ++d) {
         uintptr_t dp = md + MD_OFF_CALENDAR + d * MD_CAL_STRIDE;
         uint16_t cnt = 0;
@@ -442,7 +334,17 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
         uint16_t keep = 0;
         for (uint16_t k = 0; k < cnt; ++k) {
             int16_t s = slots[k];
-            if (s >= 0 && s < (int16_t)MD_MATCH_MAX && retired_mask[s]) continue;
+            if (s < 0 || s >= (int16_t)MD_MATCH_MAX || rm_mask[s]) { rm_dangling++; continue; }
+            uint16_t mslot = 0xFFFFu;
+            if (!safe_read_u16(md + MD_OFF_MATCHES + (uint32_t)s * MD_MATCH_STRIDE, &mslot) || mslot == 0xFFFFu) {
+                rm_dangling++;
+                continue;
+            }
+            int dup_s = 0;
+            for (uint16_t j = 0; j < keep; ++j) {
+                if (slots[j] == s) { dup_s = 1; break; }
+            }
+            if (dup_s) { rm_cal_dups++; continue; }
             slots[keep++] = s;
         }
         if (keep != cnt && safe_write_ok(dp, MD_CAL_STRIDE)) {
@@ -451,248 +353,25 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
         }
     }
 
-    /* Generate schedule against post-retirement native day load */
-    uint16_t day_load[EXP_MAX_DAYS];
-    read_calendar_day_load(md, day_load);
-    if (is_uefa) {
-        if (exp_generate_uefa_new_format(st, day_load) != 0) return -3;
-    } else {
-        if (exp_generate_schedule(st, day_load) != 0) return -3;
+    if (rm_pair_slots || rm_cal_dups || rm_dangling) {
+        exp_log("dedup cleanup: rm_ucl_dup_pairs=%u rm_cal_dup_slots=%u rm_dangling=%u",
+                rm_pair_slots, rm_cal_dups, rm_dangling);
     }
+    (void)pair_slot;
+}
 
-    /* 3) Reclaim MATCH_DAYS for comp_id (and 600..607 for UEFA) + gather free ones */
-    uint16_t md_pool[MD_MATCH_DAY_MAX];
-    uint16_t md_free_n = 0;
-    for (uint32_t m = 0; m < MD_MATCH_DAY_MAX; ++m) {
-        uintptr_t mdp = md + MD_OFF_MATCH_DAYS + m * MD_MATCH_DAY_STRIDE;
-        uint16_t mcid = 0, mcnt = 0;
-        if (!safe_read_u16(mdp, &mcid) || !safe_read_u16(mdp + 0x204u, &mcnt)) continue;
-        if (is_target_or_stock_ucl(mcid, cid, is_uefa)) {
-            if (safe_write_ok(mdp, MD_MATCH_DAY_STRIDE)) {
-                clear_md_slot(mdp);
-                md_pool[md_free_n++] = (uint16_t)m;
-            }
-        } else if (mcnt == 0 && (mcid == 0 || mcid == 0xFFFFu)) {
-            md_pool[md_free_n++] = (uint16_t)m;
-        }
-    }
-
-    /* Clear stock group comp matchday counts for UEFA so PES 2017 doesn't render stale groups */
-    if (is_uefa) {
-        for (uint32_t i = 0; i < MD_COMP_MAX; ++i) {
-            uintptr_t gcp = md + MD_OFF_COMPS + i * MD_COMP_STRIDE;
-            uint16_t gcid = 0;
-            if (safe_read_u16(gcp, &gcid) && gcid >= CID_UCL_GROUP_A && gcid <= CID_UCL_GROUP_H) {
-                if (safe_write_ok(gcp, MD_COMP_STRIDE)) {
-                    for (uint32_t k = 0; k < 58u; ++k) *(uint32_t *)(gcp + 0x60u + k * 4u) = 0xFFFFFFFFu;
-                    uint32_t gf214 = *(uint32_t *)(gcp + 0x214u);
-                    *(uint32_t *)(gcp + 0x214u) = gf214 & ~(0x3Fu << 19);
-                }
-            }
-        }
-    }
-
-    /* 4) Gather free MATCH slots */
-    uint16_t free_slots[MD_MATCH_MAX];
-    uint32_t free_n = 0;
+static uint32_t count_comp_matches(uintptr_t md, uint16_t cid) {
+    uint32_t cnt = 0;
     for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
-        uint16_t slot = 0xFFFFu;
-        if (safe_read_u16(md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE, &slot) && slot == 0xFFFFu)
-            free_slots[free_n++] = (uint16_t)i;
+        uintptr_t mp = md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE;
+        uint16_t slot = 0xFFFFu, mcid = 0;
+        if (!safe_read_u16(mp, &slot) || slot == 0xFFFFu) continue;
+        safe_read_u16(mp + 4u, &mcid);
+        if (mcid == cid) cnt++;
     }
-
-    /* 5) Populate MATCH, MATCH_DAY, CALENDAR, COMP.
-     *    For UEFA 36T, each round has 18 matches split into Tue (9) + Wed (9) = 2 native MATCH_DAYs (<=16)! */
-    uint32_t injected = 0, used_mds = 0;
-    for (uint32_t r = 0; r < st->num_rounds && used_mds < 58u; ++r) {
-        /* Collect distinct days inside this round (1 for <=32T, 2 [Tue+Wed] for UEFA 36T) */
-        int16_t round_days[4] = { -1, -1, -1, -1 };
-        int nd = 0;
-        for (uint32_t i = 0; i < st->num_fixtures; ++i) {
-            if (st->fixtures[i].round_idx != r) continue;
-            int16_t d = st->fixtures[i].day_idx;
-            int seen = 0;
-            for (int k = 0; k < nd; ++k) if (round_days[k] == d) seen = 1;
-            if (!seen && nd < 4) round_days[nd++] = d;
-        }
-
-        for (int dk = 0; dk < nd && used_mds < md_free_n && used_mds < 58u; ++dk) {
-            uint16_t md_idx = md_pool[used_mds];
-            uintptr_t mdp = md + MD_OFF_MATCH_DAYS + (uint32_t)md_idx * MD_MATCH_DAY_STRIDE;
-            if (!safe_write_ok(mdp, MD_MATCH_DAY_STRIDE)) break;
-            clear_md_slot(mdp);
-            *(uint16_t *)(mdp + 0x000u) = cid;
-            *(uint16_t *)(mdp + 0x002u) = 0;
-
-            uint16_t e_cnt = 0;
-            for (uint32_t i = 0; i < st->num_fixtures && e_cnt < MD_MAX_ENTRIES_PER_MD; ++i) {
-                ExpFixture *f = &st->fixtures[i];
-                if (f->round_idx != r || f->day_idx != round_days[dk] || injected >= free_n) continue;
-                int d = f->day_idx;
-                if (d < 0 || d >= (int)MD_CAL_DAYS) continue;
-                uintptr_t dp = md + MD_OFF_CALENDAR + (uint32_t)d * MD_CAL_STRIDE;
-                uint16_t dcnt = 0;
-                if (!safe_read_u16(dp + 0x190u, &dcnt) || dcnt >= MD_CAL_MAX_MATCHES) continue;
-
-                uint16_t slot = free_slots[injected];
-                uintptr_t mp = md + MD_OFF_MATCHES + (uint32_t)slot * MD_MATCH_STRIDE;
-                if (!safe_write_ok(mp, 0x20u) || !safe_write_ok(dp, MD_CAL_STRIDE)) continue;
-
-                uint32_t h_id = st->teams[f->home_idx].team_id;
-                uint32_t a_id = st->teams[f->away_idx].team_id;
-
-                *(uint16_t *)(mp + 0x00u) = slot;
-                *(uint16_t *)(mp + 0x02u) = 0;
-                *(uint16_t *)(mp + 0x04u) = cid;
-                *(uint16_t *)(mp + 0x06u) = (uint16_t)((r & 0x0FFFu) | 0x2000u);
-                *(uint16_t *)(mp + 0x08u) = f->year;
-                *(uint8_t  *)(mp + 0x0Au) = f->month;
-                *(uint8_t  *)(mp + 0x0Bu) = f->day;
-                *(uint32_t *)(mp + 0x0Cu) = h_id;
-                *(uint32_t *)(mp + 0x10u) = a_id;
-                *(uint16_t *)(mp + 0x1Cu) = 0xFFFFu;
-
-                uintptr_t ep = mdp + 4u + (uint32_t)e_cnt * 0x20u;
-                *(uint32_t *)(ep + 0x00u) = h_id;
-                *(uint32_t *)(ep + 0x04u) = a_id;
-                *(uint16_t *)(ep + 0x08u) = slot;
-                *(uint16_t *)(ep + 0x0Au) = 0xFFFFu;
-                *(uint16_t *)(ep + 0x0Cu) = cid;
-                *(uint16_t *)(ep + 0x0Eu) = (uint16_t)((r & 0x3Fu) | ((e_cnt & 0x3Fu) << 6));
-                for (int z = 0; z < 4; ++z) *(uint32_t *)(ep + 0x10u + z * 4u) = 0x07F7FFFFu;
-
-                ((int16_t *)dp)[dcnt] = (int16_t)slot;
-                *(uint16_t *)(dp + 0x190u) = (uint16_t)(dcnt + 1u);
-
-                f->native_slot = slot;
-                f->flags |= EXP_FLAG_SYNCED_ML;
-                e_cnt++;
-                injected++;
-            }
-            *(uint16_t *)(mdp + 0x204u) = e_cnt;
-            *(uint16_t *)(mdp + 0x206u) = (uint16_t)((r & 0x3Fu) << 10);
-            *(uint32_t *)(cp + 0x60u + used_mds * 4u) = (uint32_t)md_idx;
-            used_mds++;
-        }
-    }
-
-    uint32_t f214 = *(uint32_t *)(cp + 0x214u);
-    *(uint32_t *)(cp + 0x214u) = (f214 & ~(0x3Fu << 19)) | ((used_mds & 0x3Fu) << 19);
-    uint32_t f21c = *(uint32_t *)(cp + 0x21Cu);
-    f21c = (f21c & ~(0x7Fu << 16)) | (((uint32_t)st->cfg.num_teams & 0x7Fu) << 16);
-    if (!is_uefa) {
-        f21c = (f21c & ~(0x3u << 30)) | (((uint32_t)st->cfg.legs & 0x3u) << 30);
-    }
-    *(uint32_t *)(cp + 0x21Cu) = f21c;
-
-    /* 6) Write native STANDINGS table (+0xc2cbb8, incl. +0x844/+0x848 count) */
-    exp_compute_standings(st);
-    write_native_standings(md, st);
-
-    exp_log("native 5-table sync OK: mode=%s comp=#%u teams=%u retired=%u injected=%u/%u mds=%u",
-            is_uefa ? "UEFA_36T" : "LEAGUE", cid, st->cfg.num_teams,
-            retired, injected, st->num_fixtures, used_mds);
-    return 0;
+    return cnt;
 }
 
-/* Inject the 8 two-legged February UEFA Knockout Play-offs (9v24..16v17) natively */
-static int sync_uefa_playoffs_native(uintptr_t md, ExpState *st) {
-    if (!st->playoffs_generated || st->playoffs_synced) return 0;
-    uintptr_t cp = find_comp_ptr(md, CID_UCL_GS);
-    if (!cp || !safe_write_ok(cp, MD_COMP_STRIDE)) return -1;
-
-    uint32_t f214 = *(uint32_t *)(cp + 0x214u);
-    uint32_t used_mds = (f214 >> 19) & 0x3Fu;
-    if (used_mds + 2u > 58u) return -2;
-
-    uint16_t md_pool[2];
-    int got_md = 0;
-    for (uint32_t m = 0; m < MD_MATCH_DAY_MAX && got_md < 2; ++m) {
-        uintptr_t mdp = md + MD_OFF_MATCH_DAYS + m * MD_MATCH_DAY_STRIDE;
-        uint16_t mcid = 0, mcnt = 0;
-        if (safe_read_u16(mdp, &mcid) && safe_read_u16(mdp + 0x204u, &mcnt) &&
-            mcnt == 0 && (mcid == 0 || mcid == 0xFFFFu)) {
-            md_pool[got_md++] = (uint16_t)m;
-        }
-    }
-    if (got_md < 2) return -3;
-
-    uint16_t free_slots[16];
-    int got_s = 0;
-    for (uint32_t i = 0; i < MD_MATCH_MAX && got_s < 16; ++i) {
-        uint16_t slot = 0xFFFFu;
-        if (safe_read_u16(md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE, &slot) && slot == 0xFFFFu)
-            free_slots[got_s++] = (uint16_t)i;
-    }
-    if (got_s < 16) return -4;
-
-    uint16_t year = st->cfg.start_year ? (uint16_t)(st->cfg.start_year + 1u) : 2025u;
-    int s_pos = 0;
-    for (int leg = 1; leg <= 2; ++leg) {
-        uint16_t md_idx = md_pool[leg - 1];
-        uintptr_t mdp = md + MD_OFF_MATCH_DAYS + (uint32_t)md_idx * MD_MATCH_DAY_STRIDE;
-        if (!safe_write_ok(mdp, MD_MATCH_DAY_STRIDE)) return -5;
-        clear_md_slot(mdp);
-        *(uint16_t *)(mdp + 0x000u) = CID_UCL_GS;
-        *(uint16_t *)(mdp + 0x002u) = 0;
-        uint8_t day_of_feb = (leg == 1) ? 12u : 19u;
-        uint16_t round_id = (uint16_t)(7u + leg); /* round 8 = PO Leg 1, round 9 = PO Leg 2 */
-        uint16_t e_cnt = 0;
-
-        for (int k = 0; k < EXP_UEFA_PO_TIES; ++k) {
-            ExpPlayoffTie *t = &st->playoffs[k];
-            int d = (leg == 1) ? t->leg1_day : t->leg2_day;
-            if (d < 0 || d >= (int)MD_CAL_DAYS) continue;
-            uintptr_t dp = md + MD_OFF_CALENDAR + (uint32_t)d * MD_CAL_STRIDE;
-            uint16_t dcnt = 0;
-            if (!safe_read_u16(dp + 0x190u, &dcnt) || dcnt >= MD_CAL_MAX_MATCHES) continue;
-
-            uint16_t slot = free_slots[s_pos++];
-            uintptr_t mp = md + MD_OFF_MATCHES + (uint32_t)slot * MD_MATCH_STRIDE;
-            if (!safe_write_ok(mp, 0x20u) || !safe_write_ok(dp, MD_CAL_STRIDE)) continue;
-
-            uint32_t h_id = (leg == 1) ? st->teams[t->team_lo].team_id : st->teams[t->team_hi].team_id;
-            uint32_t a_id = (leg == 1) ? st->teams[t->team_hi].team_id : st->teams[t->team_lo].team_id;
-
-            *(uint16_t *)(mp + 0x00u) = slot;
-            *(uint16_t *)(mp + 0x02u) = 0;
-            *(uint16_t *)(mp + 0x04u) = CID_UCL_GS;
-            *(uint16_t *)(mp + 0x06u) = (uint16_t)((round_id & 0x0FFFu) | 0x2000u);
-            *(uint16_t *)(mp + 0x08u) = year;
-            *(uint8_t  *)(mp + 0x0Au) = 2u;
-            *(uint8_t  *)(mp + 0x0Bu) = day_of_feb;
-            *(uint32_t *)(mp + 0x0Cu) = h_id;
-            *(uint32_t *)(mp + 0x10u) = a_id;
-            *(uint16_t *)(mp + 0x1Cu) = 0xFFFFu;
-
-            uintptr_t ep = mdp + 4u + (uint32_t)e_cnt * 0x20u;
-            *(uint32_t *)(ep + 0x00u) = h_id;
-            *(uint32_t *)(ep + 0x04u) = a_id;
-            *(uint16_t *)(ep + 0x08u) = slot;
-            *(uint16_t *)(ep + 0x0Au) = 0xFFFFu;
-            *(uint16_t *)(ep + 0x0Cu) = CID_UCL_GS;
-            *(uint16_t *)(ep + 0x0Eu) = (uint16_t)((round_id & 0x3Fu) | ((e_cnt & 0x3Fu) << 6));
-            for (int z = 0; z < 4; ++z) *(uint32_t *)(ep + 0x10u + z * 4u) = 0x07F7FFFFu;
-
-            ((int16_t *)dp)[dcnt] = (int16_t)slot;
-            *(uint16_t *)(dp + 0x190u) = (uint16_t)(dcnt + 1u);
-
-            if (leg == 1) t->leg1_slot = slot; else t->leg2_slot = slot;
-            e_cnt++;
-        }
-        *(uint16_t *)(mdp + 0x204u) = e_cnt;
-        *(uint16_t *)(mdp + 0x206u) = (uint16_t)((round_id & 0x3Fu) << 10);
-        *(uint32_t *)(cp + 0x60u + used_mds * 4u) = (uint32_t)md_idx;
-        used_mds++;
-    }
-
-    *(uint32_t *)(cp + 0x214u) = (f214 & ~(0x3Fu << 19)) | ((used_mds & 0x3Fu) << 19);
-    st->playoffs_synced = 1;
-    exp_log("UEFA Knockout Play-offs (9v24..16v17) injected natively (16 fixtures in 2 Feb MDs)");
-    return 0;
-}
-
-/* Retire stock UCL groups (600..607) if Konami generates them AFTER our initial sync */
 static void retire_late_stock_ucl_groups(uintptr_t md) {
     uint8_t rm[MD_MATCH_MAX];
     memset(rm, 0, sizeof(rm));
@@ -750,13 +429,301 @@ static void retire_late_stock_ucl_groups(uintptr_t md) {
     exp_log("retired %u late-spawned stock UCL group (600..607) fixtures", retired);
 }
 
-/* Pull played scores from PES 2017's live MATCHES table into ExpState & refresh STANDINGS */
+static int collect_uefa_36(uintptr_t md, ExpState *st) {
+    uintptr_t cp = find_comp_ptr(md, CID_UCL_GS);
+    if (!cp) {
+        exp_log_once("waiting: UCL comp #3 not loaded yet");
+        return 0;
+    }
+
+    uint32_t f21c = 0;
+    safe_read_u32(cp + 0x21Cu, &f21c);
+    uint32_t n_real = (f21c >> 16) & 0x7Fu;
+    if (n_real > 32u) n_real = 32u;
+    if (n_real < 24u) {
+        exp_log_once("waiting: UCL comp #3 has %u/32 clubs (ML initializing)", n_real);
+        return 0;
+    }
+
+    uint8_t used[16384];
+    memset(used, 0, sizeof(used));
+    int count = 0;
+    for (uint32_t i = 0; i < n_real && count < EXP_UEFA_TEAMS; ++i) {
+        uint32_t pid = 0;
+        if (!safe_read_u32(cp + 0x148u + i * 4u, &pid) || pid == 0 || pid == 0xFFFFFFFFu) continue;
+        uint32_t idx = pid & 0x3FFFu;
+        if (idx >= 16384u || used[idx]) continue;
+        used[idx] = 1;
+        st->teams[count].team_id = pid;
+        st->teams[count].pot = (uint8_t)(count / 9);
+        read_club_name(md, idx, st->teams[count].name);
+        count++;
+    }
+    int from_c3 = count;
+
+    uint32_t rcnt = 0;
+    safe_read_u32(md + MD_OFF_RANK_COUNT, &rcnt);
+    if (rcnt > MD_RANK_MAX) rcnt = MD_RANK_MAX;
+    for (uint32_t i = 0; i < rcnt && count < EXP_UEFA_TEAMS; ++i) {
+        uintptr_t rp = md + MD_OFF_RANKING + i * MD_RANK_STRIDE;
+        uint32_t pid = 0;
+        if (!safe_read_u32(rp, &pid) || pid == 0 || pid == 0xFFFFFFFFu) continue;
+        uint32_t idx = pid & 0x3FFFu;
+        if (idx >= 16384u || used[idx]) continue;
+        used[idx] = 1;
+        st->teams[count].team_id = pid;
+        st->teams[count].pot = 3;
+        read_club_name(md, idx, st->teams[count].name);
+        count++;
+    }
+
+    if (count != EXP_UEFA_TEAMS) {
+        exp_log_once("waiting: UCL clubs=%d/36 (comp3=%d/%u, rank_cnt=%u)", count, from_c3, n_real, rcnt);
+        return 0;
+    }
+    g_last_wait[0] = '\0';
+    return 1;
+}
+
+static void load_real_teams_from_ml(uintptr_t md, ExpState *st) {
+    uintptr_t cp = find_comp_ptr(md, st->cfg.comp_id);
+    if (!cp) return;
+    uint32_t f21c = 0;
+    safe_read_u32(cp + 0x21Cu, &f21c);
+    int n_real = (int)((f21c >> 16) & 0x7Fu);
+    for (int i = 0; i < st->cfg.num_teams && i < EXP_MAX_TEAMS; ++i) {
+        uint32_t tid = 0;
+        if (i < n_real && safe_read_u32(cp + 0x148u + (uint32_t)i * 4u, &tid) && tid != 0) {
+            st->teams[i].team_id = tid;
+            read_club_name(md, tid & 0x3FFFu, st->teams[i].name);
+        }
+    }
+}
+
+static void read_calendar_day_load(uintptr_t md, uint16_t out_load[EXP_MAX_DAYS]) {
+    memset(out_load, 0, EXP_MAX_DAYS * sizeof(uint16_t));
+    for (uint32_t d = 0; d < MD_CAL_DAYS; ++d) {
+        uint16_t cnt = 0;
+        if (safe_read_u16(md + MD_OFF_CALENDAR + d * MD_CAL_STRIDE + 0x190u, &cnt) && cnt <= MD_CAL_MAX_MATCHES) {
+            out_load[d] = cnt;
+        }
+    }
+}
+
+static int sync_native_5_tables(uintptr_t md, ExpState *st) {
+    g_last_step = "sync_native_5_tables";
+    const int is_uefa = (st->cfg.format == EXP_FMT_UEFA_SWISS);
+    const uint16_t cid = is_uefa ? CID_UCL_GS : st->cfg.comp_id;
+    st->cfg.comp_id = cid;
+
+    uintptr_t cp = find_comp_ptr(md, cid);
+    if (!cp || !safe_write_ok(cp, MD_COMP_STRIDE)) {
+        exp_log_once("waiting: comp #%u not found or read-only", cid);
+        return -1;
+    }
+
+    uint16_t year = 2024;
+    safe_read_u16(md + MD_OFF_TODAY_YEAR, &year);
+    st->cfg.start_year = (year > 2000) ? year : 2024;
+
+    if (is_uefa) {
+        /* If reloading a save that ALREADY has >=100 cid=3 matches, dedup & adopt instead of re-injecting! */
+        uint32_t existing_c3 = count_comp_matches(md, CID_UCL_GS);
+        if (existing_c3 >= 100u) {
+            retire_late_stock_ucl_groups(md);
+            deduplicate_ucl_and_calendar(md);
+            exp_log("adopted existing UEFA #3 save (%u matches present) — dedup verified, zero re-inject",
+                    existing_c3);
+            return 0;
+        }
+        if (!collect_uefa_36(md, st)) return -2;
+    } else {
+        load_real_teams_from_ml(md, st);
+    }
+
+    /* 1) Retire old unplayed fixtures belonging to cid (and 600..607 for UEFA) */
+    uint8_t retired_mask[MD_MATCH_MAX];
+    memset(retired_mask, 0, sizeof(retired_mask));
+    uint32_t retired = 0;
+    for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
+        uintptr_t mp = md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE;
+        uint16_t slot = 0xFFFFu, mcid = 0, flg = 0;
+        if (!safe_read_u16(mp, &slot) || slot == 0xFFFFu) continue;
+        safe_read_u16(mp + 4u, &mcid);
+        safe_read_u16(mp + 6u, &flg);
+        int match = (mcid == cid) || (is_uefa && mcid >= CID_UCL_GROUP_A && mcid <= CID_UCL_GROUP_H);
+        if (match && !(flg & (1u << 14))) {
+            retired_mask[i] = 1;
+            if (safe_write_ok(mp, 0x20u)) {
+                *(uint16_t *)(mp + 0x00u) = 0xFFFFu;
+                *(uint16_t *)(mp + 0x04u) = 0;
+                *(uint16_t *)(mp + 0x06u) = 0;
+                retired++;
+            }
+        }
+    }
+
+    /* 2) Compact CALENDAR arrays */
+    for (uint32_t d = 0; d < MD_CAL_DAYS; ++d) {
+        uintptr_t dp = md + MD_OFF_CALENDAR + d * MD_CAL_STRIDE;
+        uint16_t cnt = 0;
+        if (!safe_read_u16(dp + 0x190u, &cnt) || cnt == 0 || cnt > MD_CAL_MAX_MATCHES) continue;
+        int16_t *slots = (int16_t *)dp;
+        uint16_t keep = 0;
+        for (uint16_t k = 0; k < cnt; ++k) {
+            int16_t s = slots[k];
+            if (s >= 0 && s < (int16_t)MD_MATCH_MAX && retired_mask[s]) continue;
+            slots[keep++] = s;
+        }
+        if (keep != cnt && safe_write_ok(dp, MD_CAL_STRIDE)) {
+            for (uint16_t k = keep; k < cnt; ++k) slots[k] = -1;
+            *(uint16_t *)(dp + 0x190u) = keep;
+        }
+    }
+
+    uint16_t day_load[EXP_MAX_DAYS];
+    read_calendar_day_load(md, day_load);
+    if (is_uefa) {
+        if (exp_generate_uefa_new_format(st, day_load) != 0) return -3;
+    } else {
+        if (exp_generate_schedule(st, day_load) != 0) return -3;
+    }
+
+    /* 3) Reclaim MATCH_DAYS */
+    uint16_t md_pool[MD_MATCH_DAY_MAX];
+    uint16_t md_free_n = 0;
+    for (uint32_t m = 0; m < MD_MATCH_DAY_MAX; ++m) {
+        uintptr_t mdp = md + MD_OFF_MATCH_DAYS + m * MD_MATCH_DAY_STRIDE;
+        uint16_t mcid = 0, mcnt = 0;
+        if (!safe_read_u16(mdp, &mcid) || !safe_read_u16(mdp + 0x204u, &mcnt)) continue;
+        int match = (mcid == cid) || (is_uefa && mcid >= CID_UCL_GROUP_A && mcid <= CID_UCL_GROUP_H);
+        if (match) {
+            if (safe_write_ok(mdp, MD_MATCH_DAY_STRIDE)) {
+                clear_md_slot(mdp);
+                md_pool[md_free_n++] = (uint16_t)m;
+            }
+        } else if (mcnt == 0 && (mcid == 0 || mcid == 0xFFFFu)) {
+            md_pool[md_free_n++] = (uint16_t)m;
+        }
+    }
+
+    if (is_uefa) {
+        for (uint32_t i = 0; i < MD_COMP_MAX; ++i) {
+            uintptr_t gcp = md + MD_OFF_COMPS + i * MD_COMP_STRIDE;
+            uint16_t gcid = 0;
+            if (safe_read_u16(gcp, &gcid) && gcid >= CID_UCL_GROUP_A && gcid <= CID_UCL_GROUP_H &&
+                safe_write_ok(gcp, MD_COMP_STRIDE)) {
+                for (uint32_t k = 0; k < 58u; ++k) *(uint32_t *)(gcp + 0x60u + k * 4u) = 0xFFFFFFFFu;
+                *(uint32_t *)(gcp + 0x214u) &= ~(0x3Fu << 19);
+            }
+        }
+    }
+
+    /* 4) Gather free MATCH slots */
+    uint16_t free_slots[MD_MATCH_MAX];
+    uint32_t free_n = 0;
+    for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
+        uint16_t slot = 0xFFFFu;
+        if (safe_read_u16(md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE, &slot) && slot == 0xFFFFu)
+            free_slots[free_n++] = (uint16_t)i;
+    }
+
+    /* 5) Populate MATCH, MATCH_DAY, CALENDAR, COMP (9 Tue + 9 Wed per UCL round!) */
+    uint32_t injected = 0, used_mds = 0;
+    for (uint32_t r = 0; r < st->num_rounds && used_mds < 58u; ++r) {
+        int16_t round_days[4] = { -1, -1, -1, -1 };
+        int nd = 0;
+        for (uint32_t i = 0; i < st->num_fixtures; ++i) {
+            if (st->fixtures[i].round_idx != r) continue;
+            int16_t d = st->fixtures[i].day_idx;
+            int seen = 0;
+            for (int k = 0; k < nd; ++k) if (round_days[k] == d) seen = 1;
+            if (!seen && nd < 4) round_days[nd++] = d;
+        }
+
+        for (int dk = 0; dk < nd && used_mds < md_free_n && used_mds < 58u; ++dk) {
+            uint16_t md_idx = md_pool[used_mds];
+            uintptr_t mdp = md + MD_OFF_MATCH_DAYS + (uint32_t)md_idx * MD_MATCH_DAY_STRIDE;
+            if (!safe_write_ok(mdp, MD_MATCH_DAY_STRIDE)) break;
+            clear_md_slot(mdp);
+            *(uint16_t *)(mdp + 0x000u) = cid;
+            *(uint16_t *)(mdp + 0x002u) = 0;
+
+            uint16_t e_cnt = 0;
+            for (uint32_t i = 0; i < st->num_fixtures && e_cnt < MD_MAX_ENTRIES_PER_MD; ++i) {
+                ExpFixture *f = &st->fixtures[i];
+                if (f->round_idx != r || f->day_idx != round_days[dk] || injected >= free_n) continue;
+                int d = f->day_idx;
+                if (d < 0 || d >= (int)MD_CAL_DAYS) continue;
+                uintptr_t dp = md + MD_OFF_CALENDAR + (uint32_t)d * MD_CAL_STRIDE;
+                uint16_t dcnt = 0;
+                if (!safe_read_u16(dp + 0x190u, &dcnt) || dcnt >= MD_CAL_MAX_MATCHES) continue;
+
+                uint16_t slot = free_slots[injected];
+                uintptr_t mp = md + MD_OFF_MATCHES + (uint32_t)slot * MD_MATCH_STRIDE;
+                if (!safe_write_ok(mp, 0x20u) || !safe_write_ok(dp, MD_CAL_STRIDE)) continue;
+
+                uint32_t h_id = st->teams[f->home_idx].team_id;
+                uint32_t a_id = st->teams[f->away_idx].team_id;
+
+                memset((void *)mp, 0, 0x24u);
+                *(uint16_t *)(mp + 0x00u) = slot;
+                *(uint16_t *)(mp + 0x04u) = cid;
+                *(uint16_t *)(mp + 0x06u) = (uint16_t)((r & 0x0FFFu) | 0x2000u);
+                *(uint16_t *)(mp + 0x08u) = f->year;
+                *(uint8_t  *)(mp + 0x0Au) = f->month;
+                *(uint8_t  *)(mp + 0x0Bu) = f->day;
+                *(uint32_t *)(mp + 0x0Cu) = h_id;
+                *(uint32_t *)(mp + 0x10u) = a_id;
+                *(uint16_t *)(mp + 0x1Cu) = 0xFFFFu;
+
+                uintptr_t ep = mdp + 4u + (uint32_t)e_cnt * 0x20u;
+                *(uint32_t *)(ep + 0x00u) = h_id;
+                *(uint32_t *)(ep + 0x04u) = a_id;
+                *(uint16_t *)(ep + 0x08u) = slot;
+                *(uint16_t *)(ep + 0x0Au) = 0xFFFFu;
+                *(uint16_t *)(ep + 0x0Cu) = cid;
+                *(uint16_t *)(ep + 0x0Eu) = (uint16_t)((r & 0x3Fu) | ((e_cnt & 0x3Fu) << 6));
+                for (int z = 0; z < 4; ++z) *(uint32_t *)(ep + 0x10u + z * 4u) = 0x07F7FFFFu;
+
+                ((int16_t *)dp)[dcnt] = (int16_t)slot;
+                *(uint16_t *)(dp + 0x190u) = (uint16_t)(dcnt + 1u);
+
+                f->native_slot = slot;
+                f->flags |= EXP_FLAG_SYNCED_ML;
+                e_cnt++;
+                injected++;
+            }
+            *(uint16_t *)(mdp + 0x204u) = e_cnt;
+            *(uint16_t *)(mdp + 0x206u) = (uint16_t)((r & 0x3Fu) << 10);
+            *(uint32_t *)(cp + 0x60u + used_mds * 4u) = (uint32_t)md_idx;
+            used_mds++;
+        }
+    }
+
+    uint32_t f214 = *(uint32_t *)(cp + 0x214u);
+    *(uint32_t *)(cp + 0x214u) = (f214 & ~(0x3Fu << 19)) | ((used_mds & 0x3Fu) << 19);
+    uint32_t f21c = *(uint32_t *)(cp + 0x21Cu);
+    f21c = (f21c & ~(0x7Fu << 16)) | (((uint32_t)st->cfg.num_teams & 0x7Fu) << 16);
+    if (!is_uefa) f21c = (f21c & ~(0x3u << 30)) | (((uint32_t)st->cfg.legs & 0x3u) << 30);
+    *(uint32_t *)(cp + 0x21Cu) = f21c;
+
+    exp_compute_standings(st);
+    write_native_standings(md, st);
+    if (is_uefa) deduplicate_ucl_and_calendar(md);
+
+    exp_log("native 5-table sync OK: mode=%s comp=#%u teams=%u retired=%u injected=%u/%u mds=%u",
+            is_uefa ? "UEFA_36T" : "LEAGUE", cid, st->cfg.num_teams,
+            retired, injected, st->num_fixtures, used_mds);
+    return 0;
+}
+
 static void poll_live_results(uintptr_t md, ExpState *st) {
     if (st->cfg.format == EXP_FMT_UEFA_SWISS) {
         retire_late_stock_ucl_groups(md);
+        deduplicate_ucl_and_calendar(md);
     }
     int changed = 0;
-    uint32_t played_cnt = 0;
     for (uint32_t i = 0; i < st->num_fixtures; ++i) {
         ExpFixture *f = &st->fixtures[i];
         if (f->native_slot >= MD_MATCH_MAX) continue;
@@ -772,144 +739,94 @@ static void poll_live_results(uintptr_t md, ExpState *st) {
                 f->flags |= EXP_FLAG_PLAYED;
                 changed = 1;
             }
-            played_cnt++;
         }
     }
     if (changed) {
         exp_compute_standings(st);
         write_native_standings(md, st);
     }
-
-    /* Once all 144 UEFA League Phase games are played, auto-schedule 8 two-legged Play-offs */
-    if (st->cfg.format == EXP_FMT_UEFA_SWISS && g_ini.uefa_playoffs &&
-        !st->playoffs_generated && played_cnt == st->num_fixtures && st->num_fixtures == EXP_UEFA_FIXTURES) {
-        uint16_t load[EXP_MAX_DAYS];
-        read_calendar_day_load(md, load);
-        if (exp_generate_uefa_playoffs(st, load) == 0) {
-            sync_uefa_playoffs_native(md, st);
-        }
-    }
 }
 
 /* ------------------------------------------------------------------------- */
-/* Clean 3-Slot Vtable Hook on menu::MenuModeCmnStandingsMenu (0x01fe62b4)   */
-/* Makes Konami's OWN native UI display ALL 36 UEFA clubs (ranks 1..36)!     */
-/* ZERO D3D9 overlay. ZERO GDI32. ZERO hotkeys.                              */
+/* Crash-Proof Native MenuModeCmnStandingsMenu Vtable Hook                   */
+/* NO blind Scaleform calls, NO static std::vector swap, exact addr check!   */
 /* ------------------------------------------------------------------------- */
 
 static void *__fastcall hook_standings_dtor(void *self, void *edx_unused, int flags) {
     (void)edx_unused;
-    if (g_saved_vec.active && g_saved_vec.menu_self == self) {
-        uint32_t *v = (uint32_t *)((uintptr_t)self + 0x60u);
-        v[0] = g_saved_vec.orig_begin;
-        v[1] = g_saved_vec.orig_end;
-        v[2] = g_saved_vec.orig_cap;
-        g_saved_vec.active = 0;
-        g_saved_vec.menu_self = NULL;
-    }
+    g_last_step = "standings_dtor";
     return g_orig_dtor ? g_orig_dtor(self, NULL, flags) : self;
 }
 
 static void __fastcall hook_standings_on_enter(void *self, void *edx_unused) {
     (void)edx_unused;
+    g_last_step = "standings_on_enter_pre";
     uint16_t *cid_ptr = (uint16_t *)((uintptr_t)self + 0x70u);
+    uint16_t orig_cid = 0;
     int is_uefa_view = 0;
 
-    if (g_state.cfg.format == EXP_FMT_UEFA_SWISS && g_synced && !IsBadWritePtr(cid_ptr, 2)) {
-        uint16_t cid = *cid_ptr;
-        if (cid == CID_UCL_GS || (cid >= CID_UCL_GROUP_A && cid <= CID_UCL_GROUP_H)) {
-            *cid_ptr = CID_UCL_GS; /* Redirect any stock UCL group standings -> unified 36T League Phase! */
-            is_uefa_view = 1;
+    if (safe_read_u16((uintptr_t)cid_ptr, &orig_cid)) {
+        if (g_state.cfg.format == EXP_FMT_UEFA_SWISS && g_synced &&
+            (orig_cid == CID_UCL_GS || (orig_cid >= CID_UCL_GROUP_A && orig_cid <= CID_UCL_GROUP_H))) {
+            if (!IsBadWritePtr(cid_ptr, 2)) {
+                *cid_ptr = CID_UCL_GS;
+                is_uefa_view = 1;
+            }
         }
+        exp_log("standings OnEnter: orig_cid=%u redirected=%d self=0x%08lx",
+                orig_cid, is_uefa_view, (unsigned long)(uintptr_t)self);
     }
 
+    g_last_step = "standings_on_enter_orig";
     if (g_orig_on_enter) g_orig_on_enter(self, NULL);
 
-    if (is_uefa_view && g_lock_ready) {
-        EnterCriticalSection(&g_lock);
-        uint32_t *v = (uint32_t *)((uintptr_t)self + 0x60u);
-        if (safe_write_ok((uintptr_t)v, 12u)) {
-            if (!g_saved_vec.active || g_saved_vec.menu_self != self) {
-                g_saved_vec.menu_self  = self;
-                g_saved_vec.orig_begin = v[0];
-                g_saved_vec.orig_end   = v[1];
-                g_saved_vec.orig_cap   = v[2];
-                g_saved_vec.active     = 1;
-            }
-            v[0] = (uint32_t)(uintptr_t)&g_ucl_vec[0];
-            v[1] = (uint32_t)(uintptr_t)&g_ucl_vec[EXP_UEFA_TEAMS];
-            v[2] = (uint32_t)(uintptr_t)&g_ucl_vec[EXP_UEFA_TEAMS];
-
-            /* Set exact UEFA zone bars: 1..8 Green (R16), 9..24 Blue (Play-off), 25..36 None */
-            *(uint32_t *)((uintptr_t)self + 0x78u) = 8u;
-            *(uint32_t *)((uintptr_t)self + 0x7Cu) = 24u;
-            *(uint32_t *)((uintptr_t)self + 0x80u) = 0xFFFFFFFFu;
-
-            SetListCountFn fn_count = (SetListCountFn)(uintptr_t)ADDR_FN_SET_LIST_COUNT;
-            GetWidgetFn    fn_getw  = (GetWidgetFn)(uintptr_t)ADDR_FN_GET_WIDGET;
-            BindTeamVecFn  fn_bind  = (BindTeamVecFn)(uintptr_t)ADDR_FN_BIND_TEAM_VEC;
-            fn_count(self, NULL, 0, EXP_UEFA_TEAMS, 0, 0);
-            uint32_t obj58 = 0;
-            uintptr_t w0 = fn_getw(self, NULL, 0);
-            if (w0 && safe_read_u32((uintptr_t)self + 0x58u, &obj58) && obj58 != 0) {
-                void *ctx = (void *)((uintptr_t)obj58 + 0x348u);
-                fn_bind(ctx, NULL, v, (void *)(w0 + 100u), 0);
-            }
-            exp_log("native Standings UI opened: comp=#3 bound 36 clubs (1-8 R16, 9-24 PO, 25-36 Out)");
-        }
-        LeaveCriticalSection(&g_lock);
+    g_last_step = "standings_on_enter_post";
+    if (is_uefa_view && safe_write_ok((uintptr_t)self + 0x78u, 12u)) {
+        /* Safe integer zone bars: 1..8 Green (R16), 9..24 Blue (Play-off), 25..32+ Out */
+        *(uint32_t *)((uintptr_t)self + 0x78u) = 8u;
+        *(uint32_t *)((uintptr_t)self + 0x7Cu) = 24u;
+        *(uint32_t *)((uintptr_t)self + 0x80u) = 0xFFFFFFFFu;
+        uint32_t obj58 = 0, vb = 0, ve = 0;
+        safe_read_u32((uintptr_t)self + 0x58u, &obj58);
+        safe_read_u32((uintptr_t)self + 0x60u, &vb);
+        safe_read_u32((uintptr_t)self + 0x64u, &ve);
+        exp_log("standings OnEnter OK: cid=3 obj58=0x%08lx vec=%u items",
+                (unsigned long)obj58, (ve >= vb) ? ((ve - vb) / 4u) : 0u);
     }
+    g_last_step = "idle";
 }
 
 static void __fastcall hook_standings_draw_row(void *self, void *edx_unused, void *row_widget, int row_idx) {
     (void)edx_unused;
-    uint16_t cid = 0;
-    safe_read_u16((uintptr_t)self + 0x70u, &cid);
-
-    if (g_state.cfg.format == EXP_FMT_UEFA_SWISS && g_synced &&
-        cid == CID_UCL_GS && row_idx >= 32 && row_idx < EXP_UEFA_TEAMS && g_lock_ready) {
-        uintptr_t md = get_ml_mode_data();
-        uintptr_t sp = md ? find_standings_ptr(md, CID_UCL_GS) : 0;
-        if (sp && safe_write_ok(sp + MD_STANDINGS_ENTRIES_OFF + 31u * 12u, 12u)) {
-            if (!g_logged_r32) {
-                g_logged_r32 = 1;
-                exp_log("native DrawRow rendering ranks 33..36 (first row=%d)", row_idx);
-            }
-            EnterCriticalSection(&g_lock);
-            /* Temporarily map slot [31] -> row_idx (32..35) so Konami draws exact font/stats/highlight */
-            uint32_t *ep = (uint32_t *)(sp + MD_STANDINGS_ENTRIES_OFF + 31u * 12u);
-            uint32_t bak_tid = ep[0], bak_w1 = ep[1], bak_w2 = ep[2];
-            uint32_t bak_vec = g_ucl_vec[31];
-
-            uint32_t tid = 0, w1 = 0, w2 = 0;
-            pack_standing_entry(&g_state, (uint32_t)row_idx, &tid, &w1, &w2);
-            ep[0] = tid; ep[1] = w1; ep[2] = w2;
-            g_ucl_vec[31] = tid;
-
-            if (g_orig_draw_row) g_orig_draw_row(self, NULL, row_widget, 31);
-
-            ep[0] = bak_tid; ep[1] = bak_w1; ep[2] = bak_w2;
-            g_ucl_vec[31] = bak_vec;
-            LeaveCriticalSection(&g_lock);
-            return;
-        }
-    }
-
+    g_last_step = "standings_draw_row";
     if (g_orig_draw_row) g_orig_draw_row(self, NULL, row_widget, row_idx);
+    g_last_step = "idle";
 }
 
 static int install_standings_vtable_hook(void) {
     if (g_vt_hooked) return 0;
     uintptr_t *vt = (uintptr_t *)(uintptr_t)ADDR_VTABLE_STANDINGS;
-    if (IsBadReadPtr(vt, (VT_IDX_DRAW_ROW + 1) * sizeof(uintptr_t))) return -1;
+    if (IsBadReadPtr(vt, (VT_IDX_DRAW_ROW + 1) * sizeof(uintptr_t))) {
+        exp_log("vtable hook skipped: 0x%08lx unreadable", (unsigned long)ADDR_VTABLE_STANDINGS);
+        return -1;
+    }
+
+    uintptr_t dtor_a  = vt[VT_IDX_DTOR];
+    uintptr_t enter_a = vt[VT_IDX_ON_ENTER];
+    uintptr_t draw_a  = vt[VT_IDX_DRAW_ROW];
+    if (dtor_a != EXPECT_DTOR_ADDR || enter_a != EXPECT_ON_ENTER_ADDR || draw_a != EXPECT_DRAW_ROW_ADDR) {
+        exp_log("vtable hook SKIPPED (EXE mismatch): dtor=0x%08lx enter=0x%08lx draw=0x%08lx",
+                (unsigned long)dtor_a, (unsigned long)enter_a, (unsigned long)draw_a);
+        return -2;
+    }
 
     DWORD old_prot = 0;
     if (!VirtualProtect(vt, (VT_IDX_DRAW_ROW + 1) * sizeof(uintptr_t), PAGE_READWRITE, &old_prot))
-        return -2;
+        return -3;
 
-    g_orig_dtor     = (StandingsDtorFn)vt[VT_IDX_DTOR];
-    g_orig_on_enter = (StandingsOnEnterFn)vt[VT_IDX_ON_ENTER];
-    g_orig_draw_row = (StandingsDrawRowFn)vt[VT_IDX_DRAW_ROW];
+    g_orig_dtor     = (StandingsDtorFn)dtor_a;
+    g_orig_on_enter = (StandingsOnEnterFn)enter_a;
+    g_orig_draw_row = (StandingsDrawRowFn)draw_a;
 
     vt[VT_IDX_DTOR]     = (uintptr_t)&hook_standings_dtor;
     vt[VT_IDX_ON_ENTER] = (uintptr_t)&hook_standings_on_enter;
@@ -917,7 +834,7 @@ static int install_standings_vtable_hook(void) {
 
     VirtualProtect(vt, (VT_IDX_DRAW_ROW + 1) * sizeof(uintptr_t), old_prot, &old_prot);
     g_vt_hooked = 1;
-    exp_log("native MenuModeCmnStandingsMenu 3-slot vtable hook installed (36T UI ready)");
+    exp_log("native MenuModeCmnStandingsMenu hook installed (verified v1.04 addrs, safe mode)");
     return 0;
 }
 
@@ -963,6 +880,10 @@ static DWORD WINAPI worker_thread(LPVOID param) {
     g_state.cfg.seed = g_ini.seed;
     exp_init_default_teams(&g_state, g_state.cfg.num_teams);
 
+    if (GetModuleHandleA("pes17_swiss.asi") || GetModuleHandleA("pes17_swiss.dll")) {
+        exp_log("WARNING: pes17_swiss.asi/.dll is ALSO loaded! Remove it to avoid duplicate UCL fixtures & conflicts!");
+    }
+
     install_standings_vtable_hook();
 
     while (g_running) {
@@ -971,7 +892,6 @@ static DWORD WINAPI worker_thread(LPVOID param) {
             g_last_md = md;
             g_synced = 0;
             g_last_wait[0] = '\0';
-            g_logged_r32 = 0;
             exp_log("ML mode_data detected at 0x%08lx — waiting for comp ready", (unsigned long)md);
         }
         if (md && g_ini.auto_sync && !g_synced) {
@@ -1007,15 +927,17 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         snprintf(ini_path, sizeof(ini_path), "%s\\pes17_expander.ini", g_base_dir);
         snprintf(log_path, sizeof(log_path), "%s\\pes17_expander.log", g_base_dir);
         g_log_fp = fopen(log_path, "a");
+        g_veh_handle = AddVectoredExceptionHandler(1, exp_veh_handler);
         load_ini(ini_path);
-        exp_log("pes17_expander native engine loaded (enabled=%d comp=%d fmt=%d teams=%d uefa_po=%d)",
-                g_ini.enabled, g_ini.comp_id, g_ini.format, g_ini.teams, g_ini.uefa_playoffs);
+        exp_log("pes17_expander native engine v2.1 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
+                g_ini.enabled, g_ini.comp_id, g_ini.format, g_ini.teams);
         if (!g_ini.enabled) return TRUE;
         g_running = 1;
         g_thread = CreateThread(NULL, 0, worker_thread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         g_running = 0;
         if (g_thread) { WaitForSingleObject(g_thread, 2000); CloseHandle(g_thread); g_thread = NULL; }
+        if (g_veh_handle) { RemoveVectoredExceptionHandler(g_veh_handle); g_veh_handle = NULL; }
         if (g_lock_ready) { DeleteCriticalSection(&g_lock); g_lock_ready = 0; }
         if (g_log_fp) { fclose(g_log_fp); g_log_fp = NULL; }
     }
