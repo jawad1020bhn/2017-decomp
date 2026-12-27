@@ -482,20 +482,22 @@ static void __cdecl hook_advance_comp(int32_t comp_id) {
     }
 }
 
-/* Safe MSVC x86 prologue length detector (fails closed on unknown bytes) */
+/* Safe x86 prologue length detector (accepts both MSVC 8B EC and 89 E5 mov ebp,esp) */
 static size_t detect_safe_prologue(const uint8_t *p) {
+    if (p[0] != 0x55) return 0;
+    int is_frame = (p[1] == 0x8b && p[2] == 0xec) || (p[1] == 0x89 && p[2] == 0xe5);
+    if (!is_frame) return 0;
     /* push ebp; mov ebp, esp; push -1; push imm32  (SEH function: 10 bytes) */
-    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec && p[3] == 0x6a && p[4] == 0xff && p[5] == 0x68)
+    if (p[3] == 0x6a && p[4] == 0xff && p[5] == 0x68)
         return 10;
     /* push ebp; mov ebp, esp; sub esp, imm8 (6 bytes) */
-    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec && p[3] == 0x83 && p[4] == 0xec)
+    if (p[3] == 0x83 && p[4] == 0xec)
         return 6;
     /* push ebp; mov ebp, esp; sub esp, imm32 (9 bytes) */
-    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec && p[3] == 0x81 && p[4] == 0xec)
+    if (p[3] == 0x81 && p[4] == 0xec)
         return 9;
-    /* push ebp; mov ebp, esp; push esi; push edi (5 bytes) */
-    if (p[0] == 0x55 && p[1] == 0x8b && p[2] == 0xec &&
-        (p[3] >= 0x50 && p[3] <= 0x57) && (p[4] >= 0x50 && p[4] <= 0x57))
+    /* push ebp; mov ebp, esp; push reg; push reg (5 bytes) */
+    if ((p[3] >= 0x50 && p[3] <= 0x57) && (p[4] >= 0x50 && p[4] <= 0x57))
         return 5;
     return 0;
 }
@@ -577,11 +579,24 @@ static DWORD WINAPI worker_thread(LPVOID unused) {
             uintptr_t md = get_ml_mode_data();
             if (md) {
                 sync_results_and_advance(md);
-                if (force && g_state.phase != SWISS_PHASE_IDLE) {
-                    swiss_export_txt(&g_state, g_cfg.export_txt);
-                    swiss_export_csv(&g_state, g_cfg.export_csv);
-                    swiss_log("Hotkey export completed -> %s", g_cfg.export_txt);
+                if (force) {
+                    if (g_state.phase != SWISS_PHASE_IDLE) {
+                        swiss_export_txt(&g_state, g_cfg.export_txt);
+                        swiss_export_csv(&g_state, g_cfg.export_csv);
+                        swiss_log("Hotkey export completed (phase=%u) -> %s",
+                                  g_state.phase, g_cfg.export_txt);
+                    } else {
+                        uint16_t day = *(const uint16_t *)(md + MD_OFF_TODAY_DAY);
+                        uint16_t yr  = *(const uint16_t *)(md + MD_OFF_TODAY_YEAR);
+                        uint8_t *c3  = find_comp(md, CID_UCL_GS);
+                        uint32_t nt  = c3 ? ((*(const uint32_t *)(c3 + 0x21c) >> 16) & 0x7fu) : 0u;
+                        swiss_log("F9 status: ML active, year=%u day=%u, free_matches=%d, UCL_comp3_teams=%u, phase=IDLE (waiting for UCL draw/advance hook)",
+                                  yr, day, count_free_matches(md), nt);
+                    }
                 }
+            } else if (force) {
+                swiss_log("F9 status: not inside Master League (hook=%d, phase=%u)",
+                          g_hook_installed, g_state.phase);
             }
             LeaveCriticalSection(&g_lock);
         }
@@ -622,6 +637,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
         DisableThreadLibraryCalls(hModule);
         InitializeCriticalSection(&g_lock);
         load_config(hModule);
+        swiss_log("pes17_swiss v%u loaded (enabled=%d, expand36=%d, nation=%d)",
+                  SWISS_STATE_VERSION, g_cfg.enabled, g_cfg.auto_expand_to_36, g_cfg.enforce_nation_rule);
         if (g_cfg.enabled) {
             if (swiss_state_load(&g_state, g_cfg.state_path)) {
                 swiss_log("Loaded persisted Swiss state (season %u/%u, phase=%u)",
