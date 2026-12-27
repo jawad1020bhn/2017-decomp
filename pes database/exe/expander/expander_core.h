@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 #define EXP_MAGIC               0x45585031u /* "EXP1" */
-#define EXP_VERSION             3u
+#define EXP_VERSION             4u
 
 #define EXP_MAX_TEAMS           64
 #define EXP_MAX_ROUNDS          126
@@ -86,6 +86,7 @@ typedef struct {
     uint32_t team_id;
     char     name[EXP_NAME_LEN];
     uint8_t  pot;             /* 0..3 seeding pot for Swiss */
+    uint32_t assoc_id;        /* domestic league/country association (0 = unique/unknown) */
 } ExpTeam;
 
 typedef struct {
@@ -196,6 +197,8 @@ int  exp_generate_uefa_new_format(ExpState *st, const uint16_t *native_day_load)
 int  exp_generate_uefa_playoffs(ExpState *st, const uint16_t *native_day_load);
 int  exp_set_playoff_result(ExpState *st, int tie_idx, int leg, uint8_t hg, uint8_t ag);
 int  exp_get_uefa_zone(int rank_0based); /* EXP_ZONE_* */
+int  exp_uefa_check_rules(const ExpState *st, int *out_same_assoc, int *out_over_two,
+                          int *out_bad_pots, int *out_bad_ha);
 
 /* Set score & recompute live standings */
 int  exp_set_result(ExpState *st, uint32_t fixture_idx, uint8_t hg, uint8_t ag);

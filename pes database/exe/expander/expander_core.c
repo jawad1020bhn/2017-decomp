@@ -606,7 +606,334 @@ void exp_compute_standings(ExpState *st) {
 
 /* ------------------------------------------------------------------------- */
 /* Official UEFA Champions League New Format (36T, 8 MD Tue+Wed, Play-offs)  */
+/* 4 pots x 9 clubs, 144 matches, 1H+1A vs every pot, 4H+4A total, 8 rounds  */
+/* Inspired by FL27's pot-table + association-protection architecture:       */
+/*   - Rule 1 (HARD): 0 matches between clubs of the same domestic league!   */
+/*   - Rule 2 (HARD): max 2 opponents from any other single association!     */
+/*   - Min-conflicts within pots -> MRV exhaustive DFS -> cross-pot repair!  */
 /* ------------------------------------------------------------------------- */
+
+typedef struct { uint8_t r, h, a; } Uefa36Pair;
+
+/* Original mathematically verified 8-round perfect-matching factorization:
+ *   r=0..3: cross-pot matchings (0v1, 2v3, 0v2, 1v3)
+ *   r=4..7: intra-pot 9-cycles interleaved with (0v3, 1v2) cross-pot triples
+ * Guaranteed: 144 unique pairs, 1H+1A per pot for all 36 clubs, 4H+4A total. */
+static const Uefa36Pair k_uefa36_table[EXP_UEFA_FIXTURES] = {
+    {0, 0, 9}, {0, 1,10}, {0, 2,11}, {0, 3,12}, {0, 4,13}, {0, 5,14}, {0, 6,15}, {0, 7,16}, {0, 8,17},
+    {0,18,27}, {0,19,28}, {0,20,29}, {0,21,30}, {0,22,31}, {0,23,32}, {0,24,33}, {0,25,34}, {0,26,35},
+    {1, 9, 1}, {1,10, 2}, {1,11, 3}, {1,12, 4}, {1,13, 5}, {1,14, 6}, {1,15, 7}, {1,16, 8}, {1,17, 0},
+    {1,27,19}, {1,28,20}, {1,29,21}, {1,30,22}, {1,31,23}, {1,32,24}, {1,33,25}, {1,34,26}, {1,35,18},
+    {2, 0,18}, {2, 1,19}, {2, 2,20}, {2, 3,21}, {2, 4,22}, {2, 5,23}, {2, 6,24}, {2, 7,25}, {2, 8,26},
+    {2, 9,27}, {2,10,28}, {2,11,29}, {2,12,30}, {2,13,31}, {2,14,32}, {2,15,33}, {2,16,34}, {2,17,35},
+    {3,18, 1}, {3,19, 2}, {3,20, 3}, {3,21, 4}, {3,22, 5}, {3,23, 6}, {3,24, 7}, {3,25, 8}, {3,26, 0},
+    {3,27,10}, {3,28,11}, {3,29,12}, {3,30,13}, {3,31,14}, {3,32,15}, {3,33,16}, {3,34,17}, {3,35, 9},
+    {4, 0, 1}, {4, 2,29}, {4, 3, 4}, {4, 5,32}, {4, 6, 7}, {4, 8,35}, {4, 9,10}, {4,11,20}, {4,12,13},
+    {4,14,23}, {4,15,16}, {4,17,26}, {4,18,19}, {4,21,22}, {4,24,25}, {4,27,28}, {4,30,31}, {4,33,34},
+    {5, 0,27}, {5, 1, 2}, {5, 3,30}, {5, 4, 5}, {5, 6,33}, {5, 7, 8}, {5, 9,18}, {5,10,11}, {5,12,21},
+    {5,13,14}, {5,15,24}, {5,16,17}, {5,19,20}, {5,22,23}, {5,25,26}, {5,28,29}, {5,31,32}, {5,34,35},
+    {6, 1,28}, {6, 2, 3}, {6, 4,31}, {6, 5, 6}, {6, 7,34}, {6, 8, 0}, {6,10,19}, {6,11,12}, {6,13,22},
+    {6,14,15}, {6,16,25}, {6,17, 9}, {6,20,21}, {6,23,24}, {6,26,18}, {6,29,30}, {6,32,33}, {6,35,27},
+    {7,18,10}, {7,19,11}, {7,20,12}, {7,21,13}, {7,22,14}, {7,23,15}, {7,24,16}, {7,25,17}, {7,26, 9},
+    {7,27, 1}, {7,28, 2}, {7,29, 3}, {7,30, 4}, {7,31, 5}, {7,32, 6}, {7,33, 7}, {7,34, 8}, {7,35, 0},
+};
+
+/* Effective association key: explicit assoc_id if non-zero, else unique per-club key */
+static uint32_t uefa_assoc_key(const ExpTeam *t, int idx) {
+    return (t->assoc_id != 0u) ? t->assoc_id : (0xF0000000u | (uint32_t)idx);
+}
+
+static int uefa36_eval_cost(const uint32_t keys[EXP_UEFA_TEAMS],
+                            const uint8_t perm[EXP_UEFA_TEAMS],
+                            uint8_t bad[EXP_UEFA_TEAMS]) {
+    int cost = 0;
+    uint32_t seen[EXP_UEFA_TEAMS][8];
+    uint8_t nseen[EXP_UEFA_TEAMS];
+    memset(nseen, 0, sizeof(nseen));
+    if (bad) memset(bad, 0, EXP_UEFA_TEAMS);
+
+    for (int k = 0; k < EXP_UEFA_FIXTURES; k++) {
+        int h = k_uefa36_table[k].h;
+        int a = k_uefa36_table[k].a;
+        uint32_t kh = keys[perm[h]];
+        uint32_t ka = keys[perm[a]];
+        if (kh == ka) {
+            cost += 100;
+            if (bad) { bad[h] = 1; bad[a] = 1; }
+        }
+        int c_h = 0, c_a = 0;
+        for (int j = 0; j < nseen[h]; j++) if (seen[h][j] == ka) c_h++;
+        for (int j = 0; j < nseen[a]; j++) if (seen[a][j] == kh) c_a++;
+        if (c_h >= 2) { cost += 1; if (bad) { bad[h] = 1; bad[a] = 1; } }
+        if (c_a >= 2) { cost += 1; if (bad) { bad[h] = 1; bad[a] = 1; } }
+        if (nseen[h] < 8) seen[h][nseen[h]++] = ka;
+        if (nseen[a] < 8) seen[a][nseen[a]++] = kh;
+    }
+    return cost;
+}
+
+typedef struct {
+    const uint32_t *keys;
+    uint8_t nb[EXP_UEFA_TEAMS][8];
+    uint8_t nnb[EXP_UEFA_TEAMS];
+    uint8_t order[EXP_UEFA_TEAMS];
+    uint8_t cand[EXP_UEFA_TEAMS][9];
+    int8_t  at[EXP_UEFA_TEAMS];
+    uint8_t used[EXP_UEFA_TEAMS];
+    long    nodes;
+    int     allow_over_two;
+} Uefa36Dfs;
+
+static int uefa36_dfs_fits(const Uefa36Dfs *s, int x, int c) {
+    uint32_t kc = s->keys[c];
+    uint32_t mine[8];
+    int nm = 0;
+    for (int q = 0; q < s->nnb[x]; q++) {
+        int y = s->nb[x][q];
+        int cy = s->at[y];
+        if (cy < 0) continue;
+        uint32_t ky = s->keys[cy];
+        if (ky == kc) return 0; /* HARD: zero same-association matches */
+        if (!s->allow_over_two) {
+            int same = 0;
+            for (int j = 0; j < nm; j++) if (mine[j] == ky) same++;
+            if (same >= 2) return 0; /* x would face 3rd opponent from ky */
+            mine[nm++] = ky;
+            same = 0;
+            for (int r = 0; r < s->nnb[y]; r++) {
+                int z = s->nb[y][r];
+                int cz = s->at[z];
+                if (z != x && cz >= 0 && s->keys[cz] == kc) same++;
+            }
+            if (same >= 2) return 0; /* y would face 3rd opponent from kc */
+        }
+    }
+    return 1;
+}
+
+static int uefa36_dfs_run(Uefa36Dfs *s, int depth) {
+    if (depth == EXP_UEFA_TEAMS) return 1;
+    int x = s->order[depth];
+    for (int q = 0; q < 9; q++) {
+        int c = s->cand[x][q];
+        if (s->used[c] || !uefa36_dfs_fits(s, x, c)) continue;
+        if (++s->nodes > 600000L) return 0;
+        s->used[c] = 1;
+        s->at[x] = (int8_t)c;
+        if (uefa36_dfs_run(s, depth + 1)) return 1;
+        s->used[c] = 0;
+        s->at[x] = -1;
+        if (s->nodes > 600000L) return 0;
+    }
+    return 0;
+}
+
+static int uefa36_solve_dfs(const uint32_t keys[EXP_UEFA_TEAMS], uint32_t *rng,
+                            int allow_over_two, uint8_t out[EXP_UEFA_TEAMS]) {
+    Uefa36Dfs s;
+    memset(&s, 0, sizeof(s));
+    s.keys = keys;
+    s.allow_over_two = allow_over_two;
+    for (int k = 0; k < EXP_UEFA_FIXTURES; k++) {
+        int h = k_uefa36_table[k].h;
+        int a = k_uefa36_table[k].a;
+        if (s.nnb[h] < 8) s.nb[h][s.nnb[h]++] = (uint8_t)a;
+        if (s.nnb[a] < 8) s.nb[a][s.nnb[a]++] = (uint8_t)h;
+    }
+    /* Most-constrained-first ordering (prefer clubs from larger associations) */
+    uint8_t placed[EXP_UEFA_TEAMS];
+    memset(placed, 0, sizeof(placed));
+    for (int d = 0; d < EXP_UEFA_TEAMS; d++) {
+        int bx = -1, bn = -1;
+        for (int x = 0; x < EXP_UEFA_TEAMS; x++) {
+            if (placed[x]) continue;
+            int m = 0;
+            for (int q = 0; q < s.nnb[x]; q++) m += placed[s.nb[x][q]];
+            if (m > bn) { bn = m; bx = x; }
+        }
+        s.order[d] = (uint8_t)bx;
+        placed[bx] = 1;
+    }
+    for (int x = 0; x < EXP_UEFA_TEAMS; x++) {
+        int lo = (x / 9) * 9;
+        for (int q = 0; q < 9; q++) s.cand[x][q] = (uint8_t)(lo + q);
+        for (int q = 8; q > 0; q--) {
+            int j = (int)(rng_next(rng) % (uint32_t)(q + 1));
+            uint8_t tmp = s.cand[x][q];
+            s.cand[x][q] = s.cand[x][j];
+            s.cand[x][j] = tmp;
+        }
+        s.at[x] = -1;
+    }
+    if (!uefa36_dfs_run(&s, 0)) return 0;
+    for (int x = 0; x < EXP_UEFA_TEAMS; x++) out[x] = (uint8_t)s.at[x];
+    return 1;
+}
+
+static int uefa36_solve_assoc(const ExpTeam teams[EXP_UEFA_TEAMS], uint32_t cfg_seed,
+                              uint8_t perm_out[EXP_UEFA_TEAMS]) {
+    uint32_t keys[EXP_UEFA_TEAMS];
+    uint8_t cur[EXP_UEFA_TEAMS], best_perm[EXP_UEFA_TEAMS], bad[EXP_UEFA_TEAMS], list[EXP_UEFA_TEAMS];
+
+    /* Deterministic seed from club IDs + config seed */
+    uint32_t rng = 2166136261u ^ cfg_seed;
+    for (int i = 0; i < EXP_UEFA_TEAMS; i++) {
+        keys[i] = uefa_assoc_key(&teams[i], i);
+        rng = (rng ^ teams[i].team_id) * 16777619u;
+        cur[i] = best_perm[i] = (uint8_t)i;
+    }
+    if (!rng) rng = 0x5EED2027u;
+
+    int cost = uefa36_eval_cost(keys, cur, bad);
+    int best = cost;
+
+    /* Pass 1: Min-conflicts reshuffling strictly inside each pot of 9 (preserves pots, 4H/4A, rounds) */
+    for (int step = 0; step < 30000 && best > 0; step++) {
+        if ((rng_next(&rng) & 63u) == 0u) {
+            int p = (int)(rng_next(&rng) & 3u);
+            int lo = p * 9;
+            int i = lo + (int)(rng_next(&rng) % 9u);
+            int j = lo + (int)(rng_next(&rng) % 9u);
+            uint8_t tmp = cur[i]; cur[i] = cur[j]; cur[j] = tmp;
+            cost = uefa36_eval_cost(keys, cur, bad);
+        } else {
+            int nb = 0;
+            for (int i = 0; i < EXP_UEFA_TEAMS; i++) if (bad[i]) list[nb++] = (uint8_t)i;
+            if (!nb) break;
+            int x = list[rng_next(&rng) % (uint32_t)nb];
+            int lo = (x / 9) * 9;
+            int by = -1, bc = 0x7fffffff;
+            int start = (int)(rng_next(&rng) % 9u);
+            for (int q = 0; q < 9; q++) {
+                int y = lo + (start + q) % 9;
+                if (y == x) continue;
+                uint8_t tmp = cur[x]; cur[x] = cur[y]; cur[y] = tmp;
+                int c = uefa36_eval_cost(keys, cur, NULL);
+                tmp = cur[x]; cur[x] = cur[y]; cur[y] = tmp;
+                if (c < bc) { bc = c; by = y; }
+            }
+            if (by >= 0 && (bc <= cost || (rng_next(&rng) & 7u) == 0u)) {
+                uint8_t tmp = cur[x]; cur[x] = cur[by]; cur[by] = tmp;
+                cost = uefa36_eval_cost(keys, cur, bad);
+            }
+        }
+        if (cost < best) {
+            best = cost;
+            memcpy(best_perm, cur, sizeof(best_perm));
+        }
+    }
+
+    /* Pass 2: Exhaustive MRV DFS strictly inside pots (full rules: same_assoc=0, max 2/assoc) */
+    if (best > 0) {
+        uint8_t out[EXP_UEFA_TEAMS];
+        if (uefa36_solve_dfs(keys, &rng, 0, out)) {
+            memcpy(best_perm, out, sizeof(best_perm));
+            best = 0;
+        }
+    }
+
+    /* Pass 3: Exhaustive MRV DFS strictly inside pots (hard rule: same_assoc=0 even if >2 foreign) */
+    if (best >= 100) {
+        uint8_t out[EXP_UEFA_TEAMS];
+        if (uefa36_solve_dfs(keys, &rng, 1, out)) {
+            int c = uefa36_eval_cost(keys, out, NULL);
+            if (c < best) {
+                memcpy(best_perm, out, sizeof(best_perm));
+                best = c;
+            }
+        }
+    }
+
+    /* Pass 4: Extreme-field fallback — allow cross-pot swaps ONLY if a pot has >=5 clubs of one country */
+    if (best >= 100) {
+        memcpy(cur, best_perm, sizeof(cur));
+        cost = best;
+        for (int step = 0; step < 30000 && best >= 100; step++) {
+            int nb = 0;
+            uefa36_eval_cost(keys, cur, bad);
+            for (int i = 0; i < EXP_UEFA_TEAMS; i++) if (bad[i]) list[nb++] = (uint8_t)i;
+            if (!nb) break;
+            int x = list[rng_next(&rng) % (uint32_t)nb];
+            int by = -1, bc = 0x7fffffff;
+            int start = (int)(rng_next(&rng) % EXP_UEFA_TEAMS);
+            for (int q = 0; q < EXP_UEFA_TEAMS; q++) {
+                int y = (start + q) % EXP_UEFA_TEAMS;
+                if (y == x) continue;
+                uint8_t tmp = cur[x]; cur[x] = cur[y]; cur[y] = tmp;
+                int c = uefa36_eval_cost(keys, cur, NULL);
+                tmp = cur[x]; cur[x] = cur[y]; cur[y] = tmp;
+                if (c < bc) { bc = c; by = y; }
+            }
+            if (by >= 0 && (bc <= cost || (rng_next(&rng) & 7u) == 0u)) {
+                uint8_t tmp = cur[x]; cur[x] = cur[by]; cur[by] = tmp;
+                cost = uefa36_eval_cost(keys, cur, NULL);
+                if (cost < best) { best = cost; memcpy(best_perm, cur, sizeof(best_perm)); }
+            }
+        }
+    }
+
+    memcpy(perm_out, best_perm, EXP_UEFA_TEAMS);
+    return best;
+}
+
+int exp_uefa_check_rules(const ExpState *st, int *out_same_assoc, int *out_over_two,
+                         int *out_bad_pots, int *out_bad_ha) {
+    int same_assoc = 0, over_two = 0, bad_pots = 0, bad_ha = 0;
+    if (!st || st->cfg.num_teams != EXP_UEFA_TEAMS) {
+        if (out_same_assoc) *out_same_assoc = -1;
+        if (out_over_two)   *out_over_two   = -1;
+        if (out_bad_pots)   *out_bad_pots   = -1;
+        if (out_bad_ha)     *out_bad_ha     = -1;
+        return -1;
+    }
+
+    uint8_t hc[EXP_UEFA_TEAMS], ac[EXP_UEFA_TEAMS];
+    uint8_t pot_h[EXP_UEFA_TEAMS][4], pot_a[EXP_UEFA_TEAMS][4];
+    uint32_t opp_assoc[EXP_UEFA_TEAMS][8];
+    uint8_t opp_n[EXP_UEFA_TEAMS];
+    memset(hc, 0, sizeof(hc));
+    memset(ac, 0, sizeof(ac));
+    memset(pot_h, 0, sizeof(pot_h));
+    memset(pot_a, 0, sizeof(pot_a));
+    memset(opp_n, 0, sizeof(opp_n));
+
+    for (uint32_t i = 0; i < st->num_fixtures; i++) {
+        const ExpFixture *f = &st->fixtures[i];
+        int h = f->home_idx, a = f->away_idx;
+        if (h >= EXP_UEFA_TEAMS || a >= EXP_UEFA_TEAMS || h == a) continue;
+        hc[h]++;
+        ac[a]++;
+        int ph = st->teams[h].pot & 3;
+        int pa = st->teams[a].pot & 3;
+        pot_h[h][pa]++;
+        pot_a[a][ph]++;
+        uint32_t kh = uefa_assoc_key(&st->teams[h], h);
+        uint32_t ka = uefa_assoc_key(&st->teams[a], a);
+        if (kh == ka) same_assoc++;
+        if (opp_n[h] < 8) opp_assoc[h][opp_n[h]++] = ka;
+        if (opp_n[a] < 8) opp_assoc[a][opp_n[a]++] = kh;
+    }
+
+    for (int t = 0; t < EXP_UEFA_TEAMS; t++) {
+        if (hc[t] != 4 || ac[t] != 4) bad_ha++;
+        for (int p = 0; p < 4; p++) {
+            if (pot_h[t][p] != 1 || pot_a[t][p] != 1) bad_pots++;
+        }
+        for (int j = 0; j < opp_n[t]; j++) {
+            int cnt = 0;
+            for (int m = 0; m < opp_n[t]; m++) {
+                if (opp_assoc[t][m] == opp_assoc[t][j]) cnt++;
+            }
+            if (cnt > 2) { over_two++; break; }
+        }
+    }
+
+    if (out_same_assoc) *out_same_assoc = same_assoc;
+    if (out_over_two)   *out_over_two   = over_two;
+    if (out_bad_pots)   *out_bad_pots   = bad_pots;
+    if (out_bad_ha)     *out_bad_ha     = bad_ha;
+    return (same_assoc == 0 && over_two == 0 && bad_pots == 0 && bad_ha == 0) ? 0 : 1;
+}
 
 int exp_get_uefa_zone(int rank_0based) {
     if (rank_0based < 8)  return EXP_ZONE_DIRECT_R16;
@@ -649,18 +976,34 @@ int exp_generate_uefa_new_format(ExpState *st, const uint16_t *native_day_load) 
     if (st->cfg.comp_id == 0) st->cfg.comp_id = 3;
     if (st->teams[0].name[0] == '\0') exp_init_default_teams(st, EXP_UEFA_TEAMS);
 
+    /* Ensure pot assignments match 4 pots x 9 clubs cleanly */
+    for (int i = 0; i < EXP_UEFA_TEAMS; i++) {
+        st->teams[i].pot = (uint8_t)(i / 9);
+    }
+
     st->magic   = EXP_MAGIC;
     st->version = EXP_VERSION;
     st->num_fixtures = 0;
-    st->num_rounds   = 0;
+    st->num_rounds   = EXP_UEFA_ROUNDS;
     st->overflow_shifted = 0;
     st->intl_breaks_skipped = 0;
     st->playoffs_generated = 0;
     st->playoffs_synced    = 0;
     memset(st->playoffs, 0, sizeof(st->playoffs));
 
-    int rc = generate_swiss(st);
-    if (rc != 0) return rc;
+    /* FL27-inspired draw: permute clubs within each pot until association rules hold! */
+    uint8_t perm[EXP_UEFA_TEAMS];
+    uefa36_solve_assoc(st->teams, st->cfg.seed, perm);
+
+    st->num_fixtures = EXP_UEFA_FIXTURES;
+    for (int k = 0; k < EXP_UEFA_FIXTURES; k++) {
+        ExpFixture *f = &st->fixtures[k];
+        memset(f, 0, sizeof(*f));
+        f->round_idx   = k_uefa36_table[k].r;
+        f->home_idx    = perm[k_uefa36_table[k].h];
+        f->away_idx    = perm[k_uefa36_table[k].a];
+        f->native_slot = 0xFFFFu;
+    }
 
     const int max_days = 365;
     uint16_t load[EXP_MAX_DAYS];

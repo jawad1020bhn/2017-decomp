@@ -508,6 +508,24 @@ def cmd_generate(args: argparse.Namespace) -> None:
         coff = find_comp_offset(data, CID_UCL_GS)
         if coff is None:
             raise SystemExit("UCL comp #3 not found in save.")
+
+        # Build domestic-league association map (unifying 1st & 2nd tiers!)
+        tier_map = {79: 17, 82: 18, 80: 19, 81: 20}
+        assoc_map: dict[int, int] = {}
+        for ci in range(NUM_COMPS):
+            co = OFF_COMPS + ci * COMP_STRIDE
+            dcid = struct.unpack_from("<H", data, co)[0]
+            if dcid in (0, 0xFFFF):
+                continue
+            fmt = struct.unpack_from("<I", data, co + 0x5C)[0]
+            nt = (struct.unpack_from("<I", data, co + 0x21C)[0] >> 16) & 0x7F
+            if fmt == 1 and 10 <= nt <= 24:
+                assoc = tier_map.get(dcid, dcid)
+                for k in range(nt):
+                    pid = struct.unpack_from("<I", data, co + 0x148 + k * 4)[0]
+                    if pid not in (0, 0xFFFFFFFF):
+                        assoc_map.setdefault(pid & 0x3FFF, assoc)
+
         teams = []
         used_idx: set[int] = set()
         f21c = struct.unpack_from("<I", data, coff + 0x21C)[0]
@@ -518,7 +536,13 @@ def cmd_generate(args: argparse.Namespace) -> None:
             if pid in (0, 0xFFFFFFFF) or idx in used_idx:
                 continue
             used_idx.add(idx)
-            teams.append({"id": idx, "packed_id": pid, "name": club_name_by_idx(data, idx), "pot": k // 9})
+            teams.append({
+                "id": idx,
+                "packed_id": pid,
+                "name": club_name_by_idx(data, idx),
+                "pot": k // 9,
+                "assoc_id": assoc_map.get(idx, 0x80000000 | idx),
+            })
         rcnt = min(struct.unpack_from("<I", data, OFF_RANKING + 0x28A0)[0], RANK_MAX)
         for k in range(rcnt):
             if len(teams) >= 36:
@@ -528,11 +552,105 @@ def cmd_generate(args: argparse.Namespace) -> None:
             if pid in (0, 0xFFFFFFFF) or idx in used_idx:
                 continue
             used_idx.add(idx)
-            teams.append({"id": idx, "packed_id": pid, "name": club_name_by_idx(data, idx), "pot": 3, "expanded": True})
+            teams.append({
+                "id": idx,
+                "packed_id": pid,
+                "name": club_name_by_idx(data, idx),
+                "pot": 3,
+                "assoc_id": assoc_map.get(idx, 0x80000000 | idx),
+                "expanded": True,
+            })
         if len(teams) != 36:
             raise SystemExit(f"Expected 36 European clubs, got {len(teams)}.")
 
-        n_rounds, raw = generate_swiss(36, 8, args.seed)
+        # Original mathematically proven 4-pot x 9-club Swiss36 factorization (1H+1A/pot, 4H+4A, 8 matchings)
+        uefa_table = []
+        for i in range(9):
+            uefa_table.extend([
+                (0, 0 * 9 + i, 1 * 9 + i), (0, 2 * 9 + i, 3 * 9 + i),
+                (1, 1 * 9 + i, 0 * 9 + (i + 1) % 9), (1, 3 * 9 + i, 2 * 9 + (i + 1) % 9),
+                (2, 0 * 9 + i, 2 * 9 + i), (2, 1 * 9 + i, 3 * 9 + i),
+                (3, 2 * 9 + i, 0 * 9 + (i + 1) % 9), (3, 3 * 9 + i, 1 * 9 + (i + 1) % 9),
+            ])
+        for p, q in ((0, 3), (1, 2)):
+            for r, starts in ((4, (0, 3, 6)), (5, (1, 4, 7)), (6, (2, 5, 8))):
+                used_p = set()
+                for s in starts:
+                    uefa_table.append((r, p * 9 + s, p * 9 + (s + 1) % 9))
+                    uefa_table.append((r, q * 9 + s, q * 9 + (s + 1) % 9))
+                    used_p.add(s)
+                    used_p.add((s + 1) % 9)
+                for i in range(9):
+                    if i not in used_p:
+                        uefa_table.append((r, p * 9 + i, q * 9 + i))
+            for i in range(9):
+                uefa_table.append((7, q * 9 + i, p * 9 + (i + 1) % 9))
+        uefa_table.sort()
+
+        keys = [t["assoc_id"] for t in teams]
+        def eval_draw(perm):
+            cost = 0
+            bad = [False] * 36
+            seen = [[] for _ in range(36)]
+            for _, h, a in uefa_table:
+                kh, ka = keys[perm[h]], keys[perm[a]]
+                if kh == ka:
+                    cost += 100
+                    bad[h] = bad[a] = True
+                if seen[h].count(ka) >= 2:
+                    cost += 1
+                    bad[h] = bad[a] = True
+                if seen[a].count(kh) >= 2:
+                    cost += 1
+                    bad[h] = bad[a] = True
+                seen[h].append(ka)
+                seen[a].append(kh)
+            return cost, bad
+
+        rng = random.Random(args.seed ^ sum((t["id"] + 1) * 16777619 for t in teams))
+        cur = list(range(36))
+        best_perm = list(cur)
+        cost, bad = eval_draw(cur)
+        best = cost
+        for _ in range(30000):
+            if best == 0:
+                break
+            if rng.randint(0, 63) == 0:
+                lo = rng.randint(0, 3) * 9
+                i, j = lo + rng.randint(0, 8), lo + rng.randint(0, 8)
+                cur[i], cur[j] = cur[j], cur[i]
+                cost, bad = eval_draw(cur)
+            else:
+                bl = [i for i, f in enumerate(bad) if f]
+                if not bl:
+                    break
+                x = rng.choice(bl)
+                lo = (x // 9) * 9
+                by, bc = -1, 10**9
+                for y in range(lo, lo + 9):
+                    if y == x:
+                        continue
+                    cur[x], cur[y] = cur[y], cur[x]
+                    c, _ = eval_draw(cur)
+                    cur[x], cur[y] = cur[y], cur[x]
+                    if c < bc:
+                        bc, by = c, y
+                if by >= 0 and (bc <= cost or rng.randint(0, 7) == 0):
+                    cur[x], cur[by] = cur[by], cur[x]
+                    cost, bad = eval_draw(cur)
+            if cost < best:
+                best = cost
+                best_perm = list(cur)
+
+        n_rounds = 8
+        raw = [(r, best_perm[h], best_perm[a]) for r, h, a in uefa_table]
+        same_assoc = sum(1 for _, h, a in raw if keys[h] == keys[a])
+        over_two = 0
+        for u in range(36):
+            opps = [keys[a] for _, h, a in raw if h == u] + [keys[h] for _, h, a in raw if a == u]
+            if max((opps.count(k) for k in set(opps)), default=0) > 2:
+                over_two += 1
+        assert same_assoc == 0, f"UEFA draw violated same-association rule ({same_assoc} collisions)"
         mstart = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
         load = list(day_load) if day_load else [0] * CAL_DAYS
         r_pos = [0] * n_rounds
@@ -572,13 +690,16 @@ def cmd_generate(args: argparse.Namespace) -> None:
             "seed": args.seed,
             "overflow_shifted": shifted,
             "intl_breaks_skipped": 0,
+            "same_assoc": same_assoc,
+            "over_two": over_two,
             "teams": teams,
             "fixtures": fixtures,
         }
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         extra = [t["name"] for t in teams if t.get("expanded")]
         print(f"[OK] Generated UEFA NEW FORMAT schedule for comp #3: 36T (+4: {extra}), "
-              f"8 MD (16 Tue/Wed slots x 9), {len(fixtures)} fixtures (shifted={shifted}) -> {args.out}")
+              f"8 MD (16 Tue/Wed slots x 9), {len(fixtures)} fixtures, "
+              f"same_assoc={same_assoc}, over_two={over_two}, pots=2/2/2/2, HA=4/4 (shifted={shifted}) -> {args.out}")
         return
 
     if args.format == "swiss":

@@ -441,12 +441,165 @@ static void retire_late_stock_ucl_groups(uintptr_t md) {
     exp_log("retired %u late-spawned stock UCL group (600..607) fixtures", retired);
 }
 
+static uint32_t normalize_assoc_cid(uint16_t dom_cid) {
+    /* Unify PES 2017 1st & 2nd tiers so e.g. Championship never draws Premier League */
+    switch (dom_cid) {
+        case 79u: return 17u; /* ENG: Championship -> Premier League */
+        case 82u: return 18u; /* ITA: Serie B -> Serie A */
+        case 80u: return 19u; /* ESP: Segunda -> LaLiga */
+        case 81u: return 20u; /* FRA: Ligue 2 -> Ligue 1 */
+        default:  return (uint32_t)dom_cid;
+    }
+}
+
+/* Build team_idx -> domestic association map by scanning all league comps (fmt==1, 10..24 clubs) */
+static void build_dom_assoc_map(uintptr_t md, uint32_t out_assoc[MD_TEAM_MAX]) {
+    memset(out_assoc, 0, MD_TEAM_MAX * sizeof(uint32_t));
+    uint32_t cnt = 0;
+    if (!safe_read_u32(md + MD_OFF_COMP_COUNT, &cnt) || cnt > MD_COMP_MAX) cnt = MD_COMP_MAX;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        uintptr_t cp = md + MD_OFF_COMPS + i * MD_COMP_STRIDE;
+        uint16_t cid = 0;
+        uint32_t fmt = 0, f21c = 0;
+        if (!safe_read_u16(cp, &cid) || cid == 0 || cid == 0xFFFFu) continue;
+        if (!safe_read_u32(cp + 0x5Cu, &fmt) || fmt != 1u) continue;
+        if (!safe_read_u32(cp + 0x21Cu, &f21c)) continue;
+        uint32_t nt = (f21c >> 16) & 0x7Fu;
+        if (nt < 10u || nt > 24u) continue;
+        uint32_t assoc = normalize_assoc_cid(cid);
+        for (uint32_t k = 0; k < nt; ++k) {
+            uint32_t pid = 0;
+            if (!safe_read_u32(cp + 0x148u + k * 4u, &pid) || pid == 0 || pid == 0xFFFFFFFFu) continue;
+            uint32_t idx = pid & 0x3FFFu;
+            if (idx < MD_TEAM_MAX && out_assoc[idx] == 0u) out_assoc[idx] = assoc;
+        }
+    }
+}
+
+static uint32_t assoc_for_team(const uint32_t assoc_map[MD_TEAM_MAX], uint32_t team_id) {
+    uint32_t idx = team_id & 0x3FFFu;
+    if (idx < MD_TEAM_MAX && assoc_map[idx] != 0u) return assoc_map[idx];
+    /* Rest-of-Europe club with no domestic league in ML: unique key so no false collision */
+    return 0x80000000u | idx;
+}
+
+/* Validate an existing cid=3 UEFA League Phase save against ALL UEFA + schedule invariants:
+ *   Returns 0 ONLY if 144 matches, 0 dups, 16 unique MDs, 0 same/adj-day conflicts,
+ *   0 same-association matches, and <=2 opponents from any single other association! */
+static int validate_existing_uefa_save(uintptr_t md, uint32_t *out_cnt, uint32_t *out_same_assoc,
+                                       uint32_t *out_over_two, uint32_t *out_dups, uint32_t *out_bad_md) {
+    uint32_t assoc_map[MD_TEAM_MAX];
+    build_dom_assoc_map(md, assoc_map);
+
+    uint32_t cnt = 0, dups = 0, same_assoc = 0, over_two = 0, bad_md = 0, adj_conflict = 0;
+    uint32_t mh[256], ma[256], mday[256];
+    uint32_t club_ids[64];
+    uint32_t club_opps[64][16];
+    uint8_t  club_on[64];
+    int16_t  club_days[64][16];
+    uint8_t  club_dn[64];
+    int      n_clubs = 0;
+    memset(club_on, 0, sizeof(club_on));
+    memset(club_dn, 0, sizeof(club_dn));
+
+    for (uint32_t i = 0; i < MD_MATCH_MAX; ++i) {
+        uintptr_t mp = md + MD_OFF_MATCHES + i * MD_MATCH_STRIDE;
+        uint16_t slot = 0xFFFFu, mcid = 0;
+        if (!safe_read_u16(mp, &slot) || slot == 0xFFFFu) continue;
+        safe_read_u16(mp + 4u, &mcid);
+        if (mcid != CID_UCL_GS) continue;
+        if (cnt >= 256u) { cnt++; continue; }
+        uint32_t h = *(const uint32_t *)(mp + 0x0Cu);
+        uint32_t a = *(const uint32_t *)(mp + 0x10u);
+        uint8_t mm = *(const uint8_t *)(mp + 0x0Au);
+        uint8_t dd = *(const uint8_t *)(mp + 0x0Bu);
+        static const int mstart[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+        int day_num = (mm >= 1 && mm <= 12) ? (mstart[mm - 1] + (int)(dd - 1)) : -1;
+
+        for (uint32_t p = 0; p < cnt; ++p) {
+            if ((mh[p] == h && ma[p] == a) || (mh[p] == a && ma[p] == h)) { dups++; break; }
+        }
+        mh[cnt] = h; ma[cnt] = a; mday[cnt] = (uint32_t)(day_num < 0 ? 999 : day_num);
+        cnt++;
+
+        uint32_t ah = assoc_for_team(assoc_map, h);
+        uint32_t aa = assoc_for_team(assoc_map, a);
+        if (ah == aa) same_assoc++;
+
+        /* Track opponents and dates per club */
+        uint32_t pair_t[2] = { h, a };
+        uint32_t pair_oa[2] = { aa, ah };
+        for (int side = 0; side < 2; ++side) {
+            int ci = -1;
+            for (int c = 0; c < n_clubs; ++c) if (club_ids[c] == pair_t[side]) { ci = c; break; }
+            if (ci < 0 && n_clubs < 64) { ci = n_clubs++; club_ids[ci] = pair_t[side]; }
+            if (ci >= 0) {
+                if (club_on[ci] < 16u) club_opps[ci][club_on[ci]++] = pair_oa[side];
+                if (day_num >= 0) {
+                    for (uint8_t j = 0; j < club_dn[ci]; ++j) {
+                        int diff = day_num - (int)club_days[ci][j];
+                        if (diff < 0) diff = -diff;
+                        if (diff <= 2) adj_conflict++;
+                    }
+                    if (club_dn[ci] < 16u) club_days[ci][club_dn[ci]++] = (int16_t)day_num;
+                }
+            }
+        }
+    }
+    (void)mday;
+
+    for (int c = 0; c < n_clubs; ++c) {
+        for (uint8_t j = 0; j < club_on[c]; ++j) {
+            int same = 0;
+            for (uint8_t k = 0; k < club_on[c]; ++k)
+                if (club_opps[c][k] == club_opps[c][j]) same++;
+            if (same > 2) { over_two++; break; }
+        }
+    }
+
+    /* Check COMP #3 MATCH_DAY count & uniqueness */
+    uintptr_t cp = find_comp_ptr(md, CID_UCL_GS);
+    uint32_t seen_md_mask = 0;
+    uint32_t n_mds = 0;
+    if (cp) {
+        uint32_t f214 = 0;
+        safe_read_u32(cp + 0x214u, &f214);
+        n_mds = (f214 >> 19) & 0x3Fu;
+        if (n_mds != 16u) bad_md++;
+        for (uint32_t k = 0; k < n_mds && k < 58u; ++k) {
+            uint32_t md_idx = 0;
+            safe_read_u32(cp + 0x60u + k * 4u, &md_idx);
+            if (md_idx >= MD_MATCH_DAY_MAX) { bad_md++; continue; }
+            uint16_t md_num_sh = 0;
+            safe_read_u16(md + MD_OFF_MATCH_DAYS + md_idx * MD_MATCH_DAY_STRIDE + 0x206u, &md_num_sh);
+            uint32_t md_num = (md_num_sh >> 10) & 0x3Fu;
+            if (md_num < 32u) {
+                if (seen_md_mask & (1u << md_num)) bad_md++;
+                seen_md_mask |= (1u << md_num);
+            }
+        }
+    } else {
+        bad_md++;
+    }
+
+    if (out_cnt) *out_cnt = cnt;
+    if (out_same_assoc) *out_same_assoc = same_assoc;
+    if (out_over_two) *out_over_two = over_two;
+    if (out_dups) *out_dups = dups;
+    if (out_bad_md) *out_bad_md = bad_md + adj_conflict;
+    return (cnt == EXP_UEFA_FIXTURES && dups == 0 && same_assoc == 0 &&
+            over_two == 0 && bad_md == 0 && adj_conflict == 0) ? 0 : 1;
+}
+
 static int collect_uefa_36(uintptr_t md, ExpState *st) {
     uintptr_t cp = find_comp_ptr(md, CID_UCL_GS);
     if (!cp) {
         exp_log_once("waiting: UCL comp #3 not loaded yet");
         return 0;
     }
+
+    uint32_t assoc_map[MD_TEAM_MAX];
+    build_dom_assoc_map(md, assoc_map);
 
     uint32_t f21c = 0;
     safe_read_u32(cp + 0x21Cu, &f21c);
@@ -466,8 +619,9 @@ static int collect_uefa_36(uintptr_t md, ExpState *st) {
         uint32_t idx = pid & 0x3FFFu;
         if (idx >= 16384u || used[idx]) continue;
         used[idx] = 1;
-        st->teams[count].team_id = pid;
-        st->teams[count].pot = (uint8_t)(count / 9);
+        st->teams[count].team_id  = pid;
+        st->teams[count].pot      = (uint8_t)(count / 9);
+        st->teams[count].assoc_id = assoc_for_team(assoc_map, pid);
         read_club_name(md, idx, st->teams[count].name);
         count++;
     }
@@ -483,8 +637,9 @@ static int collect_uefa_36(uintptr_t md, ExpState *st) {
         uint32_t idx = pid & 0x3FFFu;
         if (idx >= 16384u || used[idx]) continue;
         used[idx] = 1;
-        st->teams[count].team_id = pid;
-        st->teams[count].pot = 3;
+        st->teams[count].team_id  = pid;
+        st->teams[count].pot      = 3;
+        st->teams[count].assoc_id = assoc_for_team(assoc_map, pid);
         read_club_name(md, idx, st->teams[count].name);
         count++;
     }
@@ -539,14 +694,20 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
     st->cfg.start_year = (year > 2000) ? year : 2024;
 
     if (is_uefa) {
-        /* If reloading a save that ALREADY has >=100 cid=3 matches, dedup & adopt instead of re-injecting! */
+        /* Validate existing cid=3 save against ALL UEFA rules (144 matches, 0 dups, 16 unique MDs,
+         * 0 same/adj-day conflicts, 0 same-league matches, <=2 opponents per other association)!
+         * If ANY rule fails (e.g. old save with Arsenal vs Nottingham Forest / Man Utd!), RE-DRAW! */
         uint32_t existing_c3 = count_comp_matches(md, CID_UCL_GS);
         if (existing_c3 >= 100u) {
-            retire_late_stock_ucl_groups(md);
-            deduplicate_ucl_and_calendar(md);
-            exp_log("adopted existing UEFA #3 save (%u matches present) — dedup verified, zero re-inject",
-                    existing_c3);
-            return 0;
+            uint32_t vc = 0, vsa = 0, vo2 = 0, vdup = 0, vmd = 0;
+            if (validate_existing_uefa_save(md, &vc, &vsa, &vo2, &vdup, &vmd) == 0) {
+                retire_late_stock_ucl_groups(md);
+                deduplicate_ucl_and_calendar(md);
+                exp_log("adopted verified UEFA #3 save (%u matches: same_assoc=0 over_two=0 dups=0 bad_md=0)", vc);
+                return 0;
+            }
+            exp_log("existing UEFA #3 save VIOLATES rules (cnt=%u same_assoc=%u over_two=%u dups=%u bad_md/adj=%u) — RE-DRAWING cleanly!",
+                    vc, vsa, vo2, vdup, vmd);
         }
         if (!collect_uefa_36(md, st)) return -2;
     } else {
@@ -722,7 +883,12 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
 
     exp_compute_standings(st);
     write_native_standings(md, st);
-    if (is_uefa) deduplicate_ucl_and_calendar(md);
+    if (is_uefa) {
+        deduplicate_ucl_and_calendar(md);
+        int rsa = 0, ro2 = 0, rbp = 0, rbh = 0;
+        exp_uefa_check_rules(st, &rsa, &ro2, &rbp, &rbh);
+        exp_log("UEFA rules audit: same_assoc=%d over_two=%d bad_pots=%d bad_ha=%d", rsa, ro2, rbp, rbh);
+    }
 
     exp_log("native 5-table sync OK: mode=%s comp=#%u teams=%u retired=%u injected=%u/%u mds=%u",
             is_uefa ? "UEFA_36T" : "LEAGUE", cid, st->cfg.num_teams,
@@ -919,9 +1085,15 @@ static uint32_t __fastcall hook_league_creation_build(void *self_p, void *edx_un
                     tmp.cfg.comp_id = CID_UCL_GS;
                     tmp.cfg.num_teams = (uint8_t)n;
                     tmp.cfg.seed = g_ini.seed;
+                    uint32_t assoc_map[MD_TEAM_MAX];
+                    memset(assoc_map, 0, sizeof(assoc_map));
+                    uintptr_t md_live = get_ml_mode_data();
+                    if (md_live) build_dom_assoc_map(md_live, assoc_map);
                     for (uint32_t i = 0; i < n; ++i) {
-                        tmp.teams[i].team_id = ((const uint32_t *)(uintptr_t)t_begin)[i];
-                        tmp.teams[i].pot = (uint8_t)((i * 4u) / n);
+                        uint32_t tid = ((const uint32_t *)(uintptr_t)t_begin)[i];
+                        tmp.teams[i].team_id  = tid;
+                        tmp.teams[i].pot      = (uint8_t)((i * 4u) / n);
+                        tmp.teams[i].assoc_id = assoc_for_team(assoc_map, tid);
                         snprintf(tmp.teams[i].name, EXP_NAME_LEN, "T%02u", i);
                     }
                     uint16_t day_load[EXP_MAX_DAYS];
@@ -949,9 +1121,11 @@ static uint32_t __fastcall hook_league_creation_build(void *self_p, void *edx_un
                             }
                         }
                     }
+                    int rsa = 0, ro2 = 0, rbp = 0, rbh = 0;
+                    if (n == EXP_UEFA_TEAMS && grc == 0) exp_uefa_check_rules(&tmp, &rsa, &ro2, &rbp, &rbh);
                     LeaveCriticalSection(&g_lock);
-                    exp_log("LeagueCreation hook: generated %u native Swiss fixtures for cid=3 (N=%u, 16 MDs)",
-                            written, n);
+                    exp_log("LeagueCreation hook: generated %u native Swiss fixtures for cid=3 (N=%u, 16 MDs, same_assoc=%d over_two=%d)",
+                            written, n, rsa, ro2);
                     g_last_step = "idle";
                     return 1u;
                 }
@@ -1081,7 +1255,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         g_log_fp = fopen(log_path, "a");
         g_veh_handle = AddVectoredExceptionHandler(1, exp_veh_handler);
         load_ini(ini_path);
-        exp_log("pes17_expander native engine v2.2 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
+        exp_log("pes17_expander native engine v3.0 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
                 g_ini.enabled, g_ini.comp_id, g_ini.format, g_ini.teams);
         if (!g_ini.enabled) return TRUE;
         g_running = 1;

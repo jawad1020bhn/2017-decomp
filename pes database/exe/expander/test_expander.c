@@ -204,19 +204,56 @@ static void test_uefa_new_format(void) {
     exp_apply_preset(&st->cfg, 4); /* Official UEFA New Format 36T */
     assert(st->cfg.comp_id == 3 && st->cfg.format == EXP_FMT_UEFA_SWISS);
     exp_init_default_teams(st, EXP_UEFA_TEAMS);
+
+    /* Realistic heavy-country UEFA 36-club field:
+     * 6 ENG(17), 5 ESP(19), 5 ITA(18), 5 GER(50), 4 FRA(20), 3 POR(22), 2 NED(21), 6 RoE(0) */
+    static const uint32_t k_assocs[EXP_UEFA_TEAMS] = {
+        /* Pot 1 */ 17, 17, 19, 19, 18, 50, 50, 20, 22,
+        /* Pot 2 */ 17, 17, 19, 18, 18, 50, 20, 22, 21,
+        /* Pot 3 */ 17, 19, 18, 50, 20, 22, 21,  0,  0,
+        /* Pot 4 */ 17, 19, 18, 50, 20,  0,  0,  0,  0,
+    };
+    for (int i = 0; i < EXP_UEFA_TEAMS; i++) {
+        st->teams[i].assoc_id = k_assocs[i];
+        st->teams[i].pot      = (uint8_t)(i / 9);
+    }
+
     assert(exp_generate_uefa_new_format(st, NULL) == 0);
     assert(st->num_rounds == 8 && st->num_fixtures == 144);
 
-    /* Verify exact 9 Tue + 9 Wed split per matchday (every native MATCH_DAY <= 16) */
+    /* Verify ALL official UEFA League Phase rules! */
+    int same_assoc = -1, over_two = -1, bad_pots = -1, bad_ha = -1;
+    assert(exp_uefa_check_rules(st, &same_assoc, &over_two, &bad_pots, &bad_ha) == 0);
+    assert(same_assoc == 0 && over_two == 0 && bad_pots == 0 && bad_ha == 0);
+
+    /* Verify exact 9 Tue + 9 Wed split per matchday AND zero club double-booking within 2 days */
+    int team_days[EXP_UEFA_TEAMS][16];
+    int team_dcnt[EXP_UEFA_TEAMS];
+    memset(team_dcnt, 0, sizeof(team_dcnt));
     for (int r = 0; r < 8; r++) {
         int d_cnt = 0;
         int seen_days[4] = { -1, -1, -1, -1 };
         int day_matches[4] = { 0, 0, 0, 0 };
+        uint8_t seen_team[EXP_UEFA_TEAMS];
+        memset(seen_team, 0, sizeof(seen_team));
         for (uint32_t i = 0; i < st->num_fixtures; i++) {
-            if (st->fixtures[i].round_idx != r) continue;
+            const ExpFixture *f = &st->fixtures[i];
+            if (f->round_idx != r) continue;
+            assert(seen_team[f->home_idx] == 0 && seen_team[f->away_idx] == 0);
+            seen_team[f->home_idx] = 1;
+            seen_team[f->away_idx] = 1;
+            for (int side = 0; side < 2; side++) {
+                int t = side ? f->away_idx : f->home_idx;
+                for (int j = 0; j < team_dcnt[t]; j++) {
+                    int diff = f->day_idx - team_days[t][j];
+                    if (diff < 0) diff = -diff;
+                    assert(diff > 2); /* never play twice within 2 days! */
+                }
+                team_days[t][team_dcnt[t]++] = f->day_idx;
+            }
             int found = -1;
-            for (int k = 0; k < d_cnt; k++) if (seen_days[k] == st->fixtures[i].day_idx) found = k;
-            if (found < 0) { seen_days[d_cnt] = st->fixtures[i].day_idx; found = d_cnt++; }
+            for (int k = 0; k < d_cnt; k++) if (seen_days[k] == f->day_idx) found = k;
+            if (found < 0) { seen_days[d_cnt] = f->day_idx; found = d_cnt++; }
             day_matches[found]++;
         }
         assert(d_cnt == 2 && day_matches[0] == 9 && day_matches[1] == 9);
@@ -257,7 +294,7 @@ static void test_uefa_new_format(void) {
     assert(loaded->playoffs[0].winner_idx == st->playoffs[0].winner_idx);
     remove(tmp_path);
 
-    printf("  [OK] UEFA New Format 36T (144 fix, 8x[9 Tue + 9 Wed], 8 PO ties, EXP1 v3) OK\n");
+    printf("  [OK] UEFA New Format 36T (144 fix, 8x[9 Tue+9 Wed], same_assoc=0, max2/assoc, 1H+1A/pot, 4H+4A, EXP1 v4) OK\n");
     free(st);
     free(loaded);
 }
