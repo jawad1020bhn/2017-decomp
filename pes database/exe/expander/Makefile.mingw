@@ -1,0 +1,26 @@
+CC_HOST  ?= gcc
+CC_WIN32 ?= i686-w64-mingw32-gcc
+
+CFLAGS_COMMON = -std=c99 -O2 -Wall -Wextra -Werror
+CFLAGS_WIN32  = -std=c99 -O2 -Wall -Wextra -DWIN32 -D_WIN32 -D_WIN32_WINNT=0x0600
+# Zero D3D9 / GDI32 overlay dependencies — 100% native PES 2017 Konami UI!
+LDFLAGS_WIN32 = -shared -static-libgcc -Wl,--kill-at -luser32 -lkernel32
+
+.PHONY: all test win32 clean
+
+all: test
+
+test: expander_core.c expander_core.h test_expander.c
+	$(CC_HOST) $(CFLAGS_COMMON) -o test_expander expander_core.c test_expander.c
+	./test_expander
+
+win32: pes17_expander.asi
+
+pes17_expander.asi: expander_core.c expander_core.h pes17_expander_dll.c
+	$(CC_WIN32) $(CFLAGS_WIN32) -o pes17_expander.asi \
+		expander_core.c pes17_expander_dll.c \
+		$(LDFLAGS_WIN32)
+	cp -f pes17_expander.asi pes17_expander.dll
+
+clean:
+	rm -f test_expander pes17_expander.asi pes17_expander.dll
