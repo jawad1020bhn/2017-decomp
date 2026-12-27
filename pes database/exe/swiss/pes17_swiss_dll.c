@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "swiss_core.h"
+#include "pes17_swiss_overlay.h"
 
 /* ---------------- Verified PES 2017 1.04 / 1.05 Addresses ----------------
  * From MASTER_LEAGUE.md and COMPATIBILITY.md (.text/.data byte-identical
@@ -43,13 +44,18 @@
 #define ADDR_ADVANCE_COMP     0x036f928du /* void __cdecl fcn_036f928d(int comp_id) */
 
 /* Mode data offsets (from *(mode_object + 0x30)) */
+#define MD_OFF_TEAMS          0x00481be0u /* <= 654 x 0x520 (fcn_0381e428) */
 #define MD_OFF_COMPS          0x00552e80u /* 300 x 0x224 */
+#define MD_OFF_TEAM_COUNT     0x005fece0u /* u32 */
 #define MD_OFF_COMP_COUNT     0x005fece8u /* u32 */
 #define MD_OFF_MATCHES        0x006f154cu /* 9000 x 0x24c */
 #define MD_OFF_TODAY_DAY      0x00c2cbb0u /* u16 0..364 */
 #define MD_OFF_TODAY_YEAR     0x00c2cbb2u /* u16 */
 #define MD_OFF_RANKING        0x00cc84ccu /* 499 x 0x10 */
 #define MD_OFF_RANK_COUNT     0x00ccad6cu /* 0xcc84cc + 0x28a0 */
+
+#define TEAM_STRIDE           0x520u
+#define MAX_TEAMS             654u
 
 #define COMP_STRIDE           0x224u
 #define MAX_COMPS             300u
@@ -72,7 +78,9 @@ typedef struct {
     int  auto_expand_to_36;
     int  enforce_nation_rule;
     int  log_enabled;
-    int  hotkey_export_vk; /* default VK_F9 (0x78) */
+    int  overlay_enabled;
+    int  overlay_toggle_vk; /* default VK_TAB (0x09) */
+    int  hotkey_export_vk;  /* default VK_F9 (0x78) */
     int  md_month[SWISS_MATCHDAYS];
     int  md_day[SWISS_MATCHDAYS];
     int  po_leg1_month;
@@ -132,6 +140,8 @@ static void load_config(HMODULE self) {
     g_cfg.auto_expand_to_36   = GetPrivateProfileIntA("swiss", "auto_expand_to_36", 1, ini);
     g_cfg.enforce_nation_rule = GetPrivateProfileIntA("swiss", "enforce_nation_rule", 1, ini);
     g_cfg.log_enabled         = GetPrivateProfileIntA("swiss", "log_enabled", 1, ini);
+    g_cfg.overlay_enabled     = GetPrivateProfileIntA("swiss", "overlay_enabled", 1, ini);
+    g_cfg.overlay_toggle_vk   = GetPrivateProfileIntA("swiss", "overlay_toggle_vk", VK_TAB, ini);
     g_cfg.hotkey_export_vk    = GetPrivateProfileIntA("swiss", "hotkey_export_vk", VK_F9, ini);
 
     /* Matchday dates: MD1-MD6 match stock PES 2017 UCL dates; MD7-MD8 sit in late Jan */
@@ -246,6 +256,25 @@ static void free_match_record(uintptr_t md, uint16_t slot) {
 
 /* ---------------- Collect 36 UCL Clubs ---------------- */
 
+static void read_club_name(uintptr_t md, uint16_t idx, char out[32]) {
+    snprintf(out, 32, "Club_%03u", idx);
+    if (idx >= MAX_TEAMS) return;
+    const uint8_t *t = (const uint8_t *)(md + MD_OFF_TEAMS + (size_t)idx * TEAM_STRIDE);
+    if (IsBadReadPtr(t + 0x4a, 32)) return;
+    char tmp[32];
+    int len = 0;
+    for (int i = 0; i < 31; ++i) {
+        unsigned char c = t[0x4a + i];
+        if (c == 0) break;
+        if (c < 0x20 || c > 0x7e) { len = 0; break; }
+        tmp[len++] = (char)c;
+    }
+    if (len >= 2) {
+        tmp[len] = '\0';
+        snprintf(out, 32, "%s", tmp);
+    }
+}
+
 static uint16_t lookup_rank_pos(uintptr_t md, uint16_t table_idx) {
     if (IsBadReadPtr((const void *)(md + MD_OFF_RANK_COUNT), 4)) return 999;
     uint32_t rcnt = *(const uint32_t *)(md + MD_OFF_RANK_COUNT);
@@ -286,7 +315,7 @@ static int collect_ucl_36(uintptr_t md, SwissTeam out[SWISS_NUM_TEAMS]) {
         out[count].table_idx = idx;
         out[count].rank_pos  = lookup_rank_pos(md, idx);
         out[count].is_expansion = 0;
-        snprintf(out[count].name, sizeof(out[count].name), "Club_%03u", idx);
+        read_club_name(md, idx, out[count].name);
         count++;
     }
 
@@ -305,7 +334,7 @@ static int collect_ucl_36(uintptr_t md, SwissTeam out[SWISS_NUM_TEAMS]) {
             out[count].table_idx = idx;
             out[count].rank_pos  = *(const uint16_t *)(r + 4);
             out[count].is_expansion = 1;
-            snprintf(out[count].name, sizeof(out[count].name), "Club_%03u", idx);
+            read_club_name(md, idx, out[count].name);
             count++;
         }
     }
@@ -379,6 +408,10 @@ static void apply_swiss_season(uintptr_t md) {
     swiss_state_save(&g_state, g_cfg.state_path);
     swiss_export_txt(&g_state, g_cfg.export_txt);
     swiss_export_csv(&g_state, g_cfg.export_csv);
+    swiss_overlay_update_state(&g_state);
+    if (g_cfg.overlay_enabled) {
+        swiss_overlay_set_mode(SWISS_OVERLAY_TABLE);
+    }
     swiss_log("Built UCL Swiss League Phase %u/%u: freed=%d stock, wrote=%d/144 Swiss matches",
               cur_year, cur_year + 1, freed, written);
 }
@@ -455,6 +488,7 @@ static void sync_results_and_advance(uintptr_t md) {
         swiss_state_save(&g_state, g_cfg.state_path);
         swiss_export_txt(&g_state, g_cfg.export_txt);
         swiss_export_csv(&g_state, g_cfg.export_csv);
+        swiss_overlay_update_state(&g_state);
     }
 }
 
@@ -568,13 +602,31 @@ static void remove_hook(void) {
 
 static DWORD WINAPI worker_thread(LPVOID unused) {
     (void)unused;
+    /* Initialize D3D9 overlay outside DllMain loader lock */
+    if (g_cfg.overlay_enabled) {
+        Sleep(1500);
+        if (InterlockedCompareExchange(&g_running, 1, 1) == 1) {
+            swiss_overlay_init(swiss_log);
+            EnterCriticalSection(&g_lock);
+            if (g_state.phase != SWISS_PHASE_IDLE) {
+                swiss_overlay_update_state(&g_state);
+            }
+            LeaveCriticalSection(&g_lock);
+        }
+    }
+
     int tick = 0;
     while (InterlockedCompareExchange(&g_running, 1, 1) == 1) {
-        Sleep(1000); /* 1 Hz menu poll — zero impact on gameplay FPS */
+        Sleep(150); /* Light menu hotkey poll — zero impact on gameplay FPS */
         tick++;
 
+        if (g_cfg.overlay_enabled && g_cfg.overlay_toggle_vk &&
+            (GetAsyncKeyState(g_cfg.overlay_toggle_vk) & 1)) {
+            swiss_overlay_cycle_mode();
+        }
+
         int force = (g_cfg.hotkey_export_vk && (GetAsyncKeyState(g_cfg.hotkey_export_vk) & 1));
-        if (force || (tick % 3 == 0)) {
+        if (force || (tick % 20 == 0)) {
             EnterCriticalSection(&g_lock);
             uintptr_t md = get_ml_mode_data();
             if (md) {
@@ -656,6 +708,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
             g_worker = NULL;
         }
         remove_hook();
+        swiss_overlay_shutdown();
         DeleteCriticalSection(&g_lock);
     }
     return TRUE;
