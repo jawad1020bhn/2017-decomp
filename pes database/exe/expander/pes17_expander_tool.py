@@ -684,18 +684,18 @@ def cmd_patch_save(args: argparse.Namespace) -> None:
             a_id = teams[fx["away_idx"]].get("packed_id", teams[fx["away_idx"]]["id"])
             yy, mm, dd = map(int, fx["date"].split("-"))
 
-            # 1) MATCH record (with bit 13 = 0x2000 ACTIVE FLAG!)
+            # 1) MATCH record (with bit 13 = 0x2000 ACTIVE FLAG, unique used_mds 0..15 per fcn_038e09f3!)
             moff = OFF_MATCHES + slot * MATCH_STRIDE
             data[moff : moff + 0x24] = b"\x00" * 0x24
             struct.pack_into("<HHH", data, moff + 0x00, slot, 0, cid)
-            struct.pack_into("<H", data, moff + 0x06, (r & 0x0FFF) | 0x2000)
+            struct.pack_into("<H", data, moff + 0x06, (used_mds & 0x0FFF) | 0x2000)
             struct.pack_into("<HBB", data, moff + 0x08, yy, mm, dd)
             struct.pack_into("<II", data, moff + 0x0C, h_id, a_id)
             struct.pack_into("<H", data, moff + 0x1C, 0xFFFF)
 
             # 2) MATCH_DAY entry (exact 0x20-byte layout verified on Comp 17!)
             ep = md_base + 4 + e_cnt * 0x20
-            struct.pack_into("<IIHHHH", data, ep, h_id, a_id, slot, 0xFFFF, cid, (r & 0x3F) | ((e_cnt & 0x3F) << 6))
+            struct.pack_into("<IIHHHH", data, ep, h_id, a_id, slot, 0xFFFF, cid, (used_mds & 0x3F) | ((e_cnt & 0x3F) << 6))
             struct.pack_into("<4I", data, ep + 0x10, MD_EMPTY_SENTINEL, MD_EMPTY_SENTINEL, MD_EMPTY_SENTINEL, MD_EMPTY_SENTINEL)
 
             # 3) CALENDAR link
@@ -705,7 +705,7 @@ def cmd_patch_save(args: argparse.Namespace) -> None:
             e_cnt += 1
             injected += 1
 
-        struct.pack_into("<HH", data, md_base + 0x204, e_cnt, (r & 0x3F) << 10)
+        struct.pack_into("<HH", data, md_base + 0x204, e_cnt, (used_mds & 0x3F) << 10)
         struct.pack_into("<I", data, coff + 0x60 + used_mds * 4, md_idx)
         used_mds += 1
 
@@ -763,14 +763,17 @@ def cmd_verify(args: argparse.Namespace) -> None:
         coff = find_comp_offset(data, cid)
         assert coff is not None, f"comp #{cid} not found"
         n_mds = (struct.unpack_from("<I", data, coff + 0x214)[0] >> 19) & 0x3F
+        seen_md_nums = set()
         for k in range(n_mds):
             md_idx = struct.unpack_from("<I", data, coff + 0x60 + k * 4)[0]
             md_base = OFF_MATCH_DAYS + md_idx * MATCH_DAY_STRIDE
             mcid = struct.unpack_from("<H", data, md_base)[0]
             mcnt, rnd_sh = struct.unpack_from("<HH", data, md_base + 0x204)
-            if mcid != cid:
+            md_num = rnd_sh >> 10
+            if mcid != cid or md_num in seen_md_nums:
                 md_mismatch += 1
                 continue
+            seen_md_nums.add(md_num)
             for e in range(min(mcnt, MD_MAX_ENTRIES)):
                 ep = md_base + 4 + e * 0x20
                 h_id, a_id, slot, _, ecid, _ = struct.unpack_from("<IIHHHH", data, ep)

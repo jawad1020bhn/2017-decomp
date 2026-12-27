@@ -74,9 +74,18 @@
 #define EXPECT_ON_ENTER_ADDR      0x0323a885u
 #define EXPECT_DRAW_ROW_ADDR      0x0323a5bcu
 
+/* Verified process::LeagueCreation vtable (classes.tsv.xz + 037.c.xz) */
+/* Inspired by FL27's generator-time schedule hook, using a 100% pure 32-bit vtable swap! */
+#define ADDR_VTABLE_LEAGUE_CREATE 0x02138c00u
+#define VT_LC_IDX_DTOR            0
+#define VT_LC_IDX_BUILD           1
+#define EXPECT_LC_DTOR_ADDR       0x0376f475u
+#define EXPECT_LC_BUILD_ADDR      0x037741b4u
+
 typedef void *(__fastcall *StandingsDtorFn)(void *self, void *edx_unused, int flags);
 typedef void  (__fastcall *StandingsOnEnterFn)(void *self, void *edx_unused);
 typedef void  (__fastcall *StandingsDrawRowFn)(void *self, void *edx_unused, void *row_widget, int row_idx);
+typedef uint32_t (__fastcall *LeagueCreateBuildFn)(void *self, void *edx_unused, uint32_t comp_id);
 
 typedef struct {
     int      enabled;
@@ -110,6 +119,9 @@ static int                 g_vt_hooked  = 0;
 static StandingsDtorFn     g_orig_dtor     = NULL;
 static StandingsOnEnterFn  g_orig_on_enter = NULL;
 static StandingsDrawRowFn  g_orig_draw_row = NULL;
+
+static int                  g_lc_hooked    = 0;
+static LeagueCreateBuildFn  g_orig_lc_build = NULL;
 
 static void exp_log(const char *fmt, ...) {
     if (!g_log_fp) return;
@@ -669,7 +681,7 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
                 memset((void *)mp, 0, 0x24u);
                 *(uint16_t *)(mp + 0x00u) = slot;
                 *(uint16_t *)(mp + 0x04u) = cid;
-                *(uint16_t *)(mp + 0x06u) = (uint16_t)((r & 0x0FFFu) | 0x2000u);
+                *(uint16_t *)(mp + 0x06u) = (uint16_t)((used_mds & 0x0FFFu) | 0x2000u);
                 *(uint16_t *)(mp + 0x08u) = f->year;
                 *(uint8_t  *)(mp + 0x0Au) = f->month;
                 *(uint8_t  *)(mp + 0x0Bu) = f->day;
@@ -683,7 +695,7 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
                 *(uint16_t *)(ep + 0x08u) = slot;
                 *(uint16_t *)(ep + 0x0Au) = 0xFFFFu;
                 *(uint16_t *)(ep + 0x0Cu) = cid;
-                *(uint16_t *)(ep + 0x0Eu) = (uint16_t)((r & 0x3Fu) | ((e_cnt & 0x3Fu) << 6));
+                *(uint16_t *)(ep + 0x0Eu) = (uint16_t)((used_mds & 0x3Fu) | ((e_cnt & 0x3Fu) << 6));
                 for (int z = 0; z < 4; ++z) *(uint32_t *)(ep + 0x10u + z * 4u) = 0x07F7FFFFu;
 
                 ((int16_t *)dp)[dcnt] = (int16_t)slot;
@@ -695,7 +707,7 @@ static int sync_native_5_tables(uintptr_t md, ExpState *st) {
                 injected++;
             }
             *(uint16_t *)(mdp + 0x204u) = e_cnt;
-            *(uint16_t *)(mdp + 0x206u) = (uint16_t)((r & 0x3Fu) << 10);
+            *(uint16_t *)(mdp + 0x206u) = (uint16_t)((used_mds & 0x3Fu) << 10);
             *(uint32_t *)(cp + 0x60u + used_mds * 4u) = (uint32_t)md_idx;
             used_mds++;
         }
@@ -782,15 +794,19 @@ static void __fastcall hook_standings_on_enter(void *self, void *edx_unused) {
 
     g_last_step = "standings_on_enter_post";
     if (is_uefa_view && safe_write_ok((uintptr_t)self + 0x78u, 12u)) {
-        /* Safe integer zone bars: 1..8 Green (R16), 9..24 Blue (Play-off), 25..32+ Out */
+        /* Verified from fcn_0323a1e1 + fcn_03239fd3 (cmnIconRankPromotion, mode 0):
+         *   rank < 8  (1..8)   -> icon_compe_0 (Direct Round of 16)
+         *   rank < 8  (skip)   -> (prevents icon_compe_0 on 9..24!)
+         *   rank < 24 (9..24)  -> icon_compe_1 (Knockout Play-offs)
+         *   rank >= 24 (25..36)-> off          (Eliminated) */
         *(uint32_t *)((uintptr_t)self + 0x78u) = 8u;
-        *(uint32_t *)((uintptr_t)self + 0x7Cu) = 24u;
-        *(uint32_t *)((uintptr_t)self + 0x80u) = 0xFFFFFFFFu;
+        *(uint32_t *)((uintptr_t)self + 0x7Cu) = 8u;
+        *(uint32_t *)((uintptr_t)self + 0x80u) = 24u;
         uint32_t obj58 = 0, vb = 0, ve = 0;
         safe_read_u32((uintptr_t)self + 0x58u, &obj58);
         safe_read_u32((uintptr_t)self + 0x60u, &vb);
         safe_read_u32((uintptr_t)self + 0x64u, &ve);
-        exp_log("standings OnEnter OK: cid=3 obj58=0x%08lx vec=%u items",
+        exp_log("standings OnEnter OK: cid=3 obj58=0x%08lx vec=%u items zones=8/8/24",
                 (unsigned long)obj58, (ve >= vb) ? ((ve - vb) / 4u) : 0u);
     }
     g_last_step = "idle";
@@ -834,7 +850,142 @@ static int install_standings_vtable_hook(void) {
 
     VirtualProtect(vt, (VT_IDX_DRAW_ROW + 1) * sizeof(uintptr_t), old_prot, &old_prot);
     g_vt_hooked = 1;
-    exp_log("native MenuModeCmnStandingsMenu hook installed (verified v1.04 addrs, safe mode)");
+    exp_log("native MenuModeCmnStandingsMenu hook installed (verified v1.04 addrs, zones=8/8/24)");
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* FL27-Inspired Native Schedule Generator Hook (process::LeagueCreation)    */
+/* Pure 32-bit vtable swap @ 0x02138c00 (zero inline bytes, exact check!)    */
+/* Layout of `this` verified from fcn_0376f475 & fcn_03774725:               */
+/*   this+0x04..0x0C: vector<Grid2D>  (legs; each Grid2D = vec<vec<int32>>)  */
+/*   this+0x14..0x1C: vector<uint32>  (team IDs)                             */
+/* Returning 1 with cells=-1 emits ZERO stock 600..607 group matches!        */
+/* Writing md=0..15 (9 matches/MD) lets Konami's own emitter build cid=3!    */
+/* ------------------------------------------------------------------------- */
+
+static void clear_lc_grids(uintptr_t self) {
+    uint32_t g_begin = 0, g_end = 0;
+    if (!safe_read_u32(self + 0x04u, &g_begin) || !safe_read_u32(self + 0x08u, &g_end)) return;
+    if (!g_begin || g_end <= g_begin || ((g_end - g_begin) & 0xFu) != 0) return;
+    uint32_t n_legs = (g_end - g_begin) / 16u;
+    if (n_legs > 8u) return;
+    for (uint32_t l = 0; l < n_legs; ++l) {
+        uint32_t r_begin = 0, r_end = 0;
+        if (!safe_read_u32(g_begin + l * 16u, &r_begin) || !safe_read_u32(g_begin + l * 16u + 4u, &r_end)) continue;
+        if (!r_begin || r_end <= r_begin || ((r_end - r_begin) & 0xFu) != 0) continue;
+        uint32_t n_rows = (r_end - r_begin) / 16u;
+        if (n_rows > 64u) continue;
+        for (uint32_t h = 0; h < n_rows; ++h) {
+            uint32_t c_begin = 0, c_end = 0;
+            if (!safe_read_u32(r_begin + h * 16u, &c_begin) || !safe_read_u32(r_begin + h * 16u + 4u, &c_end)) continue;
+            if (!c_begin || c_end <= c_begin || ((c_end - c_begin) & 3u) != 0) continue;
+            uint32_t n_cols = (c_end - c_begin) / 4u;
+            if (n_cols > 64u || !safe_write_ok(c_begin, n_cols * 4u)) continue;
+            int32_t *cells = (int32_t *)(uintptr_t)c_begin;
+            for (uint32_t a = 0; a < n_cols; ++a) cells[a] = -1;
+        }
+    }
+}
+
+static uint32_t __fastcall hook_league_creation_build(void *self_p, void *edx_unused, uint32_t comp_id) {
+    (void)edx_unused;
+    g_last_step = "league_creation_build";
+    uint32_t cid = comp_id & 0xFFFFu;
+    uintptr_t self = (uintptr_t)self_p;
+
+    if (g_ini.format == EXP_FMT_UEFA_SWISS) {
+        /* 1) Suppress stock UCL groups 600..607 AT GENERATION TIME (zero races, zero duplicates!) */
+        if (cid >= CID_UCL_GROUP_A && cid <= CID_UCL_GROUP_H) {
+            clear_lc_grids(self);
+            exp_log("LeagueCreation hook: suppressed stock UCL group #%u (zero dups!)", cid);
+            g_last_step = "idle";
+            return 1u;
+        }
+
+        /* 2) If engine ever invokes LeagueCreation directly for cid=3 with N >= 16 teams, fill Swiss grid natively! */
+        if (cid == CID_UCL_GS) {
+            uint32_t t_begin = 0, t_end = 0, g_begin = 0, g_end = 0;
+            if (safe_read_u32(self + 0x14u, &t_begin) && safe_read_u32(self + 0x18u, &t_end) &&
+                safe_read_u32(self + 0x04u, &g_begin) && safe_read_u32(self + 0x08u, &g_end) &&
+                t_begin && t_end > t_begin && g_begin && g_end > g_begin) {
+                uint32_t n = (t_end - t_begin) / 4u;
+                if (n >= 16u && n <= EXP_MAX_TEAMS && !IsBadReadPtr((const void *)(uintptr_t)t_begin, n * 4u)) {
+                    clear_lc_grids(self);
+                    EnterCriticalSection(&g_lock);
+                    ExpState tmp;
+                    exp_config_default(&tmp.cfg);
+                    exp_apply_preset(&tmp.cfg, 4);
+                    tmp.cfg.comp_id = CID_UCL_GS;
+                    tmp.cfg.num_teams = (uint8_t)n;
+                    tmp.cfg.seed = g_ini.seed;
+                    for (uint32_t i = 0; i < n; ++i) {
+                        tmp.teams[i].team_id = ((const uint32_t *)(uintptr_t)t_begin)[i];
+                        tmp.teams[i].pot = (uint8_t)((i * 4u) / n);
+                        snprintf(tmp.teams[i].name, EXP_NAME_LEN, "T%02u", i);
+                    }
+                    uint16_t day_load[EXP_MAX_DAYS];
+                    memset(day_load, 0, sizeof(day_load));
+                    int grc = (n == EXP_UEFA_TEAMS) ? exp_generate_uefa_new_format(&tmp, day_load)
+                                                    : exp_generate_schedule(&tmp, day_load);
+                    uint32_t written = 0;
+                    if (grc == 0) {
+                        uint32_t r_begin = 0;
+                        safe_read_u32(g_begin, &r_begin);
+                        /* Split each round into 2 unique matchdays (9 Tue + 9 Wed) -> md 0..15 */
+                        uint32_t round_seen[EXP_MAX_ROUNDS];
+                        memset(round_seen, 0, sizeof(round_seen));
+                        for (uint32_t i = 0; i < tmp.num_fixtures; ++i) {
+                            const ExpFixture *f = &tmp.fixtures[i];
+                            uint32_t h = f->home_idx, a = f->away_idx;
+                            if (h >= n || a >= n || f->round_idx >= EXP_MAX_ROUNDS) continue;
+                            uint32_t half = (round_seen[f->round_idx]++ >= 9u) ? 1u : 0u;
+                            int32_t  md_slot = (int32_t)(f->round_idx * 2u + half);
+                            uint32_t c_begin = 0;
+                            if (safe_read_u32(r_begin + h * 16u, &c_begin) && c_begin &&
+                                safe_write_ok(c_begin + a * 4u, 4u)) {
+                                *(int32_t *)(uintptr_t)(c_begin + a * 4u) = md_slot;
+                                written++;
+                            }
+                        }
+                    }
+                    LeaveCriticalSection(&g_lock);
+                    exp_log("LeagueCreation hook: generated %u native Swiss fixtures for cid=3 (N=%u, 16 MDs)",
+                            written, n);
+                    g_last_step = "idle";
+                    return 1u;
+                }
+            }
+        }
+    }
+
+    uint32_t rc = g_orig_lc_build ? g_orig_lc_build(self_p, NULL, comp_id) : 0u;
+    g_last_step = "idle";
+    return rc;
+}
+
+static int install_league_creation_vtable_hook(void) {
+    if (g_lc_hooked) return 0;
+    uintptr_t *vt = (uintptr_t *)(uintptr_t)ADDR_VTABLE_LEAGUE_CREATE;
+    if (IsBadReadPtr(vt, 2 * sizeof(uintptr_t))) {
+        exp_log("LeagueCreation hook skipped: 0x%08lx unreadable", (unsigned long)ADDR_VTABLE_LEAGUE_CREATE);
+        return -1;
+    }
+    uintptr_t dtor_a  = vt[VT_LC_IDX_DTOR];
+    uintptr_t build_a = vt[VT_LC_IDX_BUILD];
+    if (dtor_a != EXPECT_LC_DTOR_ADDR || build_a != EXPECT_LC_BUILD_ADDR) {
+        exp_log("LeagueCreation hook SKIPPED (EXE mismatch): dtor=0x%08lx build=0x%08lx",
+                (unsigned long)dtor_a, (unsigned long)build_a);
+        return -2;
+    }
+    DWORD old_prot = 0;
+    if (!VirtualProtect(vt, 2 * sizeof(uintptr_t), PAGE_READWRITE, &old_prot))
+        return -3;
+    g_orig_lc_build = (LeagueCreateBuildFn)build_a;
+    vt[VT_LC_IDX_BUILD] = (uintptr_t)&hook_league_creation_build;
+    VirtualProtect(vt, 2 * sizeof(uintptr_t), old_prot, &old_prot);
+    g_lc_hooked = 1;
+    exp_log("native process::LeagueCreation hook installed (0x02138c04, FL27-inspired zero-dup)");
     return 0;
 }
 
@@ -885,6 +1036,7 @@ static DWORD WINAPI worker_thread(LPVOID param) {
     }
 
     install_standings_vtable_hook();
+    install_league_creation_vtable_hook();
 
     while (g_running) {
         uintptr_t md = get_ml_mode_data();
@@ -929,7 +1081,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         g_log_fp = fopen(log_path, "a");
         g_veh_handle = AddVectoredExceptionHandler(1, exp_veh_handler);
         load_ini(ini_path);
-        exp_log("pes17_expander native engine v2.1 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
+        exp_log("pes17_expander native engine v2.2 loaded (enabled=%d comp=%d fmt=%d teams=%d)",
                 g_ini.enabled, g_ini.comp_id, g_ini.format, g_ini.teams);
         if (!g_ini.enabled) return TRUE;
         g_running = 1;
