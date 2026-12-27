@@ -1,0 +1,57 @@
+name: Build PES 2017 ML Season Expander DLL
+
+on:
+  push:
+    paths:
+      - 'pes database/exe/expander/**'
+      - '.github/workflows/build-expander-dll.yml'
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & run expander_core unit/stress tests
+        working-directory: 'pes database/exe/expander'
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror expander_core.c test_expander.c -o test_expander
+          ./test_expander
+      - name: Verify real ML save 5-table native audit, generate, replace-comp, patch & verify
+        run: |
+          SAVE="pes database/exe/ML saves/ML00000013 (after)"
+          TOOL="pes database/exe/expander/pes17_expander_tool.py"
+          python3 "$TOOL" audit "$SAVE"
+          python3 "$TOOL" audit-comp "$SAVE" 17
+          python3 "$TOOL" generate --format rr --teams 20 --legs 2 --comp-id 17 --save "$SAVE" --out /tmp/exp_c17.json
+          python3 "$TOOL" patch-save "$SAVE" /tmp/ML_EXP_C17 --schedule /tmp/exp_c17.json --replace-comp
+          python3 "$TOOL" verify /tmp/ML_EXP_C17 --comp-id 17
+          python3 "$TOOL" generate --format swiss --teams 24 --rounds 8 --comp-id 79 --save "$SAVE" --out /tmp/exp_c79_sw.json
+          python3 "$TOOL" patch-save /tmp/ML_EXP_C17 /tmp/ML_EXP_CI --schedule /tmp/exp_c79_sw.json --replace-comp
+          python3 "$TOOL" verify /tmp/ML_EXP_CI --comp-id 79
+          python3 "$TOOL" verify /tmp/ML_EXP_CI --comp-id 17
+
+  build-win32-dll:
+    needs: test-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64 (32-bit Windows toolchain)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64-i686-dev gcc-mingw-w64-i686
+      - name: Cross-compile pes17_expander.dll and pes17_expander.asi
+        working-directory: 'pes database/exe/expander'
+        run: |
+          make -f Makefile.mingw win32
+          file pes17_expander.dll pes17_expander.asi
+      - name: Upload Windows DLL/ASI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pes17-expander-win32
+          path: |
+            pes database/exe/expander/pes17_expander.dll
+            pes database/exe/expander/pes17_expander.asi
+            pes database/exe/expander/pes17_expander.ini
+            pes database/exe/expander/pes17_expander_tool.py
+            pes database/exe/expander/README.md
