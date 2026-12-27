@@ -495,13 +495,16 @@ static void sync_results_and_advance(uintptr_t md) {
 /* ---------------- Hook on fcn_036f928d ---------------- */
 
 static void __cdecl hook_advance_comp(int32_t comp_id) {
+    uint16_t cid = (uint16_t)(comp_id & 0xffff);
+    if (cid == CID_UCL_PLAYOFF || cid == CID_UCL_GS || cid == CID_UCL_KO) {
+        swiss_log("hook_advance_comp ENTER cid=%u", cid);
+    }
     /* Let stock PES 2017 create/advance the competition normally first */
     if (g_orig_advance) {
         g_orig_advance(comp_id);
     }
     if (!g_cfg.enabled) return;
 
-    uint16_t cid = (uint16_t)(comp_id & 0xffff);
     if (cid == CID_UCL_PLAYOFF || cid == CID_UCL_GS) {
         EnterCriticalSection(&g_lock);
         uintptr_t md = get_ml_mode_data();
@@ -514,6 +517,41 @@ static void __cdecl hook_advance_comp(int32_t comp_id) {
         }
         LeaveCriticalSection(&g_lock);
     }
+}
+
+/* Forensic crash logger: writes exact faulting EIP, module+offset, and addr to pes17_swiss.log */
+static PVOID g_veh = NULL;
+static volatile LONG g_crash_logs = 0;
+static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_STACK_OVERFLOW &&
+        code != EXCEPTION_PRIV_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (InterlockedIncrement(&g_crash_logs) > 8) return EXCEPTION_CONTINUE_SEARCH;
+    uintptr_t eip = (uintptr_t)ep->ContextRecord->Eip;
+    uintptr_t addr = (ep->ExceptionRecord->NumberParameters >= 2)
+                         ? (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    HMODULE mod = NULL;
+    char modname[MAX_PATH] = "unknown";
+    uintptr_t off = eip;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)eip, &mod) && mod) {
+        GetModuleFileNameA(mod, modname, MAX_PATH);
+        char *sl = strrchr(modname, '\\');
+        if (sl) memmove(modname, sl + 1, strlen(sl));
+        off = eip - (uintptr_t)mod;
+    }
+    swiss_log("CRASH code=0x%08lx eip=0x%08x (%s+0x%x) access=0x%08x eax=0x%08x ecx=0x%08x esp=0x%08x",
+              (unsigned long)code, (unsigned)eip, modname, (unsigned)off, (unsigned)addr,
+              (unsigned)ep->ContextRecord->Eax, (unsigned)ep->ContextRecord->Ecx,
+              (unsigned)ep->ContextRecord->Esp);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 /* Safe x86 prologue length detector (accepts both MSVC 8B EC and 89 E5 mov ebp,esp) */
@@ -692,6 +730,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
         swiss_log("pes17_swiss v%u loaded (enabled=%d, expand36=%d, nation=%d)",
                   SWISS_STATE_VERSION, g_cfg.enabled, g_cfg.auto_expand_to_36, g_cfg.enforce_nation_rule);
         if (g_cfg.enabled) {
+            g_veh = AddVectoredExceptionHandler(1, crash_veh);
             if (swiss_state_load(&g_state, g_cfg.state_path)) {
                 swiss_log("Loaded persisted Swiss state (season %u/%u, phase=%u)",
                           g_state.season_year, g_state.season_year + 1, g_state.phase);
@@ -709,6 +748,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
         }
         remove_hook();
         swiss_overlay_shutdown();
+        if (g_veh) {
+            RemoveVectoredExceptionHandler(g_veh);
+            g_veh = NULL;
+        }
         DeleteCriticalSection(&g_lock);
     }
     return TRUE;

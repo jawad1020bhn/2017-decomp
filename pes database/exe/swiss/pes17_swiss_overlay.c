@@ -416,11 +416,12 @@ static void release_gpu(void) {
 
 static HRESULT WINAPI hook_reset(IDirect3DDevice9 *dev, D3DPRESENT_PARAMETERS *pp) {
     if (dev == g_dev) release_gpu();
-    return g_orig_reset(dev, pp);
+    return g_orig_reset ? g_orig_reset(dev, pp) : D3DERR_INVALIDCALL;
 }
 
 static HRESULT WINAPI hook_present(IDirect3DDevice9 *dev, const RECT *src, const RECT *dst,
                                    HWND wnd, const RGNDATA *dirty) {
+    if (!g_orig_present) return D3D_OK;
     LONG mode = InterlockedCompareExchange(&g_ov_mode, 0, 0);
     if (mode != SWISS_OVERLAY_HIDDEN && dev) {
         if (g_dev != dev) {
@@ -502,7 +503,8 @@ static size_t d3d_prologue_len(const uint8_t *p) {
 }
 
 static int patch_fn(uint8_t *target, void *detour, uint8_t *orig_buf,
-                    size_t *out_len, uint8_t **out_tramp, const char *name) {
+                    size_t *out_len, uint8_t **out_tramp, void **out_orig_fn,
+                    const char *name) {
     if (!target || IsBadReadPtr(target, 16)) return 0;
     size_t len = d3d_prologue_len(target);
     if (len < 5) {
@@ -518,8 +520,17 @@ static int patch_fn(uint8_t *target, void *detour, uint8_t *orig_buf,
     int32_t rel_back = (int32_t)((uintptr_t)(target + len) - (uintptr_t)(tr + len + 5));
     memcpy(tr + len + 1, &rel_back, 4);
 
+    /* Publish trampoline pointer BEFORE patching target bytes (avoids NULL call race!) */
+    *out_len = len;
+    *out_tramp = tr;
+    if (out_orig_fn) *out_orig_fn = (void *)tr;
+    MemoryBarrier();
+
     DWORD oldp = 0;
     if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &oldp)) {
+        if (out_orig_fn) *out_orig_fn = NULL;
+        *out_tramp = NULL;
+        *out_len = 0;
         VirtualFree(tr, 0, MEM_RELEASE);
         return 0;
     }
@@ -530,8 +541,9 @@ static int patch_fn(uint8_t *target, void *detour, uint8_t *orig_buf,
     VirtualProtect(target, len, oldp, &oldp);
     FlushInstructionCache(GetCurrentProcess(), target, len);
 
-    *out_len = len;
-    *out_tramp = tr;
+    if (g_log) g_log("Overlay: hooked %s at %p (len=%u, bytes=%02x %02x %02x %02x %02x)",
+                     name, target, (unsigned)len,
+                     orig_buf[0], orig_buf[1], orig_buf[2], orig_buf[3], orig_buf[4]);
     return 1;
 }
 
@@ -606,10 +618,10 @@ int swiss_overlay_init(SwissOverlayLogFn log_fn) {
         return 0;
     }
 
-    int ok_p = patch_fn(g_pres_target, (void *)hook_present, g_pres_orig, &g_pres_len, &g_pres_tramp, "Present");
-    int ok_r = patch_fn(g_reset_target, (void *)hook_reset, g_reset_orig, &g_reset_len, &g_reset_tramp, "Reset");
-    g_orig_present = (FnPresent)(void *)g_pres_tramp;
-    g_orig_reset   = (FnReset)(void *)g_reset_tramp;
+    int ok_p = patch_fn(g_pres_target, (void *)hook_present, g_pres_orig, &g_pres_len,
+                        &g_pres_tramp, (void **)&g_orig_present, "Present");
+    int ok_r = patch_fn(g_reset_target, (void *)hook_reset, g_reset_orig, &g_reset_len,
+                        &g_reset_tramp, (void **)&g_orig_reset, "Reset");
     g_hooks_ok = (ok_p && ok_r);
 
     if (g_hooks_ok) {
@@ -617,6 +629,8 @@ int swiss_overlay_init(SwissOverlayLogFn log_fn) {
     } else {
         if (ok_p) unpatch_fn(g_pres_target, g_pres_orig, g_pres_len, g_pres_tramp);
         if (ok_r) unpatch_fn(g_reset_target, g_reset_orig, g_reset_len, g_reset_tramp);
+        g_orig_present = NULL;
+        g_orig_reset = NULL;
         g_pres_tramp = g_reset_tramp = NULL;
     }
     return g_hooks_ok;
