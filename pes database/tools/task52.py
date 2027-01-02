@@ -6,16 +6,19 @@ Sources (fetched 2 January 2027, both public and real-world):
   - the Golden Boy 2026 final list (Tuttosport, 5 October 2026) and the award (Pau Cubarsí, 9 November 2026),
     used to check that nobody who matters is missing from the shortlist and to name the ranking in the report.
 
-Rule. Market value is the market's own judgement of a young player, so it sets the ladder, anchored on the two
-ends the file already agrees with: Lamine Yamal at EUR 331m is the file's best young player (94) and Xavi Espart
-at EUR 20m is a fringe Barcelona debutant (76).
+Rule. Market value is the market's own judgement of a young player - but it is a transfer price, not ability: it
+pays for what the player is today *and* for the resale ceiling of what he may become, which PES 2017 cannot store
+(it has no potential field). Read as ability it over-rates every teenager, so the ladder is only a ceiling on how
+far a raise may go, never the rating itself. The ladder is anchored on the two ends the file agrees with - Lamine
+Yamal at EUR 331m is its best young player (94), Xavi Espart at EUR 20m a fringe Barcelona debutant (76):
 
-    target = 76 + 18 * ln(value / 20) / ln(331 / 20)
+    ceiling = 76 + 18 * ln(value / 20) / ln(331 / 20)
 
-Value carries resale potential, which the file cannot store (PES 2017 has no potential field), so the raise is
-capped: at most +5 overall, and only when the ladder is at least 2 above the current rating. Nothing is ever
-lowered, so players the EA/Wyscout round of tasks 43-49 rated above the ladder (Doué 91, Güler 87, João Neves 88)
-stay where they are. A record whose age is more than a year away from the player's real age is not touched - the
+and it is then clamped twice: an under-21 is never put above 85 (only 237 of the file's 20,157 players, 1.2%, sit
+there or higher, and almost all of them are established internationals), and no single pass raises a player by more
+than 3. A player already at or above his ceiling is not touched, and nothing is ever lowered - so Cubarsí (86, the
+Golden Boy), Diomande (84) and the players tasks 43-49 rated above the ladder (Doué 91, João Neves 88, Güler 87,
+Yamal 94) keep their rating. A record whose age is more than a year away from the player's real age is not touched - the
 name belongs to somebody else (Endrick: the file's record is a 31-year-old); those are listed in the report.
 
 Abilities are moved with rate.retarget, which shifts the ones that count at the registered position until the
@@ -62,6 +65,7 @@ U21 = [
 ]
 def ladder(v):                                        # EUR m -> overall, anchored Yamal 331 -> 94, Espart 20 -> 76
     return 76 + 18 * math.log(v / 20.0) / math.log(331 / 20.0)
+CAP, STEP = 85, 3                                     # no under-21 above 85 (237 players of 20,157 sit there or higher), +3 at most
 
 by = {norm(p['name']): p for p in P.values() if p['name']}
 def off(i): return pes.P0 + P[i]['i'] * pes.PSZ
@@ -72,10 +76,10 @@ for name, v, age, club, gb in U21:
         skip['no record of that name in the file'] += 1; rep['missing'] += 1; continue
     if abs(p['age'] - age) > 1:
         skip['age %d, the real player is %d: another person' % (p['age'], age)] += 1; rep['age'] += 1; continue
-    cur = rate.overall(p, p['reg_pos']); want = max(40, min(94, int(round(ladder(v)))))
+    cur = rate.overall(p, p['reg_pos']); want = max(40, min(CAP, int(round(ladder(v)))))
     if want < cur + 2:
-        skip['already at or above the ladder (%d vs %.1f)' % (cur, ladder(v))] += 1; rep['ok'] += 1; continue
-    new = min(cur + 5, want)                                                # never more than +5 in one pass
+        skip['already at or above the target (%d vs %.1f, cap %d)' % (cur, ladder(v), CAP)] += 1; rep['ok'] += 1; continue
+    new = min(cur + STEP, want)                                             # never more than +3 in one pass
     q = dict(p)
     if not rate.retarget(q, new): skip['retarget failed'] += 1; continue
     done[p['id']] = (cur, rate.overall(q, q['reg_pos']), name, v, gb)

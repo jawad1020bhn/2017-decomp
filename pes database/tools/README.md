@@ -346,23 +346,25 @@ Files:
   (`injury` and `mo_*` bits inside it) change, 8,355 bytes; self-checked against every untouched record.
   `PES_WORK=… python3 task51.py <in data.dat> <out data.dat>` on the shipped `data.dat`; packed afterwards
   (sha256 `854a6cb9…e887a`, `check` passes, roundtrip identical).
-- `task52.py` — the under-21 players re-rated from their real market standing (January 2027), not from a game's
-  cards. Two public real-world sources, both fetched 2 January 2027: Transfermarkt/Transfer Tracker's U21 table of
-  26 November 2026 (market value, age, club; league minutes, goals and assists for the top three) and the Golden Boy
-  2026 final list (Tuttosport, 5 October) plus the award to Pau Cubarsí (9 November). Market value is the market's
-  own judgement of a young player, so it sets the ladder, anchored on the two ends the file already agrees with —
-  Lamine Yamal, EUR 331m, is the file's best young player at 94, and Xavi Espart, EUR 20m, a fringe Barcelona
-  debutant at 76: `target = 76 + 18 ln(value/20) / ln(331/20)`. Value carries resale potential the file cannot store
-  (PES 2017 has no potential field), so the raise is capped at +5 overall and applied only when the ladder is at
-  least 2 above the current rating; nothing is lowered, so players tasks 43-49 put above the ladder (Doué 91,
-  João Neves 88, Güler 87, Yamal 94) keep their rating. 51 players checked, **43 raised**, mean +4.3: Yan Diomande
-  84->89, Estêvão 80->85, Ayyoub Bouaddi 80->85, Kroupi 80->85, Rayan 79->84, Cubarsí 86->88 (the
-  Golden Boy), Zaïre-Emery 83->86, Ngumoha 76->81, Mastantuono 78->83, Vušković 81->84, Pio Esposito 79->84,
-  Kostoulas 73->78, Karetsas 76->80, Espart 67->72, Gadou 68->73. Eight are left alone: seven already at or above
-  the ladder and _Endrick_, whose record is a 31-year-old with the same name — the real Endrick is 20 and has no
-  record of his own in the file. Abilities move with `rate.retarget` (the ones that count at the registered
-  position, until the game's own overall formula hits the target); skills are not touched, because neither source
-  carries the per-90 figures task48's skill rules need and a price tag is not evidence of a skill. Only the 35-byte
-  ability block changes (513 bytes); age, positions, squad, appearance and identity are asserted unchanged.
-  `python3 task52.py <in data.dat> <out data.dat>` on the output of `task51.py`; self-checked. Packed afterwards
-  (sha256 `03452fec…891c`, `check` passes, roundtrip identical).
+- `task52.py` — the under-21 players re-rated from real market data (January 2027), not from a game's cards. Two
+  public real-world sources, both fetched 2 January 2027: Transfermarkt/Transfer Tracker's U21 table of 26 November
+  2026 (market value, age, club; league minutes, goals and assists for the top three) and the Golden Boy 2026 final
+  list (Tuttosport, 5 October) with the award to Pau Cubarsí (9 November). Market value is a transfer price, not
+  ability — it pays for what a player is today *and* for the resale ceiling of what he may become, which PES 2017
+  cannot store (no potential field). Read as ability it over-rates every teenager: a first attempt that used it
+  directly pushed Diomande to 89, Estêvão and Bouaddi to 85 and Rayan to 84, which is top-250 territory in a file
+  whose median player is 68 and where only 237 of 20,157 players (1.2%) sit at 85 or above — rejected as unrealistic.
+  So the value ladder `76 + 18 ln(value/20) / ln(331/20)` (anchored on Yamal, EUR 331m, the file's best young player
+  at 94, and Xavi Espart, EUR 20m, a fringe Barcelona debutant at 76) is used only as a **ceiling**, clamped twice:
+  an under-21 is never put above **85**, and no pass raises anyone by more than **3**. Nothing is lowered, so
+  Cubarsí (86, the Golden Boy), Diomande (84) and the players tasks 43-49 rated above the ladder (Doué 91, João
+  Neves 88, Güler 87, Yamal 94) keep their rating. 51 players checked, **41 raised, mean +2.9**: Estêvão 80->83,
+  Bouaddi 80->83, Zaïre-Emery 83->85, Rayan 79->82, Kroupi 80->83, Ngumoha 76->79, Mastantuono 78->81, Karl 77->80,
+  Miley 77->80, Mbaye 76->79, Mainoo 81->84, Pio Esposito 79->82, Vušković 81->84, Espart 67->70, Gadou 68->71.
+  Ten are left alone: eight already at or above their ceiling and _Endrick_, whose record is a 31-year-old with the
+  same name — the real Endrick is 20 and has no record of his own in the file. Abilities move with `rate.retarget`
+  (the ones that count at the registered position, until the game's own overall formula hits the target); skills
+  are not touched, because neither source carries the per-90 figures task48's skill rules need and a price tag is
+  not evidence of a skill. Only the 35-byte ability block changes (466 bytes); age, positions, squad, appearance and
+  identity are asserted unchanged. `python3 task52.py <in data.dat> <out data.dat>` on the output of `task51.py`;
+  self-checked. Packed afterwards (sha256 `b039c78d…0b75`, `check` passes, roundtrip identical).

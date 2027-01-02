@@ -5,9 +5,9 @@ the January window has not happened yet, so writing transfers now would only loc
 rumours. The code tasks below (37+) should run after the freeze date chosen in §4.
 
 **Status 2027-01-02:** task 51 (injury resistance by age, match animations from FL 27, height / weight / foot /
-weak foot checked) and task 52 (43 under-21 players re-rated from their real market standing, Transfermarkt
-26 November 2026 + Golden Boy 2026 — Yan Diomande 84→89, Estêvão 80→85, Cubarsí 86→88, mean +4.3) are done and
-packed into the file.
+weak foot checked) and task 52 (41 under-21 players re-rated from real market data, Transfermarkt 26 November 2026 + Golden Boy
+2026 — Estêvão 80→83, Bouaddi 80→83, Zaïre-Emery 83→85, mean +2.9, nobody young above 85: the first attempt at
+market-value-as-ability put teenagers on 84–89 and was rolled back) are done and packed into the file.
 
 **Status 2026-12-26 (later the same day):** tasks 37–41, 43, 44, 45, 46, 47, 48, 49 and 50 are done and packed into
 the file — club and national managers as of 26 Dec, Richarlison → Trabzonspor, the
