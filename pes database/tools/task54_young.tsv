@@ -1,0 +1,339 @@
+player_id	name	age	pos	club	ovr_before	ovr_after	fields
+176197	Lennart Karl	18	RMF	FC Bayern München	80	80	stamina 80->73
+172045	Ibrahim Mbaye	18	RWF	Aston Villa FC	79	79	stamina 75->73
+174145	Rio Ngumoha	18	LWF	Liverpool FC	79	79	stamina 77->73
+172021	Honest Ahanor	18	CB	Crystal Palace FC	77	76	phys 81->70; stamina 78->73
+172326	Gilberto Mora	18	AMF	Mexico	74	74	stamina 77->73
+176179	Rudy Matondo	18	CMF	Paris FC	74	73	phys 77->70; stamina 79->73
+181749	Oskar Pietuszewski	18	LWF	FC Porto	74	74	stamina 74->73
+182838	Khari Ranson	18	GK	free agent	73	72	phys 80->70
+175442	Sean Steur	18	CMF	Newcastle United FC	72	72	stamina 75->73
+178079	Kornel Miściur	18	GK	free agent	72	71	phys 79->70
+179478	Rhys Oakley	17	GK	free agent	72	71	phys 76->67
+181204	Jesper Schlich	18	GK	free agent	72	71	phys 78->70
+71144	Kacper Potulski	18	CB	1. FSV Mainz 05	71	69	phys 81->70
+168685	Jorthy Mokio	18	DMF	Ajax	71	71	phys 72->70; stamina 77->73
+170567	Nathan De Cat	18	CMF	TSG 1899 Hoffenheim	71	69	stamina 81->73
+170951	Stephen Mfuni	18	CB	Coventry City FC	71	70	phys 80->70; stamina 79->73
+178419	Alexis Vossah	18	CMF	Toulouse FC	71	71	stamina 78->73
+178582	Tylel Tati	18	CB	FC Nantes	71	71	phys 79->70
+179656	Javier Navarro	18	GK	free agent	71	70	phys 79->70
+163261	Mohammed Kadhim	18	GK	free agent	70	69	phys 75->70
+174734	Ruud Nijstad	18	CB	FC Twente	70	70	phys 78->70
+176256	Joaquín Salas	17	LB	free agent	70	69	stamina 75->70
+177997	Ignacio Liberato	17	CF	free agent	70	69	phys 72->67
+178076	Adriaan Van Etten	18	GK	free agent	70	69	phys 82->70
+179462	Iván Díaz	18	GK	free agent	70	70	phys 74->70
+179483	Giovanni Lauricella	18	LB	free agent	70	70	stamina 74->73
+180429	Carlos Guirao	17	GK	free agent	70	69	phys 79->67
+80070	Saba Kharebashvili	18	LB	RAMS Başakşehir FK	69	69	stamina 76->73
+166147	Julian Hall	18	CF	New York Red Bulls	69	69	stamina 82->73
+173064	Kyllian Antonio	18	CB	RC Lens	69	69	phys 75->70
+174418	Miguel Agámez	16	DMF	free agent	69	67	phys 68->64; stamina 74->68
+175366	Dominic Hernández	17	CF	free agent	69	69	phys 70->67
+175781	Diego García	18	RB	free agent	69	68	stamina 76->73
+175873	Exequiel Bustamante	17	GK	free agent	69	69	phys 76->67
+177216	Nicolás Cuevas	18	LB	free agent	69	69	stamina 75->73
+178056	Yuri Peverelli	18	LMF	free agent	69	68	stamina 75->73
+178082	Max Dowman	16	RWF	Arsenal FC	69	69	stamina 74->68
+178184	Josh Gentles	18	CF	free agent	69	68	phys 73->70; stamina 79->73
+179162	Luca Sassarini	18	CB	free agent	69	69	phys 72->70
+179270	Thiago Yánez	17	CB	free agent	69	68	phys 77->67
+179292	Reuben Reid	17	SS	free agent	69	67	stamina 71->70
+179816	Aaron Cartwright	17	RMF	free agent	69	68	stamina 74->70
+180474	Damien Odera	18	CF	free agent	69	67	phys 73->70; stamina 80->73
+182574	Mattia Magalotti	17	GK	free agent	69	69	phys 74->67
+182621	Hulusi Ceylan	17	GK	free agent	69	69	phys 75->67
+75853	Dastan Satpaev	18	CF	Burnley FC	68	68	stamina 79->73
+159985	Rithisak Kalaya	18	GK	free agent	68	68	phys 74->70
+168965	Matías Magdaleno	18	RB	free agent	68	68	stamina 75->73
+169676	Cavan Sullivan	17	AMF	Philadelphia Union	68	68	stamina 71->70
+169840	Leo Snowden	17	AMF	Oxford United FC	68	67	stamina 74->70
+171923	Kraiwit Poungkale	17	GK	free agent	68	68	phys 71->67
+177462	Hamdan Al Hammadi	18	GK	free agent	68	68	phys 76->70
+179463	Simón Romero	17	GK	free agent	68	67	phys 81->67
+179820	Mathew Baker	16	LB	free agent	68	67	phys 70->64; stamina 74->68
+180423	Keita Niibori	17	GK	free agent	68	68	phys 80->67
+181205	Kennet Eichhorn	17	DMF	Bayer 04 Leverkusen	68	67	phys 70->67; stamina 75->70
+181714	Antonio Riquelme	17	AMF	free agent	68	68	stamina 71->70
+184118	Hugo Sochůrek	18	CMF	free agent	68	68	phys 73->70; stamina 75->73
+75636	Adem Avdić	18	LB	FK Crvena zvezda	67	67	stamina 74->73
+168157	Ángel Mora	17	CF	free agent	67	67	stamina 71->70
+169725	Matteo Palma	18	CB	Udinese Calcio	67	67	phys 71->70
+175351	Jeremy Monga	17	LWF	Swansea City ΑFC	67	67	stamina 72->70
+175954	Stephan Zagadou	18	CB	Havre AC	67	67	phys 77->70
+176998	Nezareth Segura	18	CF	free agent	67	67	phys 75->70
+177891	Siwakorn Phonsan	17	CF	free agent	67	66	stamina 78->70
+178081	Marli Salmon	17	CB	Arsenal FC	67	66	phys 72->67; stamina 74->70
+178101	Matteo Pittarella	18	GK	free agent	67	67	phys 83->70
+178193	Abdullah Fallatah	18	GK	free agent	67	67	phys 76->70
+178200	Lu Tongyun	17	GK	free agent	67	66	phys 78->67
+179432	Ogbonna Chizurum	18	CF	free agent	67	67	phys 71->70
+180302	Carter Pinnington	18	CB	free agent	67	66	phys 77->70; stamina 77->73
+180470	Lushendry Martes	18	RB	Sparta Rotterdam	67	67	stamina 74->73
+181262	Cole Coughlin	17	AMF	free agent	67	67	stamina 72->70
+181306	Eliya Mandanji	18	CF	free agent	67	67	phys 72->70
+181439	Linus Güther	16	LWF	1. FC Union Berlin	67	67	stamina 70->68
+181704	Enzo Somon	17	AMF	Amiens SC	67	67	stamina 77->70
+182202	Viggo Plantinga	18	LB	free agent	67	66	stamina 76->73
+182378	Charlie Holland	16	DMF	free agent	67	66	stamina 72->68
+182411	Luca Reggiani	18	CB	Borussia Dortmund	67	66	phys 78->70; stamina 75->73
+182685	Kian McMahon-Brown	17	CF	free agent	67	67	stamina 77->70
+182689	Benjamín Garcés	17	RB	free agent	67	67	stamina 77->70
+71112	Florian Hellstern	18	GK	free agent	66	65	phys 88->70
+167700	Bas Evers	18	GK	KAA Gent	66	66	phys 79->70
+169788	João Afonso	18	GK	free agent	66	66	phys 76->70
+176615	Cyrill May	18	CB	FC St. Gallen 1879	66	65	phys 82->70; stamina 80->73
+176968	Leonit Ibraimov	17	DMF	free agent	66	66	stamina 72->70
+178163	Max Maréchal	18	DMF	free agent	66	66	stamina 76->73
+178411	Harry Welsh	17	LWF	free agent	66	65	stamina 73->70
+179342	Raphael Coulibaly	15	CMF	free agent	66	65	phys 68->62; stamina 68->66
+179754	Jared Rodríguez	18	CB	free agent	66	64	phys 72->70
+179785	Abdelrahman Hanafy	18	CB	free agent	66	66	phys 73->70
+179941	Rayyan Faragalla	17	DMF	free agent	66	65	stamina 78->70
+181500	Abdellah Ouazane	17	AMF	Ajax	66	66	stamina 74->70
+181758	Sota Ito	18	LWF	free agent	66	66	phys 71->70; stamina 74->73
+182169	Martín Muñoz	16	CMF	free agent	66	64	stamina 71->68
+182345	Mücahid Özata	17	LWF	free agent	66	66	stamina 76->70
+182459	Floyd Samba	16	CMF	free agent	66	66	phys 71->64; stamina 72->68
+182464	Teppei Shiojiri	17	AMF	free agent	66	66	stamina 74->70
+182691	Agustin Korn	18	CB	free agent	66	66	phys 73->70
+182693	Benjamín Salas	18	CMF	free agent	66	66	stamina 74->73
+182703	Christopher Salvo	17	CMF	free agent	66	65	stamina 73->70
+160899	Santiago Londoño	18	CF	free agent	65	65	phys 72->70
+173029	Kaden Braithwaite	18	CB	Manchester City FC	65	65	phys 75->70; stamina 74->73
+173933	Godwill Kukonki	18	CB	Manchester United	65	65	phys 74->70; stamina 76->73
+174498	Adri Mehmeti	17	DMF	New York Red Bulls	65	64	stamina 73->70
+176127	Thomás De Martis	18	CF	Parma Calcio 1913	65	65	phys 73->70
+177913	Brian Madjo	17	CF	Aston Villa FC	65	65	phys 77->67; stamina 71->70
+178102	Christian Comotto	18	CMF	AC Milan	65	64	stamina 76->73
+180317	Ale Gomes	18	CB	Venezia FC	65	65	phys 72->70
+181271	Carlos Macià	18	CMF	Villarreal CF	65	64	stamina 75->73
+181382	Hamza Abdelkarim	18	CF	FC Barcelona	65	65	stamina 77->73
+181453	Emmanuel Mbemba	18	LB	Paris FC	65	63	stamina 79->73
+182243	Brando Bailey-Joseph	18	LWF	Arsenal FC	65	65	stamina 74->73
+53009	N. Gubby	17	LB	free agent	64	63	phys 72->67; stamina 75->70
+75680	Jiří Panoš	18	CMF	FC Viktoria Plzeň	64	64	phys 72->70
+75905	Luka Zarić	17	RWF	free agent	64	63	phys 69->67
+76118	Abdourahmane Mbodj	18	CF	FC Metz	64	64	phys 74->70
+140909	Igão	18	CB	São Paulo F.C.	64	64	phys 77->70
+157629	Nassim Laarej	17	AMF	OGC Nice	64	64	stamina 71->70
+157835	Lanre Awesu	17	GK	West Ham United FC	64	64	phys 70->67
+159414	Brayden Clarke	18	CB	Arsenal FC	64	64	phys 72->70; stamina 75->73
+166200	Deniz Dönmezer	17	GK	Mondihome Kayserispor	64	64	phys 73->67
+169227	Leonardo Bovio	18	CB	Internazionale Milano	64	63	phys 78->70
+170251	Pablo García	18	RB	Deportivo La Coruña	64	64	stamina 78->73
+170919	Taufik Seidu	18	CMF	free agent	64	64	stamina 77->73
+171602	Rento Noguchi	18	CMF	Sanfrecce Hiroshima	64	63	stamina 76->73
+172268	Şant Kazancı	18	GK	Kasımpaşa SK	64	64	phys 73->70
+173166	Albert Niculăesei	18	LB	Elche CF	64	64	phys 77->70; stamina 74->73
+173543	Malachi Hardy	18	CB	free agent	64	63	phys 75->70; stamina 77->73
+174510	Kaedren Spivey	17	CMF	San Jose Earthquakes	64	64	stamina 73->70
+174637	Ben Hawighorst	18	CB	Bayer 04 Leverkusen	64	64	phys 72->70
+175588	Abdoulaye Camara	18	DMF	Ajax	64	64	stamina 75->73
+175768	Maki Kitahara	17	AMF	free agent	64	64	stamina 76->70
+175950	Reggie Walsh	18	CMF	free agent	64	64	stamina 75->73
+176248	Leo Cristaldo	17	CB	CA Vélez Sarsfield	64	63	phys 78->67
+176290	Freddie Simmonds	18	CB	free agent	64	62	phys 76->70; stamina 78->73
+176487	Fodé Camara	18	CB	Olympique de Marseille	64	64	phys 73->70
+176647	Minato Yoshida	18	CF	Kashima Antlers	64	63	stamina 74->73
+177225	Kaiji Chonan	17	RMF	Kashiwa Reysol	64	63	stamina 73->70
+177417	Nazriel Alfaro	18	CMF	Persib Bandung	64	64	stamina 76->73
+177761	Louis Page	18	CMF	Leicester City FC	64	64	stamina 74->73
+178045	Danilo Monza	18	GK	CA Sarmiento	64	64	phys 73->70
+178088	Jaygo Van Ommeren	18	DMF	FC Utrecht	64	64	stamina 77->73
+178104	Cristiano De Paoli	18	CB	free agent	64	62	phys 77->70
+178491	Nikolay Popov	17	CMF	Udinese Calcio	64	64	phys 73->67; stamina 76->70
+178586	Ege İzmirli	18	CB	free agent	64	64	phys 73->70
+179083	Georges Gomis	18	CB	Havre AC	64	64	phys 73->70
+179113	Hector Lux Høyrup	17	CMF	Randers FC	64	63	stamina 75->70
+179181	Léo-Paul Bouyer	18	GK	AC Milan	64	64	phys 74->70
+179182	Jibril El Baraka	18	DMF	Angers SCO	64	64	stamina 75->73
+179192	Yiğit Hamza Aydar	18	LB	Gençlerbirliği SK	64	64	stamina 74->73
+179254	Karim Diop	17	CB	UC Sampdoria	64	64	phys 70->67
+179258	Jorge Domínguez	17	CB	Club Atlético de Madrid	64	64	phys 73->67
+179295	Reggie Watson	16	DMF	Chelsea FC	64	64	phys 67->64; stamina 69->68
+179489	Oscar Renovales	18	CF	FC Lausanne-Sport	64	64	stamina 74->73
+179642	M. Wamu Oyatambwe	18	DMF	AS Monaco	64	63	stamina 75->73
+179675	Andrés Calderón	18	CF	Deportivo Pereira	64	64	phys 74->70
+179698	Wesley Okoduwa	17	RB	Wolverhampton Wanderers FC	64	64	stamina 72->70
+179728	David Spinelli	18	GK	SSC Napoli	64	63	phys 75->70
+179736	Ryan Kavuma-McQueen	17	LWF	Portsmouth FC	64	63	stamina 72->70
+179742	Believe Munongo	17	CMF	FC Metz	64	64	phys 74->67; stamina 72->70
+180332	Thomas Goos	18	GK	NAC Breda	64	63	phys 81->70
+180385	David Boly	17	RB	Paris Saint-Germain	64	63	stamina 75->70
+180399	Makoto Himeno	18	LMF	JEF United Chiba	64	64	stamina 75->73
+180465	Sami Wattel	18	CMF	OGC Nice	64	63	stamina 76->73
+181201	Sam Alabi	17	CMF	Newcastle United FC	64	64	stamina 72->70
+181412	Ben Casey	18	CF	free agent	64	64	stamina 76->73
+181443	Daryl Leunga Leunga	17	CB	AS Monaco	64	62	phys 73->67
+181456	Yanis Monkolot	17	CB	Havre AC	64	63	phys 73->67
+181544	Thomas Rousseau	18	DMF	Havre AC	64	64	stamina 78->73
+181545	Hermann Diandaga	18	CB	RC Strasbourg Alsace	64	64	phys 74->70
+181750	Malik Olayiwola	17	CMF	Everton FC	64	63	phys 71->67; stamina 72->70
+181770	Nicolò Ballabio	18	CMF	free agent	64	63	phys 75->70; stamina 78->73
+181944	Luis Marquínez	18	GK	free agent	64	63	phys 79->70
+182013	Cristian Orozco	18	DMF	free agent	64	64	stamina 74->73
+182074	Max Hudson	17	GK	Manchester City FC	64	64	phys 71->67
+182083	Raffaele Huli	18	GK	free agent	64	64	phys 74->70
+182113	Lucio Ferrari	18	CB	CA Talleres de Córdoba	64	64	phys 72->70
+182116	Claudio Pugliese	18	GK	SSC Napoli	64	63	phys 72->70
+182199	Yanel Zézé	18	GK	FC Nantes	64	64	phys 75->70
+182242	Ife Ibrahim	18	DMF	Arsenal FC	64	64	stamina 75->73
+182386	A. Thiongane-Zoukrou	18	LB	AJ Auxerre	64	64	phys 71->70; stamina 74->73
+182408	Agustín Griguol	18	CB	CA Belgrano	64	64	phys 75->70
+182581	Benjamin Pérez	18	DMF	free agent	64	64	stamina 74->73
+182837	Mahdi Nicoll-Jazuli	16	CMF	Chelsea FC	64	63	phys 71->64; stamina 74->68
+170952	Reigan Heskey	18	CF	1. FC Köln	63	63	stamina 74->73
+175597	Nico Guillén	18	CMF	Sevilla FC	63	63	stamina 75->73
+176578	Harry Gray	17	CF	Sheffield Wednesday FC	63	63	stamina 75->70
+182008	A. De Wannemacker	18	CMF	KRC Genk	63	62	stamina 77->73
+52998	N. Abd Al Rahim	17	CF	free agent	62	62	stamina 71->70
+71163	Louis Lemke	16	LB	Hamburger SV	62	60	phys 72->64; stamina 74->68
+169670	Lorenzo Bonifacio	18	GK	free agent	62	62	phys 75->70
+176657	Martin Ponsot	17	GK	OGC Nice	62	62	phys 69->67
+176974	Davide Pavesi	17	CB	US Cremonese	62	62	phys 69->67
+177176	Nicolò Profeta	18	GK	free agent	62	62	phys 71->70
+178145	Junai Byfield	18	CB	Tottenham Hotspur FC	62	62	phys 71->70
+179071	Kevin Pasalic	18	CB	free agent	62	62	phys 72->70
+179163	Michele Sanrocco	18	GK	free agent	62	62	phys 73->70
+179165	Achirawit Natsunthia	16	GK	Nakhonratchasima FC	62	61	phys 71->64
+181191	Kamil Üregen	18	CB	free agent	62	62	phys 74->70
+181466	Alexander Staff	17	CF	free agent	62	62	stamina 74->70
+181748	Louis Reynaud	17	CB	Toulouse FC	62	62	phys 71->67
+181812	Mussa Kaba	18	DMF	Borussia Dortmund	62	62	phys 78->70
+182845	Miguel Figueiredo	17	CMF	free agent	62	61	stamina 75->70
+71097	Oliver Sorg	18	LB	free agent	61	60	stamina 74->73
+75840	Mikkel Bro Hansen	17	CF	PSV	61	61	stamina 73->70
+168593	Cristóbal Piña	18	GK	Audax Italiano	61	61	phys 74->70
+172604	Enzo dos Santos	17	CMF	Borussia Dortmund	61	61	stamina 73->70
+174158	Djibril Coulibaly	18	CMF	OGC Nice	61	61	phys 71->70
+174160	Michael Ani	18	RB	free agent	61	60	phys 73->70
+174667	Robert Turdean	16	AMF	Chicago Fire FC	61	61	stamina 70->68
+176015	Renato González	16	GK	CD Cobresal	61	60	phys 75->64
+176488	Evan Myles	17	GK	Livingston FC	61	60	phys 76->67
+177277	Takeshi Wada	17	CMF	Urawa Reds	61	61	stamina 72->70
+177760	Jake Donohue	18	GK	free agent	61	61	phys 74->70
+178435	Maxima Goffi	18	CB	LOSC Lille	61	61	phys 71->70
+179074	Yisa Alao	18	LB	Chelsea FC	61	60	stamina 75->73
+179329	Ketanuson Junrung	18	GK	Rayong FC	61	61	phys 71->70
+179724	Yakup Ayan	18	CB	Çaykur Rizespor	61	61	phys 73->70
+180348	Nevzat Üzel	18	GK	Göztepe SK	61	61	phys 78->70
+181200	Martin James	18	GK	1. FC Köln	61	61	phys 74->70
+181401	Sasha Guidi	18	GK	Spezia Calcio	61	61	phys 73->70
+181441	Cihan Akgün	17	CB	Galatasaray SK	61	61	phys 71->67; stamina 73->70
+181442	Necati Yançel	17	CMF	free agent	61	61	stamina 72->70
+181519	Mustafa Kök	18	DMF	free agent	61	59	stamina 77->73
+181568	Owen Bosch	18	GK	Elche CF	61	60	phys 71->70
+181824	Ifeanyi Ndukwe	18	CB	Levante UD	61	61	phys 77->70; stamina 74->73
+181909	Son Jeong-Beom	18	CMF	FC Seoul	61	60	stamina 81->73
+182251	Tyrese Noubissie	17	CMF	RC Strasbourg Alsace	61	60	phys 69->67; stamina 81->70
+182387	Yoann Becker	17	CB	free agent	61	59	phys 81->67; stamina 73->70
+182458	Aymen Amaaouch	17	CMF	Toulouse FC	61	60	stamina 76->70
+55356	D. Isasmendi	17	LB	free agent	60	60	phys 70->67; stamina 73->70
+71082	Marwin Schmitz	18	DMF	FC St. Pauli	60	60	stamina 75->73
+71095	Niklas Swider	18	DMF	free agent	60	60	phys 73->70
+172484	Sorawis Srifah	18	GK	Nakhonratchasima FC	60	60	phys 71->70
+173065	Bané Diatta	18	DMF	Angers SCO	60	60	stamina 76->73
+174076	Nils Ramming	18	GK	free agent	60	60	phys 76->70
+176134	Kevin Angulo	18	CF	free agent	60	59	phys 73->70
+176616	C. Kai Ezemuokwe	17	LB	Cerezo Osaka	60	60	stamina 71->70
+177078	Carlos Nemocón	17	GK	Club Independiente Santa Fe	60	60	phys 77->67
+177802	Matteo Mantini	18	DMF	Grasshopper Club Zürich	60	59	stamina 75->73
+179328	Demi Akarakiri	18	CMF	Cagliari Calcio	60	59	stamina 79->73
+179382	Lamine Beye	18	CMF	FC Famalicão	60	59	phys 73->70
+179397	Narumi Takahashi	17	CF	Sanfrecce Hiroshima	60	59	phys 73->67
+179398	Hiroto Ota	18	CB	Sanfrecce Hiroshima	60	60	phys 71->70
+179512	A. Udemba Motosuna	17	CB	Kashima Antlers	60	59	phys 77->67
+179644	Ken Izekor	18	CF	free agent	60	60	stamina 79->73
+180433	Xavier Mandza	17	DMF	OGC Nice	60	60	phys 71->67; stamina 76->70
+181241	Berke Can Evli	16	GK	Fatih Karagümrük SK	60	59	phys 71->64
+181288	Malcom Dacosta	17	DMF	AFC Bournemouth	60	60	phys 69->67; stamina 72->70
+181455	Christ Batola	17	CF	ESTAC Troyes	60	59	phys 68->67
+181771	James Kay	17	CMF	free agent	60	58	stamina 76->70
+181848	Selahattin Sevim	18	CF	Fenerbahçe SK	60	60	phys 72->70
+181911	Joseph Haney	17	LB	free agent	60	60	stamina 76->70
+182203	Maximiliano Mateluna	17	GK	CD Palestino	60	60	phys 76->67
+182339	Ata Yanık	17	CB	Konyaspor	60	58	phys 71->67; stamina 76->70
+182452	Joe Hastings	16	GK	Falkirk FC	60	60	phys 76->64
+182546	Nicolas Gammelgaard	17	LWF	Vejle BK	60	60	stamina 72->70
+182649	Jetnipat Khomsom	16	GK	Singha Chiangrai United	60	59	phys 75->64
+55313	H. Giroust	17	CF	free agent	59	58	stamina 71->70
+55345	J. Halfter	17	CF	free agent	59	58	stamina 71->70
+71110	Stefan Smarkalev	18	GK	free agent	59	59	phys 72->70
+71115	Jakub Zieliński	17	GK	VfL Wolfsburg	59	58	phys 80->67
+71148	Samba Konate	16	CF	RB Leipzig	59	59	phys 68->64; stamina 70->68
+75678	Matyas Silhavy	18	GK	free agent	59	59	phys 81->70
+75880	Enrique Aguilar	18	CF	FC Salzburg	59	59	phys 74->70
+177332	Lionel Huwiler	18	GK	free agent	59	59	phys 82->70
+179396	Leedo Morii	17	CB	Sanfrecce Hiroshima	59	59	phys 74->67
+179424	Yuya Yokoi	18	CB	Gamba Osaka	59	59	phys 73->70
+180434	Holmes Zamorano	17	DMF	Girona FC	59	59	phys 70->67; stamina 72->70
+180473	Bjorn Titulaer	17	LB	FC Twente	59	59	stamina 72->70
+181253	Batuhan Eroğlu	17	GK	Antalyaspor	59	59	phys 74->67
+181870	Siwat Chomphooviset	16	GK	Chonburi FC	59	58	phys 72->64
+182019	Josh-Duc Nteziryayo	18	DMF	CF Montréal	59	58	phys 74->70
+182438	Mathias González	15	GK	Once Caldas	59	58	phys 74->62
+182659	Keano Dekeyser	17	GK	Oud-Heverlee Leuven	59	58	phys 74->67
+182815	Matis Duval	18	GK	Pau FC	59	59	phys 77->70
+91456	Putu Panji	17	CB	Bali United FC	58	58	phys 74->67
+180443	Andrea Traniello	18	CF	free agent	58	58	phys 73->70
+181661	Filippo D'emilio	17	GK	Delfino Pescara 1936	58	58	phys 68->67
+182015	Federico Rodríguez	16	CMF	CA Central Córdoba SdE	58	58	stamina 69->68
+182742	José Martínez	18	GK	free agent	58	58	phys 77->70
+76092	Danila Buch	17	GK	FC Kairat Almaty	57	56	phys 79->67
+76111	Vuk Draskic	18	GK	free agent	57	56	phys 79->70
+171554	Efe Seçil	17	DMF	Konyaspor	57	57	stamina 76->70
+176045	Seymour Reid	18	CF	Sporting Kansas City	57	57	stamina 78->73
+177113	Julián Beltrán	17	CB	Llaneros FC	57	56	phys 69->67
+178570	Hernán Cosme	17	CMF	Águilas Doradas Rionegro	57	57	stamina 72->70
+179120	Anucha Sakaekum	17	CMF	Ayutthaya United FC	57	57	stamina 73->70
+179219	Kittiphod S.	16	CMF	Kanchanaburi Power FC	57	57	stamina 71->68
+179229	Pichaya C.	16	CF	BG Pathum United FC	57	57	stamina 70->68
+179815	Luke Becvinovski	16	CF	Melbourne City FC	57	57	stamina 69->68
+179818	Besian Kutleshi	16	CB	Melbourne City FC	57	56	phys 72->64; stamina 69->68
+181695	Wathanyu Nairatsami	17	LB	free agent	57	57	stamina 71->70
+182368	M. Chris Paalberg	18	CF	AS Saint-Étienne	57	56	stamina 80->73
+182523	Lorenzo Bonassi	17	GK	Delfino Pescara 1936	57	57	phys 73->67
+182674	Alejandro Benítez	18	GK	América de Cali	57	56	phys 75->70
+75843	Sherkhan Kalmurza	18	GK	FC Kairat Almaty	56	55	phys 83->70
+75906	Aleksa Damjanović	17	CF	FK Crvena zvezda	56	56	phys 72->67; stamina 71->70
+91357	Dafa Al Gasemi	17	GK	Dewa United FC	56	55	phys 73->67
+91487	Rendy Razzaqu	17	GK	free agent	56	55	phys 77->67
+91518	Irham Nadzhofa	18	GK	Persija Jakarta	56	56	phys 71->70
+91617	Tores Khadafi	17	CB	Dewa United FC	56	56	phys 72->67
+175367	Edimer Zea	18	GK	free agent	56	56	phys 74->70
+177326	Yevhen Morozov	18	GK	FC Zürich	56	55	phys 80->70
+179167	Phoptham Pornkod	16	CMF	Singha Chiangrai United	56	55	stamina 74->68
+179333	Nalu Jandke	17	CMF	Sukhothai FC	56	56	stamina 74->70
+181465	Aaron Thomson	16	CB	free agent	56	56	phys 70->64; stamina 69->68
+181673	Tristan Panduro	18	CMF	SV Zulte Waregem	56	56	stamina 75->73
+181961	Ibrahim Azzam	17	DMF	Al Ahli Saudi FC	56	55	stamina 75->70
+182750	Marley Thelwell	18	RB	Bristol City FC	56	56	stamina 75->73
+91460	Sultan Jabbar	17	GK	Bhayangkara Presisi	55	54	phys 74->67
+91501	Muhammad Ilham	18	GK	Persebaya Surabaya	55	55	phys 83->70
+91592	Poetro Negoro	18	GK	PSM Makassar	55	54	phys 79->70
+91602	Farel Putra	18	GK	Semen Padang FC	55	55	phys 71->70
+171567	Tanner Rosborough	18	CF	New York Red Bulls	55	55	stamina 78->73
+181197	António Aloisi	17	CB	US Avellino 1912	55	55	phys 70->67
+181267	Luke Douglas	16	CF	St. Mirren FC	55	55	stamina 69->68
+181444	Charli Spoden	17	CMF	Royal Standard de Liège	55	54	stamina 71->70
+181694	Tanakon Pinkaew	17	CMF	free agent	55	54	stamina 77->70
+182103	David Rodríguez	17	GK	Millonarios FC	55	55	phys 73->67
+182362	Nevio Scherrer	17	CF	FC St. Gallen 1879	55	55	stamina 72->70
+182852	Louie Derrick	17	CMF	free agent	55	54	stamina 76->70
+53019	H. Tavernier	17	RMF	free agent	54	54	phys 69->67
+55334	O. Taranets	17	RMF	free agent	54	54	phys 69->67
+55366	A. Ibarz	17	RMF	free agent	54	54	phys 69->67
+175563	Owen Graham-Roache	18	CF	free agent	54	54	stamina 74->73
+181492	Mehmet Öz	17	DMF	Corendon Alanyaspor	54	54	phys 69->67; stamina 73->70
+181844	Danuphon Buppha	17	CMF	Muangthong United FC	54	53	stamina 74->70
+175612	Chase Adams	18	CF	Columbus Crew	53	53	stamina 77->73
+177324	Noah Brogli	17	GK	FC Winterthur	53	52	phys 79->67
+182088	Daniel Ezendu	16	DMF	Bristol City FC	52	52	stamina 72->68
+182347	Ramazan Özçelik	16	CB	Antalyaspor	52	52	phys 68->64; stamina 69->68
+177442	Jayden Necovski	17	CB	Melbourne City FC	51	50	phys 72->67
+179404	Kim Se-Hyoung	18	GK	free agent	51	51	phys 78->70
+181960	Adam Fraikh	17	DMF	Al Duhail SC	51	51	stamina 71->70
+177681	Janis Widmer	18	GK	free agent	50	50	phys 73->70
+177586	Tang Zicheng	17	GK	free agent	47	46	phys 79->67
