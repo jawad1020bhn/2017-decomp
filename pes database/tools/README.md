@@ -368,3 +368,16 @@ Files:
   not evidence of a skill. Only the 35-byte ability block changes (466 bytes); age, positions, squad, appearance and
   identity are asserted unchanged. `python3 task52.py <in data.dat> <out data.dat>` on the output of `task51.py`;
   self-checked. Packed afterwards (sha256 `b039c78d…0b75`, `check` passes, roundtrip identical).
+- `task53.py` — the top of the rating scale, audited and compressed. Every task from 43 on was raise-only and task52
+  put 41 under-21 players on the real market ladder, so the top drifted: Lamine Yamal (19) stood at 94, level with
+  Pelé and above every legend but three, Désiré Doué (21) at 91, and 13 current players plus 78 classic-team legends
+  shared 88-94. Classic teams keep the legends' 93-97 tier untouched (Zidane 95, Maradona 97, Platini 97, Pelé 94).
+  Every other player is a current one (clubs, national teams, free agents) and gets a hard cap of 92 plus a
+  compression of the 88+ tail, `new = 88 + round((old - 88) * 0.6)`: Yamal 94->92, Haaland 92->90, Mbappé 91->90,
+  Doué 91->90, and the nine players on 90 (Courtois, Kane, Dembélé, Raphinha, Rodri, Olise, Bellingham, Pedri,
+  Vitinha) to 89; nothing below 88 moves and the tail's order is kept. The current pyramid becomes 92 x1, 90 x3,
+  89 x14, 88 x13 — "95+ only a handful of legends, current stars 88-92". This is the first pass that lowers
+  ratings; it is a scale correction, not a form update, and the report prints every player it moves so the list can
+  be checked. Abilities move with `rate.retarget`; age, positions, squad, appearance, skills and identity are
+  asserted unchanged (117 bytes). `python3 task53.py <in data.dat> <out data.dat>` on the output of `task52.py`;
+  self-checked. Packed afterwards (sha256 `d8c590eb…7c31`, `check` passes, roundtrip identical).
