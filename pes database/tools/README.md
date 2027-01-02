@@ -322,3 +322,62 @@ Files:
   byte-identical, verified by the self-check. `PES_WORK=… python3 task50.py <in data.dat> <out data.dat>`
   on the output of `task49.py`; self-checked. Packed afterwards as task39
   (sha256 `b3c91ea5…6c52e`, `check` passes, roundtrip identical).
+- `task51.py` — the match-realism layer nothing had touched: injury resistance by age and the animation set from
+  FL 27, plus a check of height / weight / foot / weak foot. Those four are already real: for the 14,470 records
+  whose id *and* name are the same person in FL 27, height and weight agree 100%, foot / weak foot usage / weak
+  foot accuracy 100% (task 14 wrote them via `fldb.to17` + `identity()`), so the "1,906 players at 180 cm" are not
+  untouched defaults - 1,437 of them are FL 27's own value (180 cm is its modal height too, 9.3% there vs 9.5%)
+  and 463 have no FL 27 record of the same name. The task therefore only fills a default when FL 27 disagrees:
+  6 heights, 7 weights (50 heights / 83 weights kept because the file value is not the default, i.e. already set).
+  Left-footed share by position stays FL 27's own: GK 11% CB 25% LB 93% **RB 1%** DMF 12% CMF 18% LMF 44% RMF 24%
+  AMF 28% LWF 15% RWF 43% SS 21% CF 14% - real right-backs are more often left-footed than 1%, but no source in
+  the sandbox has per-player feet, so feet are not invented here. Injury resistance was flat (14/77/9% at every
+  age from 15 to 50, because FL 27 stores it flat too); it is durability (2 = most durable) and real football
+  injures older players more, so durability now falls with age: the fragile share (0) rises from 8% at 21 and
+  under to 46% at 36 and over, the durable share falls from 13% to 9%, mean 1.05 -> 0.63 across the file. A player
+  FL 27 already calls fragile stays fragile; everything else is placed by age band, deterministically from the
+  player id (4,470 written, a second run is byte-identical). Motion: FL 27 stores the same seven animations one
+  higher and the file confirms it (65-91% of same-person records already hold FL 27's value minus one), but FL 27
+  numbers them wider than the 2017 fields (free kick to 20 in a 4-bit field, penalty to 8 in a 2-bit one), so only
+  values that fit a 2017 field are copied, and only where FL 27 has a specific animation - never to clear one: 331
+  free kick, 366 corner, 98 penalty, 775 dribbling arm, 636 running arm, 843 dribbling hunching, 999 running
+  hunching; 2,526 values are wider than the 2017 field and keep what the file has. The 48-93% still at 0 are
+  players FL 27 gives no animation either. Only the `height`/`weight` bytes and the 35-byte ability block
+  (`injury` and `mo_*` bits inside it) change, 8,355 bytes; self-checked against every untouched record.
+  `PES_WORK=… python3 task51.py <in data.dat> <out data.dat>` on the shipped `data.dat`; packed afterwards
+  (sha256 `854a6cb9…e887a`, `check` passes, roundtrip identical).
+- `task52.py` — the under-21 players re-rated from real market data (January 2027), not from a game's cards. Two
+  public real-world sources, both fetched 2 January 2027: Transfermarkt/Transfer Tracker's U21 table of 26 November
+  2026 (market value, age, club; league minutes, goals and assists for the top three) and the Golden Boy 2026 final
+  list (Tuttosport, 5 October) with the award to Pau Cubarsí (9 November). Market value is a transfer price, not
+  ability — it pays for what a player is today *and* for the resale ceiling of what he may become, which PES 2017
+  cannot store (no potential field). Read as ability it over-rates every teenager: a first attempt that used it
+  directly pushed Diomande to 89, Estêvão and Bouaddi to 85 and Rayan to 84, which is top-250 territory in a file
+  whose median player is 68 and where only 237 of 20,157 players (1.2%) sit at 85 or above — rejected as unrealistic.
+  So the value ladder `76 + 18 ln(value/20) / ln(331/20)` (anchored on Yamal, EUR 331m, the file's best young player
+  at 94, and Xavi Espart, EUR 20m, a fringe Barcelona debutant at 76) is used only as a **ceiling**, clamped twice:
+  an under-21 is never put above **85**, and no pass raises anyone by more than **3**. Nothing is lowered, so
+  Cubarsí (86, the Golden Boy), Diomande (84) and the players tasks 43-49 rated above the ladder (Doué 91, João
+  Neves 88, Güler 87, Yamal 94) keep their rating. 51 players checked, **41 raised, mean +2.9**: Estêvão 80->83,
+  Bouaddi 80->83, Zaïre-Emery 83->85, Rayan 79->82, Kroupi 80->83, Ngumoha 76->79, Mastantuono 78->81, Karl 77->80,
+  Miley 77->80, Mbaye 76->79, Mainoo 81->84, Pio Esposito 79->82, Vušković 81->84, Espart 67->70, Gadou 68->71.
+  Ten are left alone: eight already at or above their ceiling and _Endrick_, whose record is a 31-year-old with the
+  same name — the real Endrick is 20 and has no record of his own in the file. Abilities move with `rate.retarget`
+  (the ones that count at the registered position, until the game's own overall formula hits the target); skills
+  are not touched, because neither source carries the per-90 figures task48's skill rules need and a price tag is
+  not evidence of a skill. Only the 35-byte ability block changes (466 bytes); age, positions, squad, appearance and
+  identity are asserted unchanged. `python3 task52.py <in data.dat> <out data.dat>` on the output of `task51.py`;
+  self-checked. Packed afterwards (sha256 `b039c78d…0b75`, `check` passes, roundtrip identical).
+- `task53.py` — the top of the rating scale, audited and compressed. Every task from 43 on was raise-only and task52
+  put 41 under-21 players on the real market ladder, so the top drifted: Lamine Yamal (19) stood at 94, level with
+  Pelé and above every legend but three, Désiré Doué (21) at 91, and 13 current players plus 78 classic-team legends
+  shared 88-94. Classic teams keep the legends' 93-97 tier untouched (Zidane 95, Maradona 97, Platini 97, Pelé 94).
+  Every other player is a current one (clubs, national teams, free agents) and gets a hard cap of 92 plus a
+  compression of the 88+ tail, `new = 88 + round((old - 88) * 0.6)`: Yamal 94->92, Haaland 92->90, Mbappé 91->90,
+  Doué 91->90, and the nine players on 90 (Courtois, Kane, Dembélé, Raphinha, Rodri, Olise, Bellingham, Pedri,
+  Vitinha) to 89; nothing below 88 moves and the tail's order is kept. The current pyramid becomes 92 x1, 90 x3,
+  89 x14, 88 x13 — "95+ only a handful of legends, current stars 88-92". This is the first pass that lowers
+  ratings; it is a scale correction, not a form update, and the report prints every player it moves so the list can
+  be checked. Abilities move with `rate.retarget`; age, positions, squad, appearance, skills and identity are
+  asserted unchanged (117 bytes). `python3 task53.py <in data.dat> <out data.dat>` on the output of `task52.py`;
+  self-checked. Packed afterwards (sha256 `d8c590eb…7c31`, `check` passes, roundtrip identical).

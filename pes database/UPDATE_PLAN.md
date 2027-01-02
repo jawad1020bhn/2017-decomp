@@ -4,6 +4,13 @@ Written 2026-12-26, on top of commit `d470f32`. This is a plan, not the update i
 the January window has not happened yet, so writing transfers now would only lock in
 rumours. The code tasks below (37+) should run after the freeze date chosen in §4.
 
+**Status 2027-01-02:** task 51 (injury resistance by age, match animations from FL 27, height / weight / foot /
+weak foot checked) and task 52 (41 under-21 players re-rated from real market data, Transfermarkt 26 November 2026 + Golden Boy
+2026 — Estêvão 80→83, Bouaddi 80→83, Zaïre-Emery 83→85, mean +2.9, nobody young above 85: the first attempt at
+market-value-as-ability put teenagers on 84–89 and was rolled back) and task 53 (the top of the scale re-scaled: classic teams keep the 93–97 legends' tier, current players
+capped at 92 with the 88+ tail compressed — Yamal 94→92, Haaland/Mbappé/Doué 90, the nine ex-90s to 89) are done
+and packed into the file.
+
 **Status 2026-12-26 (later the same day):** tasks 37–41, 43, 44, 45, 46, 47, 48, 49 and 50 are done and packed into
 the file — club and national managers as of 26 Dec, Richarlison → Trabzonspor, the
 Vancouver exits, the formations of the four clubs whose new manager's shape is
@@ -28,7 +35,13 @@ skill additions were left in place, additive as everywhere else), and potentials
 re-derived the same way - Wyscout two-season trajectories and age-peer percentiles with
 published peak ages, task43's SoFIFA bonus stripped (task49)), and advanced tactics for
 all 496 clubs from Wyscout team data, extending task41's calibration beyond its 135
-target clubs (task50; 5 clubs without Wyscout evidence keep their tactics). The rest
+target clubs (task50; 5 clubs without Wyscout evidence keep their tactics). Task51 then
+did the one layer no task had touched — injury resistance now falls with age instead of
+being flat (mean 1.05 under 21 to 0.63 over 36), and the seven match animations are
+copied from FL 27 wherever its value fits a 2017 field (4,048 set, 2,526 too wide and
+kept) — after checking, not rewriting, height / weight / foot / weak foot: the 1,906
+players at 180 cm are FL 27's own values (1,437 of them; 180 cm is its modal height too)
+and the file agrees 100% with FL 27 on all four for same-person records. The rest
 (§5; the January window is task42) still waits for the 3 February freeze.
 
 ## Recommendation in one paragraph
