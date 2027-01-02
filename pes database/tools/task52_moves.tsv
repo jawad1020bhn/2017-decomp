@@ -1,0 +1,198 @@
+player_id	name	age	pos	ovr	fl27_club	kind	file_team	file_team_name	squad_now	shirt_fl27
+38568	Sergio Busquets	38	DMF	80	Titans Classics	classic			0	13
+38779	Dani Parejo	36	CMF	80	Titans Classics	classic			0	21
+9042	Kasper Schmeichel	40	GK	79	Titans Classics	classic			0	10
+7814	Dante	43	CB	78	Titans Classics	classic			0	7
+35876	César Azpilicueta	37	RB	78	Titans Classics	classic			0	5
+40425	Jordi Alba	37	LB	78	Titans Classics	classic			0	22
+44991	Marcelo	36	CB	77	Monsters Classics	classic			0	9
+9375	Santi Cazorla	42	CMF	75	Titans Classics	classic			0	6
+35189	Adel Taarabt	36	AMF	74	Titans Classics	classic			0	4
+36949	Sergio Romero	39	GK	74	Titans Classics	classic			0	17
+42664	Simon Mignolet	38	GK	74	Titans Classics	classic			0	9
+4882	James Milner	40	CMF	73	Titans Classics	classic			0	2
+34437	Łukasz Fabiański	40	GK	73	Titans Classics	classic			0	29
+34641	Ashley Young	41	RB	73	Titans Classics	classic			0	3
+38297	Willian	37	LWF	73	Titans Classics	classic			0	36
+42348	Pizzi	37	AMF	73	Titans Classics	classic			0	8
+5518	Raúl Albiol	41	CB	71	Monsters Classics	classic			0	12
+31044	Radamel Falcao	40	CF	70	Titans Classics	classic			0	35
+103294	Cafú	33	DMF	67	Predators Classics	classic			0	10
+178101	Matteo Pittarella	18	GK	67	AC Milan	club	121	AC Milan	32	51
+179068	Edoardo Zanaga	18	CF	64	AC Milan	club	121	AC Milan	32	17
+181481	Emanuele Borsani	18	LMF	64	AC Milan	club	121	AC Milan	32	87
+169446	Lorenzo Torriani	21	GK	62	AC Milan	club	121	AC Milan	32	96
+179203	Rosindo Zanni	17	CF	64	AC Monza	club	4914	AC Monza	32	56
+181770	Nicolò Ballabio	18	CMF	64	AC Monza	club	4914	AC Monza	32	54
+75890	Alex Tóth	20	CMF	72	AFC Bournemouth	club	4071	AFC Bournemouth	31	27
+174272	Remy Rees-Dottin	20	RWF	60	AFC Bournemouth	club	4071	AFC Bournemouth	31	50
+180297	Yvan Zaddy	20	CF	60	AJ Auxerre	club	180	AJ Auxerre	31	12
+115655	Mamadou Coulibaly	27	CMF	69	AS Monaco	club	112	AS Monaco	31	28
+154378	Fawaz Al Yami	30	RB	64	Al Ittihad Club	club	1350	Al Ittihad Club	29	3
+177370	Mateo Borrell	20	DMF	60	Al Ittihad Club	club	1350	Al Ittihad Club	29	51
+177376	Abdulmalik Al Jaber	22	CMF	59	Al Nassr FC	club	2577	Al Nassr FC	27	18
+109023	Rewan Amin	30	DMF	64	Al Shorta SC	club	4170	Al Shorta SC	26	5
+152490	Nicolás Hernández	21	LB	52	América de Cali	club	1257	América de Cali	29	22
+177832	Alan Núñez	22	RB	66	Argentinos Juniors	club	1236	Argentinos Juniors	26	30
+167071	Tomas Molina	21	DMF	64	Argentinos Juniors	club	1236	Argentinos Juniors	26	27
+168823	Kevin Gutiérrez	19	CMF	59	Argentinos Juniors	club	1236	Argentinos Juniors	26	15
+173025	Jack Porter	18	GK	64	Arsenal FC	club	101	Arsenal FC	32	32
+169323	Igor Tyjon	18	CF	58	Arsenal FC	club	101	Arsenal FC	32	62
+181578	Tj Carroll	20	CB	64	Aston Villa FC	club	107	Aston Villa FC	32	58
+181413	Federico Steffanoni	18	CMF	61	Atalanta BC	club	234	Atalanta BC	32	81
+181944	Luis Marquínez	18	GK	64	Atlético Nacional	club	2193	Atlético Nacional	25	25
+152728	Daniel Piña	25	CB	68	Audax Italiano	club	2192	Audax Italiano	28	4
+143721	Guilherme Biro	22	RMF	67	Austin FC	club	5740	Austin FC	22	29
+133440	Powell Obinna Obi	29	GK	64	Avispa Fukuoka	club	169	Avispa Fukuoka	32	99
+176272	Sonosuke Sato	23	CF	64	Avispa Fukuoka	club	169	Avispa Fukuoka	32	18
+177075	Hikaru Maeda	18	RMF	61	Avispa Fukuoka	club	169	Avispa Fukuoka	32	4
+174906	Hanan Sani Brown	20	CF	59	Avispa Fukuoka	club	169	Avispa Fukuoka	32	32
+70841	Tim Oermann	22	CB	72	Bayer 04 Leverkusen	club	128	Bayer 04 Leverkusen	28	15
+181246	Diego González	23	RWF	72	Burgos CF	club	4247	Burgos CF	27	43
+153984	Diego González	27	CB	67	Burgos CF	club	4247	Burgos CF	27	43
+179297	Oliver Pimlott	19	LB	64	Burnley FC	club	378	Burnley FC	32	16
+160177	Enock Agyei	21	RWF	63	Burnley FC	club	378	Burnley FC	32	48
+181280	Lluc Castell	20	LWF	62	Burnley FC	club	378	Burnley FC	32	30
+182658	Ben Amos	36	GK	62	Burnley FC	club	378	Burnley FC	32	13
+113778	Rodrigo González	30	RB	77	CA Aldosivi	club	2717	CA Aldosivi	32	4
+168968	Rodrigo González	21	CF	70	CA Aldosivi	club	2717	CA Aldosivi	32	4
+145683	Wilfredo Rivera	23	CF	57	CA Barracas Central	club	5657	CA Barracas Central	32	23
+176983	Tomás Lavezzi	21	LWF	57	CA Barracas Central	club	5657	CA Barracas Central	32	36
+175468	Juan Pablo Insúa	21	GK	56	CA Barracas Central	club	5657	CA Barracas Central	32	38
+121310	Agustín Heredia	29	CB	65	CA Boca Juniors	club	139	CA Boca Juniors	32	33
+182596	Rodrigo Fernández	18	LWF	69	CA Huracán	club	1922	CA Huracán	27	5
+168104	Franco Minerva	20	LMF	59	CA Platense	club	5454	CA Platense	32	29
+177663	Celías Ingenthron	18	LB	58	CA Platense	club	5454	CA Platense	32	38
+132695	Nicolás Sumavil	27	GK	52	CA Platense	club	5454	CA Platense	32	22
+172599	Alexis González	21	LB	64	CA River Plate	club	138	CA River Plate	30	12
+174324	Julián Mavilla	26	LWF	61	CA Sarmiento	club	2730	CA Sarmiento	32	21
+182211	Facundo Alaggia	21	CMF	57	CA Sarmiento	club	2730	CA Sarmiento	32	31
+176296	Jhon Rentería	21	RWF	55	CA Sarmiento	club	2730	CA Sarmiento	32	10
+150921	Martin Espinoza	20	CF	68	CD Cobresal	club	2553	CD Cobresal	29	37
+175563	Owen Graham-Roache	18	CF	54	CF Montréal	club	4156	CF Montréal	27	35
+38567	Pedro	38	RWF	77	CR Flamengo	club	1248	CR Flamengo	25	9
+153112	João Paulo	28	DMF	68	Cabo Verde	club	1046	Cabo Verde	23	8
+170552	Joël Van Den Berg	19	CMF	65	Celtic FC	club	131	Celtic FC	30	35
+181480	Francis Turley	20	CMF	65	Celtic FC	club	131	Celtic FC	30	64
+181911	Joseph Haney	17	LB	60	Celtic FC	club	131	Celtic FC	30	68
+172486	Koto Abe	29	GK	65	Cerezo Osaka	club	168	Cerezo Osaka	25	31
+139625	Go Kambayashi	24	GK	64	Cerezo Osaka	club	168	Cerezo Osaka	25	1
+175581	Mikah Thomas	21	LB	55	Charlotte FC	club	5832	Charlotte FC	23	24
+160792	Jack Neeley	21	CB	54	Charlotte FC	club	5832	Charlotte FC	23	39
+178104	Cristiano De Paoli	18	CB	64	Como 1907	club	4219	Como 1907	32	38
+119551	Dylan Batubinsika	30	CB	69	Congo DR	club	6062	Congo DR	23	5
+173525	João Marcelo	20	CF	72	Cruzeiro EC	club	274	Cruzeiro EC	27	43
+161249	Léo Aragão	24	GK	68	Cruzeiro EC	club	274	Cruzeiro EC	27	41
+181997	Lucas Romero	24	DMF	67	Cruzeiro EC	club	274	Cruzeiro EC	27	29
+181412	Ben Casey	18	CF	64	Crystal Palace FC	club	382	Crystal Palace FC	32	46
+75901	Keimer Sandoval	20	CB	68	Deportivo Cali	club	2650	Deportivo Cali	26	16
+173526	Samu Fernández	19	RB	64	Deportivo La Coruña	club	111	Deportivo La Coruña	32	45
+169828	Rubén López	22	CMF	62	Deportivo La Coruña	club	111	Deportivo La Coruña	32	30
+75936	Abdelmajid Djae	20	LWF	69	Dijon FCO	club	1328	Dijon FCO	22	37
+159853	Samuel Ntamack	25	CF	65	Dijon FCO	club	1328	Dijon FCO	22	29
+108456	Zé Marcos	28	CB	71	EC Vitória	club	1937	EC Vitória	30	17
+173969	Nico Salvador	21	LB	64	Elche CF	club	361	Elche CF	32	30
+177986	Mateo González	20	RB	61	FC Annecy	club	5685	FC Annecy	22	30
+179323	Romualdas Jansonas	21	CF	64	FC Arouca	club	2380	FC Arouca	25	16
+91640	Uriel Antuna	29	RWF	71	FC Augsburg	club	4124	FC Augsburg	29	16
+91443	Cornelius Stewart	36	RWF	68	FC Augsburg	club	4124	FC Augsburg	29	8
+164721	Rodrigo Ribeiro	20	AMF	64	FC Augsburg	club	4124	FC Augsburg	29	9
+182456	Rudi Almeida	21	CF	63	FC Famalicão	club	5028	FC Famalicão	26	91
+179415	André Miranda	19	RWF	60	FC Porto	club	192	FC Porto	32	92
+179079	Mees Eppink	20	GK	59	FC Utrecht	club	251	FC Utrecht	31	31
+91486	Omar Govea	30	CMF	71	FK Crvena Zvezda	club	1223	FK Crvena zvezda	25	22
+90608	Muhammad Toha	28	RB	62	FK Crvena Zvezda	club	1223	FK Crvena zvezda	25	45
+181519	Mustafa Kök	18	DMF	61	Fenerbahçe SK	club	197	Fenerbahçe SK	32	23
+178046	Enes Büyük	20	GK	64	Galatasaray SK	club	130	Galatasaray SK	32	70
+181402	Arda Yılmaz	18	GK	64	Galatasaray SK	club	130	Galatasaray SK	32	60
+181194	Yusuf Kahraman	18	CB	61	Galatasaray SK	club	130	Galatasaray SK	32	66
+181442	Necati Yançel	17	CMF	61	Galatasaray SK	club	130	Galatasaray SK	32	56
+168223	Aolin Zhang	21	GK	61	Gamba Osaka	club	157	Gamba Osaka	32	31
+142386	Luis Pérez	28	CMF	69	Gaziantep FK	club	5356	Gaziantep FK	32	2
+169365	Gaël Lafont	20	CMF	64	Genoa CFC	club	323	Genoa CFC	32	26
+181558	Rendijs Mihelsons	18	GK	64	Genoa CFC	club	323	Genoa CFC	32	93
+165047	Jorge Benito	20	GK	58	Getafe CF	club	362	Getafe CF	32	36
+171926	Martín Fernández	25	DMF	69	Gil Vicente FC	club	2387	Gil Vicente FC	27	32
+167182	Juan Arango	18	RWF	60	Girona FC	club	2187	Girona FC	32	35
+173010	Íker García	20	GK	60	Granada CF	club	1765	Granada CF	21	14
+181518	Logan Erb	22	GK	59	Houston Dynamo FC	club	4154	Houston Dynamo FC	22	35
+107433	Kevin Vázquez	32	RB	69	Independiente Rivadavia	club	2726	Independiente Rivadavia	32	32
+180341	Stefano Mangiapoco	22	GK	68	Juventus FC	club	120	Juventus FC	32	28
+182083	Raffaele Huli	18	GK	64	Juventus FC	club	120	Juventus FC	32	30
+75127	Rafiu Durosinmi	22	CF	75	KRC Genk	club	1195	KRC Genk	27	17
+70878	Dikeni Salifou	22	CMF	67	KV Mechelen	club	1200	KV Mechelen	30	8
+121854	Haruki Saruta	27	GK	62	Kashiwa Reysol	club	149	Kashiwa Reysol	32	1
+181485	Stephane Noumbissie	20	CB	64	LOSC Lille	club	213	LOSC Lille	28	45
+107028	Manu Sánchez	30	RB	67	Levante UD	club	366	Levante UD	31	23
+107900	Víctor García	32	RB	65	Levante UD	club	366	Levante UD	31	17
+157166	Luke Chambers	22	LB	66	Liverpool FC	club	103	Liverpool FC	32	32
+143901	Harvey Davies	23	GK	61	Liverpool FC	club	103	Liverpool FC	32	95
+167706	Reece Munro	19	CB	64	Manchester United	club	100	Manchester United	32	72
+172187	Jaydan Kamason	20	RB	64	Manchester United	club	100	Manchester United	32	29
+174144	Enzo Kana-Biyik	19	CF	64	Manchester United	club	100	Manchester United	32	21
+178149	Tynan Thompson	18	LWF	64	Manchester United	club	100	Manchester United	32	32
+182013	Cristian Orozco	18	DMF	64	Manchester United	club	100	Manchester United	32	33
+170676	Jack Fletcher	19	AMF	63	Manchester United	club	100	Manchester United	32	83
+175861	Dermot Mee	24	GK	59	Manchester United	club	100	Manchester United	32	45
+176032	Kayne Rizvanovich	19	GK	50	Minnesota United FC	club	5742	Minnesota United FC	28	94
+120604	Matheus Leiria	31	AMF	67	Mito Hollyhock	club	161	Mito Hollyhock	27	70
+174958	Kotatsu Kawakami	24	DMF	64	Mito Hollyhock	club	161	Mito Hollyhock	27	82
+181678	Miguel Silva	25	GK	67	Moreirense FC	club	2388	Moreirense FC	25	87
+131952	Moussa Diarra	26	CB	70	Málaga CF	club	260	Málaga CF	30	33
+71011	Isak Hansen-Aarøen	21	AMF	71	NEC Nijmegen	club	247	N.E.C. Nijmegen	31	8
+162441	Tiago Gonçalves	26	LB	70	Olympique Lyonnais	club	181	Olympique Lyonnais	32	78
+178454	Yvann Konan	19	GK	64	Olympique Lyonnais	club	181	Olympique Lyonnais	32	36
+177141	Joss Marques	20	DMF	60	Olympique Lyonnais	club	181	Olympique Lyonnais	32	28
+106965	Óscar Gil	30	CB	68	Oud-Heverlee Leuven	club	5217	Oud-Heverlee Leuven	31	27
+176050	Ettore Nicolosi	20	CB	64	Palermo FC	club	238	Palermo FC	27	47
+174160	Michael Ani	18	RB	61	Portsmouth FC	club	4365	Portsmouth FC	28	49
+179149	Nathaniel Chioma	19	CF	61	Portsmouth FC	club	4365	Portsmouth FC	28	48
+182066	Chinedu Agu	19	RB	60	Portsmouth FC	club	4365	Portsmouth FC	28	45
+170377	Miloš Luković	21	CF	67	RC Strasbourg Alsace	club	4213	RC Strasbourg Alsace	31	33
+182387	Yoann Becker	17	CB	61	RC Strasbourg Alsace	club	4213	RC Strasbourg Alsace	31	27
+182641	Mattis Seghers	17	GK	56	RSC Anderlecht	club	174	RSC Anderlecht	30	33
+158566	Sergio Mestre	21	GK	65	Real Madrid CF	club	109	Real Madrid CF	32	38
+175540	Pol Fortuny	21	AMF	65	Real Madrid CF	club	109	Real Madrid CF	32	27
+179200	Sergio Martínez	19	CMF	64	Real Madrid CF	club	109	Real Madrid CF	32	86
+177273	Jesús Fortea	19	RB	63	Real Madrid CF	club	109	Real Madrid CF	32	37
+182648	Ferrán Quetglas	21	GK	61	Real Madrid CF	club	109	Real Madrid CF	32	88
+168322	Chance Cowell	18	RWF	54	Real Salt Lake	club	4161	Real Salt Lake	32	44
+174709	Gio Villa	18	RB	52	Real Salt Lake	club	4161	Real Salt Lake	32	41
+80037	Guzmán Rodríguez	25	CB	76	Red Bull Bragantino	club	2459	Red Bull Bragantino	32	2
+142199	Eduardo Santos	27	GK	66	Red Bull Bragantino	club	2459	Red Bull Bragantino	32	3
+75818	Gustavo Mancha	21	CB	69	Rio Ave FC	club	1979	Rio Ave FC	27	39
+178581	Leonardo Di Tommaso	21	CMF	64	SS Lazio	club	122	S.S. Lazio	32	1
+179457	Valerio Farcomeni	20	CMF	64	SS Lazio	club	122	S.S. Lazio	32	71
+131304	Alessio Furlanetto	24	GK	61	SS Lazio	club	122	S.S. Lazio	32	55
+104135	Emmanuel Boateng	30	CF	71	San Diego FC	club	6084	San Diego FC	28	24
+163555	Yui Inokoshi	25	GK	60	Shimizu S-Pulse	club	153	Shimizu S-Pulse	32	71
+181760	Keigo Suzuki	23	DMF	55	Shimizu S-Pulse	club	153	Shimizu S-Pulse	32	41
+178525	Dylan Moody	18	GK	61	Southampton FC	club	207	Southampton FC	26	21
+179743	Nicholas Oyekunle	19	CF	61	Southampton FC	club	207	Southampton FC	26	54
+172624	Bruno Ramos	21	CB	64	Sporting CP	club	193	Sporting CP	32	36
+181572	Rodrigo Dias	21	LB	64	Sporting CP	club	193	Sporting CP	32	50
+176621	Moncef Zekri	18	LB	61	Sporting CP	club	193	Sporting CP	32	18
+119453	Mamadou Fall	34	RWF	69	St. Louis CITY SC	club	5903	St. Louis City SC	29	4
+152708	Yuta Arai	22	RWF	64	Tokyo Verdy	club	151	Tokyo Verdy	32	40
+163562	Ryosuke Shirai	21	CF	64	Tokyo Verdy	club	151	Tokyo Verdy	32	27
+168137	Keisuke Nakamura	21	GK	64	Tokyo Verdy	club	151	Tokyo Verdy	32	41
+180403	Kento Imai	19	AMF	60	Tokyo Verdy	club	151	Tokyo Verdy	32	42
+181774	Sota Ofuji	19	CF	59	Tokyo Verdy	club	151	Tokyo Verdy	32	51
+171953	Ahmet Doğan Yıldırım	20	GK	62	Trabzonspor	club	1945	Trabzonspor	32	1
+162017	Tobias Lauritsen	22	CMF	65	UC Sampdoria	club	240	UC Sampdoria	27	9
+174771	Alex Sola	22	DMF	57	UD Almería	club	357	UD Almería	29	20
+175368	Sergio Ruiz	19	LWF	64	UD Las Palmas	club	364	UD Las Palmas	29	8
+178547	Olaf Gorter	21	DMF	62	US Lecce	club	4237	US Lecce	32	28
+139668	Masahiro Sekiguchi	28	RMF	65	V-Varen Nagasaki	club	2373	V-Varen Nagasaki	32	3
+111836	Mario González	30	CF	69	Valencia CF	club	110	Valencia CF	32	28
+167225	David Otorbi	19	RWF	64	Valencia CF	club	110	Valencia CF	32	27
+180350	Marc Jurado	21	RWF	64	Valencia CF	club	110	Valencia CF	32	30
+182585	Mario Guilabert	19	CMF	61	Valencia CF	club	110	Valencia CF	32	72
+182481	Aaron Mayol	18	DMF	60	Valencia CF	club	110	Valencia CF	32	33
+177167	Lorenzo Berardi	20	CMF	64	Venezia FC	club	4229	Venezia FC	32	36
+176977	Gerard Moreno	20	GK	58	Villarreal CF	club	267	Villarreal CF	32	7
+163008	Justin Homma	21	RB	64	Vissel Kobe	club	158	Vissel Kobe	32	42
+174732	Richard Monday Ubong	21	GK	61	Vissel Kobe	club	158	Vissel Kobe	32	32
+168228	Shioki Takayama	25	GK	59	Vissel Kobe	club	158	Vissel Kobe	32	39
+179065	Joshua Mullins	21	CB	60	Watford FC	club	398	Watford FC	28	32
+171601	Hiroto Asada	18	CF	64	Yokohama F. Marinos	club	152	Yokohama F. Marinos	30	46
