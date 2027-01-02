@@ -322,3 +322,27 @@ Files:
   byte-identical, verified by the self-check. `PES_WORK=… python3 task50.py <in data.dat> <out data.dat>`
   on the output of `task49.py`; self-checked. Packed afterwards as task39
   (sha256 `b3c91ea5…6c52e`, `check` passes, roundtrip identical).
+- `task51.py` — the match-realism layer nothing had touched: injury resistance by age and the animation set from
+  FL 27, plus a check of height / weight / foot / weak foot. Those four are already real: for the 14,470 records
+  whose id *and* name are the same person in FL 27, height and weight agree 100%, foot / weak foot usage / weak
+  foot accuracy 100% (task 14 wrote them via `fldb.to17` + `identity()`), so the "1,906 players at 180 cm" are not
+  untouched defaults - 1,437 of them are FL 27's own value (180 cm is its modal height too, 9.3% there vs 9.5%)
+  and 463 have no FL 27 record of the same name. The task therefore only fills a default when FL 27 disagrees:
+  6 heights, 7 weights (50 heights / 83 weights kept because the file value is not the default, i.e. already set).
+  Left-footed share by position stays FL 27's own: GK 11% CB 25% LB 93% **RB 1%** DMF 12% CMF 18% LMF 44% RMF 24%
+  AMF 28% LWF 15% RWF 43% SS 21% CF 14% - real right-backs are more often left-footed than 1%, but no source in
+  the sandbox has per-player feet, so feet are not invented here. Injury resistance was flat (14/77/9% at every
+  age from 15 to 50, because FL 27 stores it flat too); it is durability (2 = most durable) and real football
+  injures older players more, so durability now falls with age: the fragile share (0) rises from 8% at 21 and
+  under to 46% at 36 and over, the durable share falls from 13% to 9%, mean 1.05 -> 0.63 across the file. A player
+  FL 27 already calls fragile stays fragile; everything else is placed by age band, deterministically from the
+  player id (4,470 written, a second run is byte-identical). Motion: FL 27 stores the same seven animations one
+  higher and the file confirms it (65-91% of same-person records already hold FL 27's value minus one), but FL 27
+  numbers them wider than the 2017 fields (free kick to 20 in a 4-bit field, penalty to 8 in a 2-bit one), so only
+  values that fit a 2017 field are copied, and only where FL 27 has a specific animation - never to clear one: 331
+  free kick, 366 corner, 98 penalty, 775 dribbling arm, 636 running arm, 843 dribbling hunching, 999 running
+  hunching; 2,526 values are wider than the 2017 field and keep what the file has. The 48-93% still at 0 are
+  players FL 27 gives no animation either. Only the `height`/`weight` bytes and the 35-byte ability block
+  (`injury` and `mo_*` bits inside it) change, 8,355 bytes; self-checked against every untouched record.
+  `PES_WORK=… python3 task51.py <in data.dat> <out data.dat>` on the shipped `data.dat`; packed afterwards
+  (sha256 `854a6cb9…e887a`, `check` passes, roundtrip identical).
